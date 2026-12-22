@@ -1,34 +1,104 @@
 # Bip
 
-Bip is a launcher and desktop utility for macOS, Windows and Linux, with extensions you write in TSX and see change as you save. It is one app in place of three: Tinycast (launcher, hotkeys, clipboard history), Vorssaint (keep awake, cleaning mode, volume mixer) and FinderTab (app switcher).
+Bip is a personal tool. I build it for my own daily use first and publish it so anyone can use it the same way. The closest equivalents are Vorssaint and Tinycast, I guess; Bip brings the parts of them I rely on into one app plus more.
 
-**Bip is a design so far. There is no code to build or run yet.** The next step is the six throwaway spikes in the [plan](docs/DESIGN.md#plan-six-spikes-then-six-milestones), which test the assumptions the design rests on.
+It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You open it with a hotkey and type a few letters to launch an app, find a file, do some math, paste from clipboard history or run one of your scripts. Around the launcher it brings the small tools people (mostly, devs) usually install one by one: keep awake, a per-app volume mixer, cleaning mode, an app switcher and a dynamic island. You extend it with widgets written in TSX that change on screen as you save the file.
 
-## What it will do
+I have written the [design](docs/DESIGN.md), and I start with six short experiments that test its riskiest assumptions.
 
-| Milestone | What arrives |
-| --- | --- |
-| M1 | palette, app search, global hotkeys, script commands, clipboard history, plain-text configuration, the `bip` command |
-| M2 | file search, calculator and currency, system settings and actions, quicklinks and site shortcuts, emoji |
-| M3 | extensions and widgets with hot reload, dynamic island, AI usage limits, Amp threads, dev servers |
-| M4 | keep awake with the lid closed, cleaning mode, per-app volume, app switcher with window pictures, now playing, file shelf |
-| M5 | Windows |
-| M6 | Linux, starting with Hyprland and Omarchy |
+## Features
 
-M1 to M4 are built on macOS 26 and later.
+Everything here is planned.
 
-## How it is built
+| Feature | What you get | Milestone |
+| --- | --- | --- |
+| Launcher | Apps, script commands, system settings, system actions, quicklinks and emoji in one ranked list that learns what you pick | M1, M2 |
+| Actions | ⌘K lists everything you can do with the selected row, each with its key | M1 |
+| Global hotkeys | Any key opens an app, a script or a command. An app's key shows the app, hides it when it is in front and launches it when it is not running | M1 |
+| Clipboard history | Text, links, colors, images and files, with search and its own hotkey. Enter pastes into the app you came from | M1 |
+| Plain-text configuration | Every setting is TOML in `~/.config/bip`, so it lives in your dotfiles | M1 |
+| File search | Typo-tolerant search across your home folder | M2 |
+| Calculator | Math, units, currencies, dates and time zones, typed the way you would say them: `120 usd in eur`, `days till 9 april`, `5pm london in sf` | M2 |
+| Extensions and widgets | Written in TSX, reloaded when you save. An extension can draw any UI and reaches the machine through an API that checks what its manifest asked for | M3 |
+| Dynamic island | Agent threads, AI subscription limits, script progress and dev servers on the notch, then now playing and a file shelf | M3, M4 |
+| Keep awake | Timed sessions, sessions that start on power or with an external display, and a mode that keeps going with the lid closed | M4 |
+| Cleaning mode | Locks the keyboard while you wipe it | M4 |
+| Volume mixer | A volume slider for each app | M4 |
+| App switcher | On the Mac, ⌘Tab with pictures of each app's windows, without the apps that have no window | M4 |
 
-A Rust kernel owns everything that must not stop: hotkeys, clipboard capture, keep-awake sessions, audio, search and storage. The UI is a separate layer that can reload at any time. On macOS and Windows it is TSX on [NSH](https://nsh.dev), in the same process. On Linux it is QML on [Quickshell](https://quickshell.org), which talks to the kernel over a local socket.
+Configuration is meant to be read and edited by hand:
 
-All configuration lives in `~/.config/bip` as TOML, so it fits in a dotfiles repository.
+```toml
+[hotkeys]
+"cmd+space"   = "bip.toggle"
+"cmd+shift+c" = "clipboard.history"
+"alt+1"       = "app:com.apple.Safari"
+"alt+2"       = "cmd:deploy"          # a script in ~/.config/bip/commands
+```
+
+## Platform support
+
+| | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| Supported | macOS 26 and later | Windows 11 | Wayland compositors with layer-shell: Hyprland and Omarchy first, then KDE, Sway, niri and COSMIC |
+| Arrives | first, M1 to M4 | M5 | M6 |
+| Not supported | | | GNOME, which has no layer-shell. X11 is untested |
+
+Most features work on all three systems. These differ:
+
+- The island sits on the notch on a Mac that has one, and is a pill at the top of the screen everywhere else.
+- Volume can be boosted above 100% on macOS and Linux, not on Windows.
+- The app switcher is for the Mac only.
+- On Linux, global hotkeys, clipboard capture and cleaning mode depend on what the compositor allows.
+- On Linux, extensions are written in QML, separately from their TSX, and nothing limits what they can reach.
+
+The [feature table in the design](docs/DESIGN.md#what-bip-does-and-what-it-replaces) has the full picture for each system.
+
+## Scope
+
+For now bip is a launcher with a fixed set of built-in tools and an extension API for the rest. These are out of scope:
+
+- AI chat, dictation and cloud sync.
+- An extension store. Yours are folders in your own configuration, and AI Usage and Amp come with bip.
+- Running Raycast extensions.
+- The Mac App Store, because several features use macOS calls that Apple does not document.
+
+Snippet expansion and window management are possible later, after M4.
+
+## Tech stack
+
+- **Rust kernel.** It owns everything that must not stop: hotkeys, clipboard capture, search, keep-awake sessions, audio and storage. The UI can reload at any time without the kernel noticing.
+- **[NSH](https://nsh.dev) on macOS and Windows.** The UI is TSX that NSH turns into the system's own views, with a small JavaScript engine compiled in. There is no browser engine and no Electron. The kernel and the UI share one process.
+- **[Quickshell](https://quickshell.org) on Linux.** The UI is QML, and it talks to the kernel, which runs as a daemon, over a local socket.
+- **[fff](https://github.com/dmtrKovalenko/fff)** for file search, SQLite for clipboard history and usage ranking, and TOML for configuration.
+- **A `bip` command** that drives the running app over the same socket, so scripts and agents can use it: `bip run <command>`, `bip keep-awake 1h`, `bip island push`.
+
+## Roadmap
+
+Six throwaway experiments come first, and each can still change one part of the design. After them, M1 to M4 are built on macOS, M5 is the Windows port and M6 is Linux. The [plan](docs/DESIGN.md#plan-six-spikes-then-six-milestones) lists what each experiment tests and what each milestone must do before it counts as done.
+
+Once the whole design is built, I plan to keep extending bip into a broader all-in-one tool.
+
+## Contributing
+
+There is no code yet, so the most useful help right now is to read the [design](docs/DESIGN.md) and open an issue where it is wrong, unclear, or would not work on your setup. That goes most of all for Windows and Linux, whose sections are written from reading and not from a test. Bip follows my own needs first, so not every request will fit, but ideas are welcome.
+
+A few rules to know before you write code:
+
+- The design comes first. A change in behavior goes into `docs/DESIGN.md` in the same pull request as the code.
+- Bip is MIT. Tinycast is AGPL-3.0 and Vorssaint is GPL-3.0-or-later, so do not copy or translate code or data tables from either. Features are written from the design and the [reference notes](docs/reference/), which describe how those apps behave in plain words.
+- [AGENTS.md](AGENTS.md) holds the project's working rules. They are written for coding agents and apply to people too.
 
 ## Documents
 
-- [docs/DESIGN.md](docs/DESIGN.md): the architecture, each feature's behavior on each OS, the plan, and what is still unverified.
+- [TODO.md](TODO.md): the whole design as small tasks, each with the proof that it works.
+- [docs/DESIGN.md](docs/DESIGN.md): the architecture, how each feature behaves on each system, the plan, and what is still unverified.
 - [docs/reference/](docs/reference/): how [Tinycast](docs/reference/tinycast.md), [Vorssaint](docs/reference/vorssaint.md) and [Raycast](docs/reference/raycast.md) behave: where their windows sit, their keys and defaults, and how they work underneath.
-- [AGENTS.md](AGENTS.md): project rules for coding agents.
+
+## Credits
+
+Bip owes most of its ideas to three apps I use every day: [Tinycast](https://github.com/abue-ammar/tinycast) for the launcher, [Vorssaint](https://github.com/vorssaint/vorssaint-utils) for keep awake, cleaning mode and the mixer, and FinderTab, a small app switcher of my own. Its behavior also follows [Raycast](https://www.raycast.com) in places, and its code layout follows [Nex](https://github.com/huacnlee/nex).
 
 ## License
 
-MIT. Tinycast is AGPL-3.0 and Vorssaint is GPL-3.0-or-later, so no code or data tables from either may enter this repository. [Decision 1](docs/DESIGN.md#decisions-you-made) explains the rule.
+[MIT](LICENSE).

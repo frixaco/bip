@@ -23,7 +23,7 @@ Three apps are the reference for how bip's features behave: [Tinycast](reference
 | Keep awake, including lid closed | Vorssaint | full | most | most | M4 |
 | Cleaning mode | Vorssaint | yes | yes | partly | M4 |
 | Volume mixer per app | Vorssaint | yes, boost | yes, no boost | yes, boost | M4 |
-| App switcher: window pictures, no apps without windows | FinderTab | yes | later | later | M4 |
+| App switcher: window pictures, no apps without windows | FinderTab | yes | no | no | M4 |
 
 Linux means a Wayland compositor with layer-shell: KDE, Hyprland, Sway, niri or COSMIC. GNOME has no layer-shell, so bip does not run there. Hyprland comes first, with [Omarchy](#hyprland-comes-first-with-omarchy-as-the-reference-install) as the reference install. "Partly" on Linux means the feature depends on the compositor; the section for each feature says how. Milestones M1 to M4 are built on macOS. Windows follows as M5 and Linux as M6, and the Windows and Linux columns say what each feature can do once it is ported.
 
@@ -124,7 +124,7 @@ A program started at login does not get your shell's environment, so `claude`, `
 
 A second process exists in two cases. While closed-lid mode is on, the `bip` command runs as a small guard that waits for the app to exit, turns system sleep back on and puts the Mac to sleep if the lid is shut, so a crash cannot leave the Mac awake in a bag. If [the switcher](#app-switcher-every-app-that-has-a-window-with-pictures) has to switch the system's ⌘Tab off, the same guard runs while it is off and switches it back on when the app exits. The file indexer may also move into a child process if the spike shows it bloats the main process, which is the reason Tinycast gives for its own helper. No bip process runs as root.
 
-The `bip` command talks to the running app over a local socket: a Unix socket on macOS and Linux, a named pipe on Windows. It carries JSON lines. This is how scripts and agents reach bip: `bip run <command>`, `bip island push`, `bip keep-awake 1h`, `bip config check`, `bip ext reload`. The same socket makes bip single-instance on macOS, where NSH does not report a second launch.
+The `bip` command talks to the running app over a local socket: a Unix socket on macOS and Linux, a named pipe on Windows. It carries JSON lines. This is how scripts and agents reach bip: `bip run <command>`, `bip island push`, `bip keep-awake 1h`, `bip config check`, `bip ext reload`. The command sits inside the app, at `Contents/Helpers/bip`. Programs that bip starts find it there, and for your own shell you add that folder to your `PATH` once. The same socket makes bip single-instance on macOS, where NSH does not report a second launch.
 
 The socket is open to your user only: a file with mode 0600 in a per-user directory, and a named pipe restricted to your account on Windows. Any program running as you can therefore drive bip, read clipboard history and run commands through it. On macOS that is more than such a program can do alone: bip may hold Accessibility and Full Disk Access, and macOS counts a program that bip starts as bip. [The permissions section](#permissions-are-requested-when-a-feature-is-first-used) says how bip withholds those permissions from what it starts. Bip's own data and actions stay open, so another program can read your clipboard history or trigger a paste, and bip cannot tell it from the `bip` command. Each connection opens with the protocol version, and the `bip` command and the QML refuse a kernel that speaks another one.
 
@@ -138,9 +138,9 @@ NSH's own launch at login registers `SMAppService.mainApp`, which opens an app a
 - Only a quit, restart or update that was asked for may return 0, and bip never stays up with a dead UI. On the pinned v0.10.1, a panic on the shell's engine thread ends that thread and leaves the app running with windows that no longer answer. On NSH's `main` the same panic ends the app with status 0, which launchd would read as a normal quit. Neither brings bip back. The kernel therefore installs a panic hook, and the shell tells it which thread its engine runs on. A panic on that thread makes the kernel exit with a failing status, and so does any exit that was not asked for. A panic in an extension's engine does not: that surface stops and bip stays up. A shell that hangs without a panic is not detected.
 - Opening bip by hand asks launchd to start the agent and then exits, because launchd restarts only the copy it started. If you have switched the agent off under Login Items in System Settings, bip runs as an ordinary app with no restart after a crash, and the settings window says so.
 - Bip writes a start marker at launch and clears it after 20 seconds or at a normal quit. When two starts in a row leave the marker behind, the next one runs with extensions off and a toast says so. **Manage Extensions** turns them back on one at a time. Without this rule, a widget that crashes NSH would crash it again at every restart.
-- Restarting has an end. Each start that finds the last run died is counted, and the fifth within ten minutes shows a notification and exits with status 0, so launchd leaves bip down until you open it. That start runs with extensions off and shows the last error.
+- Restarting has an end. Each start that finds the last run died is counted, and the fifth within ten minutes shows a notification, if you have allowed them, and exits with status 0, so launchd leaves bip down until you open it. That start runs with extensions off and shows the last error.
 
-A crash can also leave two system settings changed: disabled sleep and the ⌘Tab shortcut. The [keep-awake](#keep-awake-matches-vorssaint-and-closed-lid-mode-costs-one-admin-prompt) and [app switcher](#app-switcher-every-app-that-has-a-window-with-pictures) sections say how each is put back. How Windows starts bip again after a crash is decided in M5.
+A crash can also leave system settings changed: disabled sleep, the built-in display's brightness, the ⌘Tab shortcut and muted speakers. The [keep-awake](#keep-awake-matches-vorssaint-and-closed-lid-mode-costs-one-admin-prompt), [app switcher](#app-switcher-every-app-that-has-a-window-with-pictures) and [headphones](#when-headphones-disconnect-bip-pauses-what-is-playing) sections say how each is put back. How Windows starts bip again after a crash is decided in M5.
 
 ## On Linux the kernel is a daemon and Quickshell draws the UI
 
@@ -149,7 +149,7 @@ On Linux `bip daemon` runs the kernel with no window: `bip-core`, the Linux back
 ```
 ┌───── quickshell: qs -p <bip's QML> ─────┐          ┌────────── bip daemon ──────────┐
 │ palette · island · cleaning overlay     │   JSON   │ bip-core       kernel          │
-│ mixer · clipboard · switcher · settings │◀────────▶│ bip-platform   linux backends  │
+│ mixer · clipboard · settings            │◀────────▶│ bip-platform   linux backends  │
 │ Bip.qml   the one socket client         │   lines  │ socket server                  │
 │ your extensions' QML                    │          └────────────────▲───────────────┘
 └─────────────────────────────────────────┘                           │
@@ -163,7 +163,6 @@ Quickshell supplies what only a Wayland client with its own surfaces can do. The
 | Palette, island and overlay windows | `PanelWindow` with `WlrLayershell` (`layer`, `keyboardFocus`, `namespace`) | needs layer-shell, which GNOME lacks |
 | Blur behind the palette | `BackgroundEffect` | which compositors honor it is not verified |
 | Cleaning mode | an overlay surface with exclusive keyboard focus, plus `ShortcutInhibitor` | the compositor may keep some of its own shortcuts |
-| App switcher | `ToplevelManager` for the window list, `ScreencopyView` for thumbnails | built after the port, as on Windows |
 | The link to the daemon | `Socket` with `SplitParser`, one JSON message per line | none known |
 | Global hotkeys | `GlobalShortcut`, which exists for Hyprland only | Hyprland's own config still binds the key to it; elsewhere the portal or a compositor key binding, as the hotkeys section says |
 
@@ -298,7 +297,7 @@ Every other NSH capability stays off.
 | `launcher` | push a view, show a toast or HUD, close the palette, give a row or card its ⌘K actions |
 | `search` | register a provider that answers queries |
 | `island` | post an activity, update its progress, end it |
-| `hotkeys`, `power`, `audio` | register a hotkey; hold a keep-awake session; read and set per-app volume |
+| `hotkeys`, `power`, `audio` | offer an action that a line in `[hotkeys]` can bind; hold a keep-awake session; read and set per-app volume |
 | `ui` | bip's styled components, so an extension matches the shell without copying its CSS |
 
 An extension can import npm packages, which bip's bundler compiles in. The engine is QuickJS, not Node: NSH provides `buffer`, `crypto`, `fs/promises`, `net`, `os`, `path`, `process`, `url`, `websocket` and `zlib`, and a package that needs any other Node built-in does not load. Raycast extensions do not run in bip.
@@ -309,7 +308,7 @@ Trust is simple while every extension is yours. An extension in your config fold
 
 A native crash is not contained. Every engine is a thread in bip's process, so a crash in NSH's native code that one extension triggers takes down all of bip, with its hotkeys and clipboard capture. Only a Rust panic inside an extension's engine stays inside that engine's thread, and then that surface alone stops. Tinycast runs each extension in a process of its own. Bip cannot do that with NSH, because an `AppView` is a view in the process that owns the window. [Crash recovery](#after-a-crash-launchd-starts-bip-again) brings bip back, without extensions if the crash repeats.
 
-Managing extensions is live. **Manage Extensions** in the palette lists each one with its state, memory, last error and log, and can reload, disable or remove it. `bip ext new <name>` writes a folder with a `tsconfig.json` and the `@bip/api` types, so the editor completes the API. Bip's own AI Usage and Amp extensions are written this way, against the public API only, which proves the API has enough room.
+Managing extensions is live. **Manage Extensions** in the palette lists each one with its state, memory, last error and log, and can reload, disable or remove it. `bip ext new <name>` writes a folder with a `tsconfig.json` and the `@bip/api` types, so the editor completes the API. Bip's own AI Usage and Amp extensions are written this way, against the public API only, which proves the API has enough room. Both ship inside the app, and **Manage Extensions** can switch them off.
 
 One part of this design goes beyond what NSH documents, and the first spike tests it: mounting an `AppView` inside another NSH window as a native component. NSH documents both halves separately. If it fails, extension surfaces become child windows that bip positions over the shell.
 
@@ -525,9 +524,9 @@ Tinycast has the better index for a whole disk, and fff's README says "FFF is sc
 3. Linux watch limits. fff registers one inotify watch per directory. Bip compares the directory count with the system limit and falls back to periodic rescans.
 4. A launcher re-rank. Bip adds a location and file-kind prior on top of fff's score, and merges results when several roots are indexed.
 
-Bip looks in your home folder, and `roots` under `[files]` adds other folders or drives. Enter shows a file in Finder and ⌘Enter opens it. `enter = "open"` swaps the two.
+Bip looks in your home folder, and `roots` under `[files]` adds other folders or drives. Enter shows a file in Finder and ⌘Enter opens it. `enter = "open"` swaps the two. **Search Files** opens the results in a view of their own, with a preview that gives name, place, kind, size and dates.
 
-A benchmark on your real home folder gates this choice: index time, resident memory and 95th-percentile query time at your actual file count. Nobody has published those numbers for fff on a home folder. If it fails, bip builds a compact name index in Tinycast's style with the same fuzzy matcher (`neo_frizbee`), which keeps the ranking and the trait unchanged.
+The third spike measures fff on your real home folder: index time, resident memory and 95th-percentile query time at your actual file count. Nobody has published those numbers for a home folder. Index time and memory have no limit for now, so you choose from the numbers. If you choose against fff, bip builds a compact name index in Tinycast's style with the same fuzzy matcher (`neo_frizbee`), which keeps the ranking and the trait unchanged.
 
 ## Hotkeys are one table, and ⌥1 keeps the behavior you have
 
@@ -546,13 +545,13 @@ The kernel registers hotkeys through its platform trait, so reloading TSX never 
 | Linux, Hyprland | Quickshell's `GlobalShortcut` under the app id `bip`, one per line of `[hotkeys]`, and a Lua file bip writes that binds each key to it | The shortcut protocol registers a name, not a key, so Hyprland's config must load bip's file: one line you add once. Hyprland 0.55 and later only, because bip writes Lua. |
 | Linux, elsewhere | the GlobalShortcuts portal where the desktop has one (KDE); otherwise a key binding in the compositor's own config that calls `bip run <action>` | The desktop may ask you to confirm or rebind a key. Whether the portal accepts a daemon with no window is not verified, and the compositor binding is the fallback. |
 
-A key that cannot be registered stays in the file, and both the settings window and a toast say that it failed. `bip config check` rejects two spellings of the same chord. macOS gives ⌘Space to Spotlight until its shortcut is turned off in System Settings. Yours should already be off, since Tinycast answers ⌘Space today, and bip's first-run screen links to that setting for a new machine.
+A key that cannot be registered stays in the file, and both the settings window and a toast say that it failed. On macOS a registration can succeed while another app keeps the key, so M1 first tests which kind of registration tells bip about it. `bip config check` rejects two spellings of the same chord. macOS gives ⌘Space to Spotlight until its shortcut is turned off in System Settings. Yours should already be off, since Tinycast answers ⌘Space today, and bip's first-run screen links to that setting for a new machine.
 
 Tinycast's modifier-only bindings, double taps and hyper key need an event tap and the Accessibility permission. They come after M4.
 
 ## Clipboard history is captured by the kernel and pasted into the app you came from
 
-The kernel watches the clipboard from launch, whether or not any window is open, and stores every format the source app offered, as Raycast does. The list sorts entries into text, links, emails, colors, images and files, and several files copied together are one entry. `clipboard.history` opens it as a palette view with its own hotkey. Enter pastes into the app you were in with the original formatting, ⌘Enter only copies, and [⌘K](#k-shows-every-action-with-raycasts-keys) has the rest. Copying something that is already in the history moves the old entry to the top. A pinned entry keeps its place. History starts empty: bip imports nothing from Tinycast.
+Once you have opened clipboard history and allowed it, the kernel watches the clipboard from every launch, whether or not any window is open, and stores every format the source app offered, as Raycast does. The list sorts entries into text, links, emails, colors, images and files, and several files copied together are one entry. `clipboard.history` opens it as a palette view with its own hotkey, and a pane beside the list previews the selected entry. Enter pastes into the app you were in with the original formatting, ⌘Enter only copies, and [⌘K](#k-shows-every-action-with-raycasts-keys) has the rest. Copying something that is already in the history moves the old entry to the top. A pinned entry keeps its place. History starts empty: bip imports nothing from Tinycast.
 
 | OS | Sees a copy by | Pastes by | Gap |
 | --- | --- | --- | --- |
@@ -567,7 +566,7 @@ macOS now guards the clipboard itself. Apple's documentation says the default fo
 
 On Hyprland bip sends the paste through the compositor's key dispatcher. Omarchy's source explains why a virtual keyboard will not do: the modifier you are still holding "merges into the injected chord".
 
-History lives in SQLite in the data directory, with a trigram full-text index for search and images as files beside it. The store is not encrypted: your disk encryption and file permissions are what protect it. Text inside images is not read or indexed. The ⌘K action that copies text from an image reads that one image when you pick it. When bip cannot paste, because the permission is missing or the target app is gone, it leaves the entry on the clipboard and says so.
+History lives in SQLite in the data directory, with a trigram full-text index for search and images as files beside it. That index needs three characters, so a shorter search reads the text itself. The store is not encrypted: your disk encryption and file permissions are what protect it. Text inside images is not read or indexed. The ⌘K action that copies text from an image reads that one image when you pick it. When bip cannot paste, because the permission is missing or the target app is gone, it leaves the entry on the clipboard and says so.
 
 A copied file has no size limit, because the clipboard and the history hold only a reference to it: a 100 GB file costs the same as a 1 MB one. If the file is later moved or deleted, its entry says so and cannot be pasted. Copied text and images are different, since their full content sits in memory and then on your disk. For those `max_item` is 1 GB, far above any screenshot, and it exists so that one huge copy cannot exhaust memory. A larger copy still pastes as usual and only stays out of the history.
 
@@ -633,7 +632,7 @@ A session also starts by itself when the charger is in, when an external display
 
 Automation follows Vorssaint's rules. Stopping an automatic session by hand suppresses automation until its conditions clear. The kernel saves that, so a restart does not turn keep awake back on. A timed manual session that runs out while the conditions still hold hands over to an automatic one. Automation never starts a session that the battery limit would end at once.
 
-The lid is different, because a power assertion does not cover it. Apple's documentation says the system "may still sleep for lid close", and the only mechanism the research found is `pmset disablesleep 1`, which needs root and switches sleep off for the whole system until it is switched back. Bip does what Vorssaint does: one admin prompt installs a sudoers rule that lets your user run exactly two commands, `pmset disablesleep 1` and `pmset disablesleep 0`, and bip checks the file with `visudo` before it trusts it. After that the toggle needs no password.
+The lid is different, because a power assertion does not cover it. Apple's documentation says the system "may still sleep for lid close", and the only mechanism the research found is `pmset disablesleep 1`, which needs root and switches sleep off for the whole system until it is switched back. Bip does what Vorssaint does: one admin prompt installs a sudoers rule that lets your user run exactly two commands, `pmset disablesleep 1` and `pmset disablesleep 0`, and bip checks the file with `visudo` before it trusts it. After that the toggle needs no password. The prompt appears only when you turn the switch on or start a session yourself. Until then an automatic session runs without closed-lid mode.
 
 Switching sleep off this way has a side effect: macOS no longer turns the built-in display off when the lid closes, so it stays lit inside the closed Mac. `display_off_when_lid_closed`, on by default, turns it off while the session keeps running, and opening the lid brings it back. Vorssaint has the same switch, off by default, and does it by setting the brightness to zero.
 
@@ -691,11 +690,11 @@ Four more limits come from other apps built on taps:
 - The private device must enable only the tap's input stream. Left as it comes, it also opens a headset's microphone, and Bluetooth headphones drop to call quality.
 - Bluetooth adds delay. FineTune documents about 10 to 13 ms on wired and built-in outputs, but an open issue there collects reports of about half a second on Bluetooth, enough to break lip sync. A headset also changes sample rate when a call starts, so bip rebuilds its taps on every device or rate change.
 
-The fifth spike measures the delay on your built-in speakers and on your Bluetooth output. If Bluetooth lags, sliders stay at 100% on Bluetooth outputs and say why.
+The fifth spike measures the delay on your built-in speakers and on your Bluetooth output. The delay has no limit for now. You decide from the numbers whether sliders work on Bluetooth outputs, or stay at 100% there and say why.
 
 ### When headphones disconnect, bip pauses what is playing
 
-When the sound switches from headphones to the speakers, the kernel mutes the speakers at once and asks the app that is playing to pause. If nothing plays after that, it restores the speakers' volume. If something still plays, because the app ignored the request or a second app was playing too, the speakers stay muted and a message offers Unmute. You may still hear a fraction of a second, because macOS reports the switch after making it.
+When the sound switches from headphones to the speakers, the kernel mutes the speakers at once and asks the app that is playing to pause. If nothing plays after that, it restores the speakers' volume. If something still plays, because the app ignored the request or a second app was playing too, the speakers stay muted and a message offers Unmute. You may still hear a fraction of a second, because macOS reports the switch after making it. Bip saves the speakers' volume and mute state before it changes them. If it crashes in between, the next launch offers to put them back and does not unmute on its own, because something may still be playing.
 
 macOS has no public call for this. Its now-playing service is private, and since macOS 15.4 an ordinary app cannot read it. Apple's own `osascript` still can: on this Mac it returned the playing app and its state in 0.06 s. Bip reads through it and sends a pause. It never sends the play/pause key, which would start an app that was already paused. I have not tested whether macOS accepts the pause. The fifth spike does, and if it fails, muting remains. The same service feeds the now-playing card and the island. Windows and Linux have public ways to pause, the media session API and MPRIS.
 
@@ -716,7 +715,7 @@ One rule holds whichever route the spike picks: **while the switcher is on and b
 
 The event tap is the first choice, because it keeps that rule for free: a tap ends with the process that owns it. The private call is used only if the tap cannot swallow ⌘Tab on your macOS. It leaves the system's shortcut off after bip exits, so bip then runs the same small guard process that closed-lid mode uses, for as long as the shortcut is off. The guard waits for the app to exit for any reason and switches the shortcut back on. Bip switches it back itself when it quits or the switcher is turned off. It also writes a marker before switching the shortcut off, so that a launch after both bip and the guard were killed still restores it.
 
-Both private calls fall under [decision 3](#decisions-you-made). Without Screen Recording, the switcher shows app icons and window titles only. Windows and Linux get the switcher after their ports, since each needs its own window listing and capture. On Linux both come from Quickshell's `ToplevelManager` and `ScreencopyView`.
+Both private calls fall under [decision 3](#decisions-you-made). Without Screen Recording, the switcher shows app icons and window titles only. The switcher is for the Mac only.
 
 ## Dynamic island: activities that need you, and modules that follow the front app
 
@@ -726,7 +725,7 @@ The island's window is transparent and as large as the island when expanded, so 
 
 While an app is in full screen on the island's display, the island is gone completely. That covers macOS's full-screen spaces and also games and players that draw their own full screen. A message that is still current appears when you leave, and [a sound](#menu-bar-icon-updates-and-sounds-stay-out-of-the-way) still tells you that an agent finished or needs you. NSH documents that a window like this shows over another app's full-screen space, so bip has to hide it itself.
 
-Resting the pointer on the island for a quarter of a second opens it, and it closes shortly after the pointer leaves. Passing over it on the way to the menu bar does not open it, and short passes do not add up. These are Vorssaint's timings. NSH's source tracks hover while the app is inactive, and the first spike confirms it. `open_on = "click"` turns hover off.
+Resting the pointer on the island for a quarter of a second opens it, and it closes shortly after the pointer leaves. Passing over it on the way to the menu bar does not open it, and short passes do not add up. These are Vorssaint's timings. NSH's source tracks hover while the app is inactive, and the first spike confirms it. A click opens it at once. With `open_on = "click"` that is the only way, and the island stays open until you click somewhere else.
 
 During that quarter second the trackpad builds up to the opening: three light ticks, each sooner after the last, then a firmer one as the island opens. macOS offers three fixed haptic patterns and no strength control, so the build-up is in the rhythm. If the ticks blur together, one short tick at the opening remains. You feel it only on a trackpad with a finger resting on it. Accounts differ on whether macOS plays haptics for an app that is not in front, so the first spike tests that too.
 
@@ -770,9 +769,9 @@ when  = ["com.superlogical.rex"]   # first while Rex is in front; leave out to s
 
 With Rex in front the island leads with agent threads. With Music or Spotify in front it leads with playback controls, with a meeting app the microphone state, and with an editor the build or test status your scripts push.
 
-The island also opens things. Clicking it opens the palette directly beneath it. Its expanded view has a row of your favorite apps, the ones bound to ⌥1 and ⌥2, that launch on a click, and every activity opens its source. That is how I read "use it to just open app"; tell me if you meant something else.
+Opening works as on an iPhone: the black shape grows into a bigger black island that shows its content. The content also opens things. It has a row of your favorite apps that launch on a click, and every activity opens its source. A click on the black around them does nothing.
 
-Scripts and agents post to the island without writing an extension: `bip island push --id build --title "Building" --progress 0.4`, then `bip island end --id build --title "Build passed"`. An `[island]` table in the configuration orders the modules and can switch the island off.
+Scripts and agents post to the island without writing an extension: `bip island push --id build --title "Building" --progress 0.4`, then `bip island end --id build --title "Build passed"`. `--when com.superlogical.rex` puts such an activity first while Rex is in front, like `when` in a manifest. An `[island]` table in the configuration orders the modules and can switch the island off.
 
 ## Styling: bip's own look, on Nex's code structure
 
@@ -790,7 +789,7 @@ What bip takes from Nex is how styling code is organized. Nex is MIT, so bip can
 | In-app shortcuts come from one commands table with `mac`, `windows` and `other` keys: ⌘ on macOS, Ctrl elsewhere. | `src/state/commands.ts` |
 | Every interactive element has a `testID` and an accessibility label. | tests select by them |
 
-Materials differ per OS, and bip accepts the difference. Until bip's own design says otherwise, the palette, island and switcher use Liquid Glass on macOS 26 and later, Acrylic on Windows 11, and an opaque tinted surface on older systems. On Linux they are opaque and tinted too, with blur behind them where the compositor honors Quickshell's `BackgroundEffect`. Nex found that blur behind a popover on Windows "reads the view's own last frame, leaving a ghost", so popovers there are nearly opaque.
+Materials differ per OS, and bip accepts the difference. Until bip's own design says otherwise, the palette uses Liquid Glass on macOS 26 and later, Acrylic on Windows 11, and an opaque tinted surface on older systems, and the switcher looks like the palette. On Linux the palette is opaque and tinted too, with blur behind it where the compositor honors Quickshell's `BackgroundEffect`. The island is solid black on every system, closed and open. Nex found that blur behind a popover on Windows "reads the view's own last frame, leaving a ghost", so popovers there are nearly opaque.
 
 Bip is light or dark as the system is, and changes with it. Your `theme.toml` overrides tokens. NSH's `setTheme` replaces the whole theme, so bip merges your overrides over a copy of the built-in one and applies the result on reload. Extensions get the same controls through `ui` in `@bip/api`, and the API's runtime applies the same merged theme inside each extension engine, so a card you write matches the shell.
 
@@ -808,7 +807,7 @@ Bip makes a sound in two cases only: an agent finished, or an agent needs you. `
 
 ## Permissions are requested when a feature is first used
 
-A feature that is switched off runs nothing: no watcher, no event tap, no registered key. Bip asks for a permission the first time a feature needs it and never at launch, and each feature has a defined behavior without it.
+A feature that is switched off runs nothing: no watcher, no event tap, no registered key. Bip asks for a permission the first time a feature needs it and never at launch, and each feature has a defined behavior without it. Some features start on their own, and for those the first use is the first time you use them by hand. Clipboard capture begins once you have opened clipboard history and allowed it. An automatic keep-awake session runs without closed-lid mode until you have answered its administrator prompt. A crash never asks for anything.
 
 | macOS permission | Features | Without it |
 | --- | --- | --- |
@@ -820,7 +819,7 @@ A feature that is switched off runs nothing: no watcher, no event tap, no regist
 | Full Disk Access | file search in protected folders | those folders are missing from results |
 | Automation | restart, shut down, log out, empty trash, toggle appearance | the action reports that it failed |
 | Administrator, once | closed-lid mode | the toggle stays off |
-| Notifications | session ended, battery cutoff, heat cutoff | silent |
+| Notifications | session ended, battery cutoff, heat cutoff, bip staying down after five crashes | silent |
 
 macOS 27.3 changed the Accessibility permission. For an app that is not an assistive tool, System Settings now calls it System & App Protection Override and lets you grant either the entire Mac or only the apps you choose. This document keeps the short name. The old check, `AXIsProcessTrusted`, reportedly says yes as soon as one app is chosen, so bip asks about all applications, with an option that 27.3 added. Developers also report that with chosen apps only, an event tap can be created and then receive nothing, and a synthetic ⌘V reaches only those apps. Cleaning mode, pointer movement and the switcher therefore refuse to start without the full grant and say which choice to make. A paste into an app you did not choose stays on the clipboard. Full Disk Access can be limited to chosen folders in the same way, and file search then misses the others.
 
@@ -880,11 +879,11 @@ The design is locked in this sense. The split into kernel and front end, the one
 
 | Spike | If it fails |
 | --- | --- |
-| 1 | Extension surfaces become child windows that bip positions. If one engine per surface costs too much memory, a widget can be placed on one surface at a time. Without trackpad ticks the island opens silently, and without hover it opens on a click. If NSH cannot draw the palette or the island at all, the front end is replaced and the kernel stays. |
+| 1 | Extension surfaces become child windows that bip positions. If you find the memory of one engine per surface too high, a widget can be placed on one surface at a time. Without trackpad ticks the island opens silently, and without hover it opens on a click. If NSH cannot draw the palette or the island at all, the front end is replaced and the kernel stays. |
 | 2 | Extensions keep whole-extension reload. |
 | 3 | Bip builds a compact name index of its own behind the same trait. |
 | 4 | If neither the tap nor the private call takes ⌘Tab, the switcher moves to a key of its own and ⌘Tab stays macOS's. If no capture works, pictures fall back to icons and titles. |
-| 5 | Per-app sliders are left out on outputs where the tap lags, and the master slider and device picker remain. If the pause is refused, bip only mutes the speakers. |
+| 5 | Per-app sliders are left out on outputs where you find the delay too long, and the master slider and device picker remain. If the pause is refused, bip only mutes the speakers. |
 | 6 | The Rust client plugin is built. |
 
 The Windows and Linux sections are designs from reading, with less source behind them than the macOS ones. Each gets its own review when its milestone starts.
@@ -895,7 +894,7 @@ The Windows and Linux sections are designs from reading, with less source behind
 | M2 | file search, calculator and conversions, System Settings panes, system actions, favorites, aliases, quicklinks, site shortcuts, web search, emoji, `bip://` links, automatic updates | Tinycast is uninstalled. Its widgets and AI usage come back in M3. |
 | M3 | extension host and API, hot reload, cards, island, dev servers, AI Usage and Amp extensions, sounds | you edit a card's TSX and it changes on screen; the island shows a finished Amp thread. Vorssaint's own island is switched off from here, so two do not share the notch. |
 | M4 | keep awake, menu bar icon, cleaning mode, mixer, pause when headphones disconnect, app switcher; then now playing, the file shelf, and volume and brightness in the island | Vorssaint and FinderTab are quit for good |
-| M5 | Windows port, starting with a throwaway palette that tests focus return, Acrylic and `RegisterHotKey`; a restart after a crash | M1 to M4 features pass on Windows 11 |
+| M5 | Windows port, starting with a throwaway palette that tests focus return, Acrylic and `RegisterHotKey`; a restart after a crash | M1 to M4 features pass on Windows 11, without the app switcher |
 | M6 | Linux: the daemon and the Quickshell front end | the palette, island and cleaning mode work on Omarchy and on plain Hyprland first, then on KDE, Sway, niri and COSMIC, with the gaps listed above |
 
 The kernel is tested without a window, with `cargo test` against fake platform backends, which is why it has no NSH dependency. The UI is tested with `nsh test`, which opens the real app headlessly, emulates each platform and seeds storage; Nex runs the same setup on macOS, Linux and Windows in CI. The socket protocol is tested with `cargo test` against a daemon with fake backends. Permissions, hotkeys, audio and the lid cannot be tested headlessly, and the Linux QML has no automated test in this design, so each feature section above becomes a manual checklist on a real machine.
@@ -925,6 +924,7 @@ Nothing in this document has been built or run. Beyond the six spikes, these poi
 - The list of dev servers comes from one `lsof` run on this Mac.
 - Whether bip's launchd agent keeps working after an update replaces the app and restarts it.
 - The links that open a new Claude or ChatGPT chat were read about, not opened.
+- How bip learns that another app holds a key on macOS. Apple's header says in one place that an exclusive registration fails when any other app has the key, and in another only when that app's registration is exclusive too.
 - Whether cleaning mode blocks the power button and Touch ID.
 - Whether macOS's heat reading reaches "serious" soon enough in a closed bag. I read it once, on a cool Mac.
 - How large bip's own calculator engine grows. Tinycast's is 9,500 lines, and I did not read fend's unit definitions to see what can be adapted.
@@ -937,7 +937,7 @@ Nothing in this document has been built or run. Beyond the six spikes, these poi
 
 ## Decisions you made
 
-You settled the first five on 2026-12-20 and the last two on 2026-12-22. That day you also settled two smaller points: after a crash with the lid closed the Mac sleeps instead of resuming the session, and file search moves up to M2.
+You settled the first five on 2026-12-20, the next two on 2026-12-22 and the last on 2026-12-23. On 2026-12-22 you also settled two smaller points: after a crash with the lid closed the Mac sleeps instead of resuming the session, and file search moves up to M2.
 
 1. **License.** Tinycast is AGPL-3.0 and Vorssaint is GPL-3.0-or-later, so translating their Swift into Rust makes bip a derivative work. MIT keeps bip free of that and matches Nex, fff and fend, but every feature is written from described behavior, and the calculator's phrase grammar and data tables are rebuilt. AGPL-3.0 would have allowed close ports of both. Bip is MIT. The rule that follows: bip's code is written from this document, the [reference notes](reference/) and public API documentation, with neither project's Swift open beside it, and none of their data tables are copied. The reference notes describe behavior in their own words and hold none of either project's code.
 2. **Linux desktop.** You chose Quickshell for Linux, which needs a Wayland compositor with layer-shell: KDE, Hyprland, Sway, niri or COSMIC. Bip will not run on GNOME. You run Hyprland and want Omarchy supported, so M6 targets both first. Hyprland is also the only compositor where Quickshell has its own global shortcuts.
@@ -946,6 +946,7 @@ You settled the first five on 2026-12-20 and the last two on 2026-12-22. That da
 5. **AI providers.** The AI Usage extension starts with Claude and ChatGPT through their local tools, plus Amp threads. Every other provider needs an undocumented endpoint or browser cookies. Bip starts with those three, and you add others by name.
 6. **Signing identity.** macOS ties every permission grant to the app's signature. You are in Apple's paid developer program, so bip is signed with your Developer ID and can be notarized for other people. The certificate on this Mac expires on 2027-02-01, so a new one is needed before bip is signed after that date.
 7. **Defaults.** You answered 44 questions about how bip behaves, and the feature sections hold the answers as bip's defaults. Where you had no preference about a key, bip follows Raycast, then Tinycast, then Vorssaint. You turned down four things: finding images by the words in them, the next meeting in the island, a menu bar panel with tabs like Vorssaint's, and other suggestions when nothing matches. You then settled two points about the lid: its switch applies to every keep-awake session, and the built-in display turns off while the lid is closed.
+8. **Island, switcher and limits.** Opening the island works like the one on an iPhone: it grows into a bigger black island with content. The app switcher is for the Mac only. The spikes have no limits for now on an engine's memory, the file index's time and memory, or the delay of an audio tap, and you decide from what they measure.
 
 ## Sources
 

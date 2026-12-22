@@ -3,6 +3,8 @@
 ## Sources of truth
 
 - `docs/DESIGN.md` decides what bip does. Read the section for the feature you are changing before you write code. When a spike or a decision proves it wrong, fix that section in the same commit, and remove the point from "What is not verified" once a run has settled it.
+- `TODO.md` breaks the design into tasks, each with the proof that closes it. Do one task per pull request, except that small steps of one spike may share one, and tick its box only when that proof exists. Read "How a task is closed" there first.
+- When the design changes a feature, a platform or a milestone, update `README.md` in the same commit.
 - `docs/reference/` records how Tinycast, Vorssaint and Raycast behave. Use it for where windows sit, which keys do what, and edge cases. `docs/DESIGN.md` wins where they differ. Bip has its own visual design, so do not copy their look.
 - "Decisions you made" in `docs/DESIGN.md` holds the owner's choices. Ask before you change one.
 
@@ -15,18 +17,27 @@
 ## Boundaries
 
 - `crates/bip-core` has no NSH dependency. NSH types stay in `ext/bip-native`, and OS calls stay in `crates/bip-platform` behind its traits.
+- `crates/bip-calc` reads neither the clock nor the network. Its caller passes in the time, the time zone, the rate table, the region's currency and the number format.
 - The kernel has one API with two transports, the NSH bridge and the socket. Design every new call so it also works over the socket, because the Linux UI has nothing else.
 - Anything that must survive a UI reload lives in the kernel: hotkeys, clipboard capture, keep-awake sessions, the cleaning-mode lock and audio taps.
 - Views never branch on the OS. Extensions in `extensions/` import only `@bip/api`.
 - Apart from spike 6, write no Linux code before M6.
-- Pin the exact NSH version. Its API changes between releases, so check the pinned version's documentation instead of relying on memory.
+- NSH is pinned to v0.10.1, its latest stable release. Do not build against `main` or a nightly, and ask before moving the pin. Its API changes between releases and `main` already differs, so read NSH at the pinned tag.
+- Before you write TSX or an NSH module, read NSH's own guide for agents, `skills/nsh/references/` in `longbridge/nsh`. Nex, `huacnlee/nex`, is the worked example whose layout bip follows.
+- A spike is a throwaway program in `spikes/<number>-<name>/` that bip's own code never imports. Tick its box in the plan when it ends.
 
 ## Testing on this Mac
 
 The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab on it.
 
-- Tinycast holds ⌘Space, ⇧⌘C, ⌥1 and ⌥2. Give a development build other keys.
-- Two settings outlive a crashed test: `pmset disablesleep 1`, and the system ⌘Tab shortcut switched off by the private call. Before you run code that changes one, prepare the command that undoes it, and check the state afterwards.
+- Tinycast holds ⌘Space, ⇧⌘C, ⌥1 and ⌥2, which are the owner's own bindings. Give a development build other keys. To test those four, quit Tinycast first and start it again afterwards.
+- Quit FinderTab before a test takes ⌘Tab, and Vorssaint before a test of keep awake, the notch or per-app volume, because they change the same system state. Start them again afterwards.
+- These outlive a crashed test: `pmset disablesleep 1`, the system ⌘Tab shortcut switched off by the private call, a built-in display at zero brightness, muted speakers, and a registered launchd agent, which starts the test program again at every login. Before a test changes one of them, or any other system setting, write down its current value and prepare the command that restores it. Restore and check it afterwards, also when the test failed.
+- Run a test that restarts, shuts down, logs out, empties the Trash, quits all apps or installs a sudoers rule in the macOS test VM, never on this Mac.
+- Test a permission with a signed, packaged build opened with `open`. A program started from a terminal can borrow the terminal's permissions.
+- Quit Tinycast before a test copies anything, because its clipboard history keeps every copy.
+- Ask the owner before anything that shows an administrator prompt, such as installing the sudoers rule.
+- The repository is public, and spikes run on the owner's real home folder, clipboard and app list. Commit no output that holds file names, clipboard contents, screenshots or tokens. Report numbers, not listings.
 - Test an input lock with a timer that releases it, since the keyboard cannot stop the test.
 - Development builds use their own bundle id, so they do not touch the installed app's permissions or data.
 - Permissions, global hotkeys, audio and the lid cannot be tested headlessly. Say which of them you did not test.
