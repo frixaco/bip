@@ -154,6 +154,22 @@ A helper process crawls with eight workers and writes a memory-mapped `FileIndex
 
 The calculator answers on a card at the top of root search; there is no mode. Single words show no card except today, tomorrow, yesterday, now and time. While an expression ends in an operator the last answer stays. A real mistake (incompatible units) shows an error; anything incomplete shows nothing. Enter copies and records to history; ⌘↵ puts the answer in the field to chain; dates, clocks and booleans cannot be chained. The engine computes in `Double`. (`website/content/docs/features/calculator.md`, `docs/features/calculator.md`)
 
+The engine is one package that reads neither the clock nor the network. Its caller passes in the current time and a calendar, which carries the home time zone, plus the rate table, the Mac's region currency and the number format. A single plain word answers nothing, a leading "what is", "how much is" or "calculate" and a trailing question mark are dropped, and text in quotes goes to a small text grammar (length, case, first characters). After that the engine tries these kinds of phrase in order, and the first that answers wins:
+
+1. Date facts: week number, day of the year, age from a birth date, days left in a year.
+2. Date and time phrases: the time until a clock time or a date, a date plus or minus a span.
+3. Time zones: the time in a city, or a clock time moved from one city to another. Science lookups (constants, molar mass) follow, only when an anchor word is present.
+4. Worded conversions ("convert … into …", "how many … in a …") and amounts split between people, both rewritten into plain form.
+5. Number bases, then other number forms: scientific, degrees with minutes and seconds, hours with minutes and seconds.
+6. Arithmetic on typed quantities: mixed units, mixed currencies, compound units such as a speed.
+7. Explicit unit conversion, then currency conversion, then a bare quantity shown in its usual counterpart.
+8. Percent, ratio and list phrases, then rounding and fractions.
+9. The rarer grammars: compound growth and loans, steady change, spoken math (primes, choose, proportions), statistics on a list, rates over time, cooking ingredients between weight and volume, pixels against physical size, musical pitch.
+
+When nothing answers, each bracketed part that has an answer of its own is replaced by that answer and the query is tried again.
+
+Arithmetic is one precedence parser over `Double` values that carry a unit or a currency. A literal or a step that overflows is rejected and shows no card. An answer shows at most ten significant digits, with trailing zeros dropped and thousands grouped. A whole number up to 2^53 shows in full, and anything larger shows in exponent form. Rounding for display never feeds a later step. Inside the engine numbers are always in English form: the query is rewritten from the region's format first, the answer is rewritten back only for display, and history stores the English form. The card has the expression on the left and the answer on the right, with optional name pills for the source and target. (`docs/features/calculator.md`, `Packages/CalculatorEngine/`)
+
 | Setting | Default | Choices |
 | --- | --- | --- |
 | Number format | System (Language & Region) | English; with a decimal comma, `;` separates arguments, and an ambiguous number shows no card |

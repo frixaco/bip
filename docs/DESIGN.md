@@ -31,7 +31,7 @@ Linux means a Wayland compositor with layer-shell: KDE, Hyprland, Sway, niri or 
 
 | Question | Decision | Reason |
 | --- | --- | --- |
-| How many processes? | One on macOS and Windows, plus a small guard process while closed-lid mode is on. Two on Linux: the bip daemon and Quickshell | A launcher is already a background app. Hot reload needs the front end to restart, never the kernel. |
+| How many processes? | One on macOS and Windows, plus a small guard process while closed-lid mode is on or the system's ⌘Tab is switched off. Two on Linux: the bip daemon and Quickshell | A launcher is already a background app. Hot reload needs the front end to restart, never the kernel. |
 | Which UI framework? | NSH on macOS and Windows, Quickshell on Linux | NSH gives TSX and the platform's own views, but cannot make a launcher window on Linux. Quickshell gives layer-shell windows and reload on save there. |
 | Where does logic live? | Rust kernel with no NSH dependency | NSH is at 0.10 with no compatibility contract in force, and on Linux the same kernel runs with no NSH at all. |
 | How do extensions run? | Each surface in its own NSH engine, loaded from unsigned TSX on disk | NSH's own extension packages need signatures, load only at app start, cannot unload, and share one VM. |
@@ -58,7 +58,7 @@ The Linux column is why NSH does not draw bip there. Quickshell does: it is a se
 
 Two other routes to Linux were considered and dropped. Rune, the opencode team's Rust UI framework, has launcher windows on all three systems, but its UI is Rust view functions with a fixed set of scripted nodes, and its README says "Rune is pre-release". Patching NSH's GTK backend with `gtk4-layer-shell` would keep TSX on Linux, at the cost of carrying a fork of a framework that rewrote its window model a month ago.
 
-NSH is young, and the design treats that as the main external risk. Its internal compatibility record says "No release is recorded yet", and its window model was rewritten on 2026-11-17. Bip pins the exact NSH version, keeps all NSH types inside one bridge crate, and copies Nex's layout so that upstream fixes in Nex show the way.
+NSH is young, and the design treats that as the main external risk. Its internal compatibility record says "No release is recorded yet", and its window model was rewritten on 2026-11-17. Bip pins NSH to its latest stable release, which is v0.10.1 from 2026-12-18, never to `main` or a nightly, and moves to a newer release on purpose. It keeps all NSH types inside one bridge crate, and copies Nex's layout so that upstream fixes in Nex show the way.
 
 ## On macOS and Windows, one process: a kernel that stays up and TSX that reloads
 
@@ -107,6 +107,7 @@ bip/
   ext/bip-native/      the one NSH module crate: bridge and extension host
   crates/bip-core/     kernel
   crates/bip-platform/ OS backends behind traits
+  crates/bip-calc/     calculator engine, no clock and no network
   crates/bip-cli/      the `bip` command, the closed-lid guard and, on Linux, the daemon
   linux/quickshell/    QML front end for Linux: shell.qml, the Bip socket client, one folder per surface
   packages/api/        @bip/api: TypeScript types and runtime for extensions
@@ -121,7 +122,7 @@ Bip runs as an accessory app with no Dock icon and no place in ⌘Tab. NSH suppo
 
 A program started at login does not get your shell's environment, so `claude`, `codex` and `amp` would not be found on its `PATH`. At launch the kernel runs your login shell once, with `-ilc`, and uses that environment for script commands and for every `exec` an extension makes. Tinycast starts a new shell for each command instead. An `[env]` table in the configuration overrides it.
 
-A second process exists in two cases. While closed-lid mode is on, the `bip` command runs as a small guard that waits for the app to exit, turns system sleep back on and puts the Mac to sleep if the lid is shut, so a crash cannot leave the Mac awake in a bag. The file indexer may also move into a child process if the spike shows it bloats the main process, which is the reason Tinycast gives for its own helper. No bip process runs as root.
+A second process exists in two cases. While closed-lid mode is on, the `bip` command runs as a small guard that waits for the app to exit, turns system sleep back on and puts the Mac to sleep if the lid is shut, so a crash cannot leave the Mac awake in a bag. If [the switcher](#app-switcher-every-app-that-has-a-window-with-pictures) has to switch the system's ⌘Tab off, the same guard runs while it is off and switches it back on when the app exits. The file indexer may also move into a child process if the spike shows it bloats the main process, which is the reason Tinycast gives for its own helper. No bip process runs as root.
 
 The `bip` command talks to the running app over a local socket: a Unix socket on macOS and Linux, a named pipe on Windows. It carries JSON lines. This is how scripts and agents reach bip: `bip run <command>`, `bip island push`, `bip keep-awake 1h`, `bip config check`, `bip ext reload`. The same socket makes bip single-instance on macOS, where NSH does not report a second launch.
 
@@ -134,7 +135,7 @@ On Linux this socket also carries the whole UI. The kernel therefore has one API
 NSH's own launch at login registers `SMAppService.mainApp`, which opens an app at login and does nothing after a crash. On macOS bip ships its own launchd agent inside the app instead and registers it through `SMAppService`. Four rules make the restart work:
 
 - The agent sets `KeepAlive` to `SuccessfulExit = false`, so launchd starts bip at login and again after any exit by a signal or with a failing status. A normal quit returns 0 and stays quit.
-- Only a quit, restart or update that was asked for may return 0. When NSH's engine thread panics, NSH ends the app with status 0, which launchd would read as a normal quit. The kernel knows whether an exit was asked for and makes any other one fail.
+- Only a quit, restart or update that was asked for may return 0, and bip never stays up with a dead UI. On the pinned v0.10.1, a panic on the shell's engine thread ends that thread and leaves the app running with windows that no longer answer. On NSH's `main` the same panic ends the app with status 0, which launchd would read as a normal quit. Neither brings bip back. The shell therefore sends the kernel a heartbeat over the host channel. When it has been silent for ten seconds, or when the app is ending without having been asked to, the kernel exits with a failing status.
 - Opening bip by hand asks launchd to start the agent and then exits, because launchd restarts only the copy it started.
 - Bip writes a start marker at launch and clears it after 20 seconds or at a normal quit. When two starts in a row leave the marker behind, the next one runs with extensions off and a toast says so. **Manage Extensions** turns them back on one at a time. Without this rule, a widget that crashes NSH would crash it again at every restart.
 
@@ -171,7 +172,7 @@ The daemon starts Quickshell as a child with `qs -p` pointed at bip's QML folder
 
 The choice has four costs:
 
-- Widgets are written twice. An extension that should run on Linux adds QML beside its TSX, and its manifest names the file with a `qml` key next to `entry`. The two share no code. On Linux the whole extension is QML, background tasks included, because the daemon has no JavaScript engine. That may be avoidable for background tasks: NSH's engine crate lists no platform crate among its dependencies, so the daemon might run an extension's background entry headless and leave only the views to write twice. I have not tried it.
+- Widgets are written twice. An extension that should run on Linux adds QML beside its TSX, and its manifest names the file with a `qml` key next to `entry`. The two share no code. On Linux the whole extension is QML, because the daemon has no JavaScript engine. That includes its `[[background]]` task, which names a QML file with the same `qml` key. Bip's Quickshell process loads that file once as an object with no window, so the task still runs once however many surfaces show the widget, as [on macOS](#extensions-are-full-nsh-apps-one-engine-per-surface). For background tasks, writing it twice may be avoidable: NSH's engine crate lists no platform crate among its dependencies, so the daemon might run an extension's background entry headless and leave only the views to write twice. I have not tried it.
 - The `[access]` table is not enforced on Linux. Extension QML runs inside Quickshell with your full rights and can start any program through Quickshell's `Process`. That matches the trust model while every extension is yours.
 - The socket is a UI protocol, not just a command channel, which is why it is designed in M1.
 - Quickshell is pre-1.0. Its install guide says "There will be breaking changes before 1.0, however a migration guide will be provided". Bip names the Quickshell version it was tested with and keeps its QML thin.
@@ -305,7 +306,7 @@ An extension that needs something the API lacks ships a helper executable and ta
 
 Trust is simple while every extension is yours. An extension in your config folder gets what its manifest asks for, including `exec = ["*"]`, and bip asks once when an `[access]` table first appears or changes. Each engine has NSH's embedding limits, which default to a 256 MB heap and 2 seconds per call into JS, so slow JavaScript stalls one surface and nothing else. A marketplace with stricter defaults is out of scope.
 
-A native crash is not contained. Every engine is a thread in bip's process, so a crash in NSH's native code that one extension triggers takes down all of bip, with its hotkeys and clipboard capture. Only a Rust panic inside an extension's engine is caught by NSH, and then that surface alone stops. Tinycast runs each extension in a process of its own. Bip cannot do that with NSH, because an `AppView` is a view in the process that owns the window. [Crash recovery](#after-a-crash-launchd-starts-bip-again) brings bip back, without extensions if the crash repeats.
+A native crash is not contained. Every engine is a thread in bip's process, so a crash in NSH's native code that one extension triggers takes down all of bip, with its hotkeys and clipboard capture. Only a Rust panic inside an extension's engine stays inside that engine's thread, and then that surface alone stops. Tinycast runs each extension in a process of its own. Bip cannot do that with NSH, because an `AppView` is a view in the process that owns the window. [Crash recovery](#after-a-crash-launchd-starts-bip-again) brings bip back, without extensions if the crash repeats.
 
 Managing extensions is live. **Manage Extensions** in the palette lists each one with its state, memory, last error and log, and can reload, disable or remove it. `bip ext new <name>` writes a folder with a `tsconfig.json` and the `@bip/api` types, so the editor completes the API. Bip's own AI Usage and Amp extensions are written this way, against the public API only, which proves the API has enough room.
 
@@ -572,17 +573,19 @@ You choose how long history is kept, in the settings window or with `keep` under
 
 ## Calculator and conversions answer in the first row
 
-Typing `120 usd in eur`, `10kg + 500g` or `2^32` puts the answer in the first row. Enter copies it, ⌘Enter pastes it, and each answer is kept in a calculator history. The engine is `fend-core`, an MIT crate that describes itself as an "arbitrary-precision unit-aware calculator" (1.5.9, October 2026). Arbitrary precision improves on Tinycast, whose engine computes in `Double`.
+Typing `120 usd in eur`, `10kg + 500g` or `2^32` puts the answer in the first row. Enter copies it, ⌘Enter pastes it, and each answer is kept in a calculator history. The calculator is built the way Tinycast's is: one engine of bip's own, in `crates/bip-calc`, that answers every kind of question. It has no clock and no network. With each call the kernel hands it the current time, your time zone, the rate table, your region's currency and your number format, so every answer can be tested with fixed inputs. A query passes through an ordered list of grammars and the first one that answers wins: date facts, date and time phrases, time zones, number bases, arithmetic on quantities with units, unit conversion, currency conversion, percent phrases, and then the rarer ones. [The reference notes](reference/tinycast.md#calculator-and-conversions) give the order and what each stage reads.
 
-Arbitrary precision also means that a huge power or factorial could run for a long time, and evaluation happens on every keystroke inside the 8 ms budget. Bip therefore calls fend's `evaluate_preview_with_interrupt` and stops it after 4 ms. An expression that needs longer shows no answer. The preview call also returns nothing for an answer over 50 characters, and it turns fend's random functions off.
+Numbers are 64-bit floats, as in Tinycast. An answer shows at most ten significant digits, grouped in threes, and switches to exponent form above 2^53, where a float no longer holds every whole number. A result that overflows shows no answer. That bounds both what a keystroke can cost and how long an answer can be, so the engine needs no time limit and never hides a long result. The price is that whole numbers above about 9 × 10^15 are approximate.
 
-Tinycast's calculator cannot be taken as it is. It is 9,500 lines of AGPL Swift, and its rates come from the author's own server at `tinycast.dev`. Under the MIT license from [decision 1](#decisions-you-made), bip writes its own phrase layer over fend for date math (`days till 9 april`), time zones (`5pm london in sf`) and percent phrases, and grows it by use.
+The engine reads and writes numbers in one English form. The kernel rewrites what you type from your region's format before the engine sees it, and rewrites the answer back for display, so no grammar knows about decimal commas. Half-typed input shows nothing, an expression that ends in an operator keeps the last answer on screen, and only a real mistake, such as adding kilograms to meters, shows an error.
+
+Tinycast's engine itself cannot be taken. It is 9,500 lines of AGPL Swift with its own unit, currency and country tables, and its rates come from the author's server at `tinycast.dev`. Under the MIT license from [decision 1](#decisions-you-made), bip writes the engine from the reference notes and rebuilds each table from a public source: units from the SI definitions, currency codes and names from ISO 4217 and CLDR, and time zones from the IANA database. Unit definitions from `fend-core`, an MIT calculator crate, may be adapted. The first version covers arithmetic, units, currencies, percent phrases, date math (`days till 9 april`) and time zones (`5pm london in sf`). The rarer grammars, such as loans, statistics and cooking measures, are added by use.
 
 An amount with no target, such as `100 usd`, is converted to the currency of your Mac's region. Yours is Uzbekistan, so the answer is in UZS, and `currency` under `[calculator]` changes it. An amount already in that currency is converted to USD, as in Tinycast.
 
-The kernel fetches exchange rates at most once a day, caches them on disk so the last snapshot answers offline, and hands them to fend through its `set_exchange_rate_handler_v2` hook. Fiat rates come from Frankfurter, an open-source service that needs no key and blends central banks' published rates. The European Central Bank's list alone would not do: it has about 30 currencies, and UZS and KZT are not among them. I called Frankfurter on 2026-12-21 and it returned USD to UZS, KZT, RUB and EUR.
+The kernel fetches exchange rates at most once a day, caches them on disk so the last snapshot answers offline, and hands the table to the engine with each call. Fiat rates come from Frankfurter, an open-source service that needs no key and blends central banks' published rates. The European Central Bank's list alone would not do: it has about 30 currencies, and UZS and KZT are not among them. I called Frankfurter on 2026-12-21 and it returned USD to UZS, KZT, RUB and EUR.
 
-Crypto rates come from the `currency-api` project's daily files, fetched by date with its mirror as the fallback, because its `latest` address can be cached for a week. That project names no source for its numbers, so crypto answers are approximate. Both sources are set under `[calculator]` and can be replaced. Which units and number bases fend covers without extra work is confirmed when it is wired in.
+Crypto rates come from the `currency-api` project's daily files, fetched by date with its mirror as the fallback, because its `latest` address can be cached for a week. That project names no source for its numbers, so crypto answers are approximate. Both sources are set under `[calculator]` and can be replaced.
 
 ## The rest of Tinycast becomes catalog entries, extensions, or is left out
 
@@ -705,7 +708,9 @@ Two things here are uncertain, and the fourth spike settles both on your macOS b
 - Taking over ⌘Tab. FinderTab does it with an event tap alone. Vorssaint's source says that is not enough, because the Dock's ⌘Tab "is a symbolic hotkey, not an event the session tap can swallow". It can switch the system shortcut off through a private call, but that setting is off by default, so out of the box it also relies on the tap. Both cannot be right for the same macOS version.
 - Thumbnails. The public route is ScreenCaptureKit, which needs the Screen Recording permission and, on macOS 15, showed a consent prompt again every month. Whether macOS 26 and 27 still do is not verified. Vorssaint uses a private capture call first, which also returns minimized windows and windows on other Spaces.
 
-If the spike picks the private call, the system's ⌘Tab stays off even after bip exits, so a crash would leave you with no ⌘Tab at all. Bip writes a marker before it switches the shortcut off, and switches it back on when it quits. After a crash, the next launch finds the marker and restores the shortcut, which launchd makes a matter of seconds. If the lid guard is running, it restores the shortcut at once.
+One rule holds whichever route the spike picks: **while the switcher is on and bip is running, ⌘Tab is bip's, and in every other case it is macOS's own.** Turning the switcher off, quitting bip and a crash all give ⌘Tab back at once, with nothing for you to do.
+
+The event tap is the first choice, because it keeps that rule for free: a tap ends with the process that owns it. The private call is used only if the tap cannot swallow ⌘Tab on your macOS. It leaves the system's shortcut off after bip exits, so bip then runs the same small guard process that closed-lid mode uses, for as long as the shortcut is off. The guard waits for the app to exit for any reason and switches the shortcut back on. Bip switches it back itself when it quits or the switcher is turned off. It also writes a marker before switching the shortcut off, so that a launch after both bip and the guard were killed still restores it.
 
 Both private calls fall under [decision 3](#decisions-you-made). Without Screen Recording, the switcher shows app icons and window titles only. Windows and Linux get the switcher after their ports, since each needs its own window listing and capture. On Linux both come from Quickshell's `ToplevelManager` and `ScreencopyView`.
 
@@ -860,10 +865,10 @@ NSH reports 17.6 MB for a hello-world TSX executable on macOS. Bip adds the kern
 
 The spikes come first because each can change the design. Each is a throwaway program, a few days at most.
 
-- [ ] 1. A hotkey palette with one hot-reloaded extension card, built in NSH on macOS. This tests an `AppView` inside a window, and measures the memory of one engine per surface with the card on two surfaces at once. It also checks the basics the design assumes: an accessory app with no Dock icon, the palette over a full-screen app and the island gone there, clicks through the island's empty area to the menu bar, hover and trackpad ticks on a panel that does not activate, a launchd agent that starts the app and brings it back after a crash, a script that runs without the app's permissions, and whether a rebuild signed with your Developer ID keeps its Accessibility grant.
+- [ ] 1. A hotkey palette with one hot-reloaded extension card, built in NSH on macOS. This tests an `AppView` inside a window, and measures the memory of one engine per surface with the card on two surfaces at once. It also checks the basics the design assumes: an accessory app with no Dock icon, the palette over a full-screen app and the island gone there, clicks through the island's empty area to the menu bar, hover and trackpad ticks on a panel that does not activate, a launchd agent that starts the app and brings it back after a crash and after a panic on the engine thread, a script that runs without the app's permissions, and whether a rebuild signed with your Developer ID keeps its Accessibility grant.
 - [ ] 2. NSH's module patches in a packaged build, to see whether state-preserving hot reload can ship.
 - [ ] 3. `fff-search` on your home folder: index time, memory and 95th-percentile query time, in the main process and in a child.
-- [ ] 4. Taking over ⌘Tab and capturing a window thumbnail on your macOS, with and without the private calls, and with Secure Input on. It also kills the program while it holds ⌘Tab, to check that the next launch gives the shortcut back.
+- [ ] 4. Taking over ⌘Tab and capturing a window thumbnail on your macOS, with and without the private calls, and with Secure Input on. It also kills the program while it holds ⌘Tab, to check that macOS's own ⌘Tab works again at once, without a relaunch.
 - [ ] 5. One Core Audio process tap: gain, boost to 200%, and the delay it adds on built-in speakers and on Bluetooth. It also sends a pause to the app that is playing, to see whether macOS accepts it.
 - [ ] 6. A Quickshell palette in an Omarchy 4.6 VM that searches a stub daemon over the socket on every keystroke. This measures the delay per keystroke and the memory of a second Quickshell process. The delay decides whether the Rust client plugin is built. It tests whether focus returns to the previous window when the palette closes, whether QML outside Quickshell's own folder reloads on save, and whether a key bound through bip's Lua file reaches a `GlobalShortcut` registered beside Omarchy's.
 
@@ -874,7 +879,7 @@ The design is locked in this sense. The split into kernel and front end, the one
 | 1 | Extension surfaces become child windows that bip positions. If one engine per surface costs too much memory, a widget can be placed on one surface at a time. Without trackpad ticks the island opens silently, and without hover it opens on a click. If NSH cannot draw the palette or the island at all, the front end is replaced and the kernel stays. |
 | 2 | Extensions keep whole-extension reload. |
 | 3 | Bip builds a compact name index of its own behind the same trait. |
-| 4 | The switcher uses the private call. With neither route it moves to a key of its own. Pictures fall back to icons and titles. |
+| 4 | If neither the tap nor the private call takes ⌘Tab, the switcher moves to a key of its own and ⌘Tab stays macOS's. If no capture works, pictures fall back to icons and titles. |
 | 5 | Per-app sliders are left out on outputs where the tap lags, and the master slider and device picker remain. If the pause is refused, bip only mutes the speakers. |
 | 6 | The Rust client plugin is built. |
 
@@ -882,7 +887,7 @@ The Windows and Linux sections are designs from reading, with less source behind
 
 | Milestone | Contents | Done when |
 | --- | --- | --- |
-| M1 | palette with ⌘K, app search and ranking, hotkeys, script commands, clipboard history, configuration, `bip` command, launchd agent | bip answers ⌘Space, ⌥1 and ⌥2 every day, within the budgets in the search section. Tinycast stays for what M2 brings. |
+| M1 | palette with ⌘K, app search and ranking, hotkeys, script commands, clipboard history, configuration, `bip` command, launchd agent | bip answers ⌘Space, ⌥1 and ⌥2 every day, within the budgets in the search section. Tinycast is quit while bip runs, because both bind the same keys, so its file search and calculator are missing until M2 unless you start it again. |
 | M2 | file search, calculator and conversions, System Settings panes, system actions, favorites, aliases, quicklinks, site shortcuts, web search, emoji, `bip://` links, automatic updates | Tinycast is uninstalled. Its widgets and AI usage come back in M3. |
 | M3 | extension host and API, hot reload, cards, island, dev servers, AI Usage and Amp extensions, sounds | you edit a card's TSX and it changes on screen; the island shows a finished Amp thread |
 | M4 | keep awake, menu bar icon, cleaning mode, mixer, pause when headphones disconnect, app switcher; then now playing, the file shelf, and volume and brightness in the island | Vorssaint and FinderTab are quit for good |
@@ -917,7 +922,9 @@ Nothing in this document has been built or run. Beyond the six spikes, these poi
 - Whether bip's launchd agent keeps working after an update replaces the app and restarts it.
 - The links that open a new Claude or ChatGPT chat were read about, not opened.
 - Whether cleaning mode blocks the power button and Touch ID.
-- What `fend-core` covers without extra work, and how promptly it stops when interrupted.
+- How large bip's own calculator engine grows. Tinycast's is 9,500 lines, and I did not read fend's unit definitions to see what can be adapted.
+- The NSH claims in this document were read on `main` at `f2297fe`, two days after the pinned v0.10.1. At the tag I confirmed only that the pieces this design names exist: the island's click-through, the `overlay` capability, `installAndRestart`, `cutouts`, `aboveDock`, the `NSPanel` popup, `activationPolicy`, capability files and `host.call`. The engine panic in the crash section differs between the two, and other differences may exist.
+- The heartbeat that tells the kernel the shell's engine has died is a design on paper.
 - Whether changing the lid action on Windows needs administrator rights.
 - Whether a logind lid lock is enough on GNOME and KDE, which hold their own.
 - Whether walking protected folders without Full Disk Access prompts folder by folder or fails silently.
@@ -939,7 +946,7 @@ You settled the first five on 2026-12-20 and the last two on 2026-12-22. That da
 
 | Project | Revision read | License |
 | --- | --- | --- |
-| NSH, `longbridge/nsh` | `f2297fe`, version 0.10.0 | Apache-2.0 |
+| NSH, `longbridge/nsh` | `f2297fe` on `main` (2026-12-20); pinned release `v0.10.1`, `b799cb0` | Apache-2.0 |
 | Nex, `huacnlee/nex` | `e5e0b6b` | MIT |
 | Quickshell, `quickshell-mirror/quickshell` | documentation for 0.3.2 only | LGPL-3.0 |
 | Omarchy, `omacom/omarchy` | `9cf54d3`, tag `v4.6.1` | MIT |
