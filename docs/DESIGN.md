@@ -132,12 +132,13 @@ On Linux this socket also carries the whole UI. The kernel therefore has one API
 
 ### After a crash, launchd starts bip again
 
-NSH's own launch at login registers `SMAppService.mainApp`, which opens an app at login and does nothing after a crash. On macOS bip ships its own launchd agent inside the app instead and registers it through `SMAppService`. Four rules make the restart work:
+NSH's own launch at login registers `SMAppService.mainApp`, which opens an app at login and does nothing after a crash. On macOS bip ships its own launchd agent inside the app instead and registers it through `SMAppService`. Five rules make the restart work:
 
 - The agent sets `KeepAlive` to `SuccessfulExit = false`, so launchd starts bip at login and again after any exit by a signal or with a failing status. A normal quit returns 0 and stays quit.
-- Only a quit, restart or update that was asked for may return 0, and bip never stays up with a dead UI. On the pinned v0.10.1, a panic on the shell's engine thread ends that thread and leaves the app running with windows that no longer answer. On NSH's `main` the same panic ends the app with status 0, which launchd would read as a normal quit. Neither brings bip back. The shell therefore sends the kernel a heartbeat over the host channel. When it has been silent for ten seconds, or when the app is ending without having been asked to, the kernel exits with a failing status.
-- Opening bip by hand asks launchd to start the agent and then exits, because launchd restarts only the copy it started.
+- Only a quit, restart or update that was asked for may return 0, and bip never stays up with a dead UI. On the pinned v0.10.1, a panic on the shell's engine thread ends that thread and leaves the app running with windows that no longer answer. On NSH's `main` the same panic ends the app with status 0, which launchd would read as a normal quit. Neither brings bip back. The kernel therefore installs a panic hook, and the shell tells it which thread its engine runs on. A panic on that thread makes the kernel exit with a failing status, and so does any exit that was not asked for. A panic in an extension's engine does not: that surface stops and bip stays up. A shell that hangs without a panic is not detected.
+- Opening bip by hand asks launchd to start the agent and then exits, because launchd restarts only the copy it started. If you have switched the agent off under Login Items in System Settings, bip runs as an ordinary app with no restart after a crash, and the settings window says so.
 - Bip writes a start marker at launch and clears it after 20 seconds or at a normal quit. When two starts in a row leave the marker behind, the next one runs with extensions off and a toast says so. **Manage Extensions** turns them back on one at a time. Without this rule, a widget that crashes NSH would crash it again at every restart.
+- Restarting has an end. Each start that finds the last run died is counted, and the fifth within ten minutes shows a notification and exits with status 0, so launchd leaves bip down until you open it. That start runs with extensions off and shows the last error.
 
 A crash can also leave two system settings changed: disabled sleep and the ⌘Tab shortcut. The [keep-awake](#keep-awake-matches-vorssaint-and-closed-lid-mode-costs-one-admin-prompt) and [app switcher](#app-switcher-every-app-that-has-a-window-with-pictures) sections say how each is put back. How Windows starts bip again after a crash is decided in M5.
 
@@ -238,7 +239,7 @@ AppView::load(Bundle::source(js)) on each live surface of that extension
 new code is on screen; state kept in bip.state() survives, component-local signals reset
 ```
 
-A manifest declares what an extension contributes, so the palette can list its commands without running any of its code. Each surface runs in an engine of its own, and so does a background task. An engine starts when its surface becomes visible or its timer fires, and stops after it has been idle.
+A manifest declares what an extension contributes, so the palette can list its commands without running any of its code. Each surface runs in an engine of its own, and so does a background task. An engine starts when its surface becomes visible or its timer fires, and stops after it has been idle. A search provider's engine starts when the palette opens. A background task and a search provider have no surface, so each runs in an `AppView` that is never put in a window. NSH does not document that, and the first spike tests it. If it fails, they run in a window that is never shown.
 
 ```toml
 # ~/.config/bip/extensions/ai-usage/extension.toml
@@ -368,6 +369,7 @@ display_may_sleep = true
 lid_closed = true
 display_off_when_lid_closed = true
 stop_at_battery = 20
+stop_when_hot = true                   # ends a closed-lid session when the Mac runs hot
 start_on_power = true
 start_on_external_display = true
 start_with_apps = []
@@ -550,7 +552,7 @@ Tinycast's modifier-only bindings, double taps and hyper key need an event tap a
 
 ## Clipboard history is captured by the kernel and pasted into the app you came from
 
-The kernel watches the clipboard from launch, whether or not any window is open, and stores every format the source app offered, as Raycast does. The list sorts entries into text, links, emails, colors, images and files, and several files copied together are one entry. `clipboard.history` opens it as a palette view with its own hotkey. Enter pastes into the app you were in with the original formatting, ⌘Enter only copies, and [⌘K](#k-shows-every-action-with-raycasts-keys) has the rest. Copying something that is already in the history moves the old entry to the top. A pinned entry keeps its place.
+The kernel watches the clipboard from launch, whether or not any window is open, and stores every format the source app offered, as Raycast does. The list sorts entries into text, links, emails, colors, images and files, and several files copied together are one entry. `clipboard.history` opens it as a palette view with its own hotkey. Enter pastes into the app you were in with the original formatting, ⌘Enter only copies, and [⌘K](#k-shows-every-action-with-raycasts-keys) has the rest. Copying something that is already in the history moves the old entry to the top. A pinned entry keeps its place. History starts empty: bip imports nothing from Tinycast.
 
 | OS | Sees a copy by | Pastes by | Gap |
 | --- | --- | --- | --- |
@@ -619,6 +621,7 @@ Bip carries every control on the Vorssaint panel in your screenshot, plus the on
 | Start a session when bip opens | yes | yes | yes |
 | Automation: external display connected, on power, chosen apps running; any or all; delay after unplugging; pause while locked | yes | yes | yes |
 | Stop below a battery level, 20% by default | yes | yes | yes |
+| Stop a closed-lid session when the Mac runs hot, on by default | yes | decided in M5 | decided in M6 |
 | Move the pointer slightly every few minutes | yes, needs Accessibility | yes | X11 yes; Wayland depends on the compositor |
 | Keep going with the lid closed | yes, one admin prompt | by setting the power plan's lid action to do nothing | yes on systemd |
 | Turn the built-in display off while the lid is closed | yes | decided in M5 | decided in M6 |
@@ -640,11 +643,12 @@ Reports disagree on whether display sleep works at all while sleep is switched o
 
 `display_may_sleep` only lets macOS's own timer run, and that timer can be set to Never, as yours is on the charger. The switch then does nothing, so bip says so in a line under it, wherever the switch appears: "macOS never turns the screen off on the charger. Set a time in Lock Screen settings." A button beside the text opens that page. The line names the power source that is set to Never, and it goes away once both have a time. The kernel reads the two timers with `pmset -g custom`, which needs no permission, each time the switch is shown.
 
-A Mac that cannot sleep in a closed bag is the one dangerous state in bip, so four guards surround it:
+A Mac that cannot sleep in a closed bag is the one dangerous state in bip, so five guards surround it:
 
 - Bip writes a marker before it disables sleep and removes it after it restores sleep. A marker found at launch means the last run died. Bip then turns sleep back on if it is still disabled, and keeps closed-lid mode off, even with `lid_closed = true`, until you turn it on or start a session yourself.
 - The lid guard, a small process started with the mode, waits for the app to exit for any reason and restores sleep, and the brightness if bip had set it to zero. It leaves the marker for the next launch. Vorssaint restores only at its next launch; the guard closes that gap. The guard runs in a session of its own, because launchd kills the process group of a job that dies.
 - The battery limit ends a closed-lid session like any other.
+- Heat ends one too. The battery limit never fires on power, so a Mac charging from a power bank in a bag would otherwise stay awake. macOS reports how hot it runs in four steps, through a public call that needs no permission (`ProcessInfo.thermalState`); on this Mac it answered "nominal". When it reaches the third step, "serious", while the lid is shut, bip ends the session and restores sleep, and a notification says why. `stop_when_hot = false` turns this off. It never acts with the lid open, so a Mac that runs hot while you work keeps its session. The cost is that a heavy job on a desk with the lid shut can be stopped the same way.
 - Whichever of the two restores sleep, bip or the guard, also puts the Mac to sleep if the lid is already shut, unless macOS would keep it awake anyway, as it does with an external display on power. Vorssaint's source explains why this is needed: macOS looks at the lid only when it opens or closes, so a lid shut during the session "is never looked at again".
 
 This has a cost: if bip crashes during an overnight job with the lid shut, the Mac sleeps and the job stops. You chose that over resuming the session, because a closed Mac may be in a bag.
@@ -816,7 +820,7 @@ A feature that is switched off runs nothing: no watcher, no event tap, no regist
 | Full Disk Access | file search in protected folders | those folders are missing from results |
 | Automation | restart, shut down, log out, empty trash, toggle appearance | the action reports that it failed |
 | Administrator, once | closed-lid mode | the toggle stays off |
-| Notifications | session ended, battery cutoff | silent |
+| Notifications | session ended, battery cutoff, heat cutoff | silent |
 
 macOS 27.3 changed the Accessibility permission. For an app that is not an assistive tool, System Settings now calls it System & App Protection Override and lets you grant either the entire Mac or only the apps you choose. This document keeps the short name. The old check, `AXIsProcessTrusted`, reportedly says yes as soon as one app is chosen, so bip asks about all applications, with an option that 27.3 added. Developers also report that with chosen apps only, an event tap can be created and then receive nothing, and a synthetic ⌘V reaches only those apps. Cleaning mode, pointer movement and the switcher therefore refuse to start without the full grant and say which choice to make. A paste into an app you did not choose stays on the clipboard. Full Disk Access can be limited to chosen folders in the same way, and file search then misses the others.
 
@@ -865,7 +869,7 @@ NSH reports 17.6 MB for a hello-world TSX executable on macOS. Bip adds the kern
 
 The spikes come first because each can change the design. Each is a throwaway program, a few days at most.
 
-- [ ] 1. A hotkey palette with one hot-reloaded extension card, built in NSH on macOS. This tests an `AppView` inside a window, and measures the memory of one engine per surface with the card on two surfaces at once. It also checks the basics the design assumes: an accessory app with no Dock icon, the palette over a full-screen app and the island gone there, clicks through the island's empty area to the menu bar, hover and trackpad ticks on a panel that does not activate, a launchd agent that starts the app and brings it back after a crash and after a panic on the engine thread, a script that runs without the app's permissions, and whether a rebuild signed with your Developer ID keeps its Accessibility grant.
+- [ ] 1. A hotkey palette with one hot-reloaded extension card, built in NSH on macOS. This tests an `AppView` inside a window, and measures the memory of one engine per surface with the card on two surfaces at once. It runs one engine with no window, as a background task needs. It also checks the basics the design assumes: an accessory app with no Dock icon, the palette over a full-screen app and the island gone there, clicks through the island's empty area to the menu bar, hover and trackpad ticks on a panel that does not activate, a launchd agent that starts the app and brings it back after a crash and after a panic on the engine thread, a script that runs without the app's permissions, and whether a rebuild signed with your Developer ID keeps its Accessibility grant.
 - [ ] 2. NSH's module patches in a packaged build, to see whether state-preserving hot reload can ship.
 - [ ] 3. `fff-search` on your home folder: index time, memory and 95th-percentile query time, in the main process and in a child.
 - [ ] 4. Taking over ⌘Tab and capturing a window thumbnail on your macOS, with and without the private calls, and with Secure Input on. It also kills the program while it holds ⌘Tab, to check that macOS's own ⌘Tab works again at once, without a relaunch.
@@ -889,14 +893,14 @@ The Windows and Linux sections are designs from reading, with less source behind
 | --- | --- | --- |
 | M1 | palette with ⌘K, app search and ranking, hotkeys, script commands, clipboard history, configuration, `bip` command, launchd agent | bip answers ⌘Space, ⌥1 and ⌥2 every day, within the budgets in the search section. Tinycast is quit while bip runs, because both bind the same keys, so its file search and calculator are missing until M2 unless you start it again. |
 | M2 | file search, calculator and conversions, System Settings panes, system actions, favorites, aliases, quicklinks, site shortcuts, web search, emoji, `bip://` links, automatic updates | Tinycast is uninstalled. Its widgets and AI usage come back in M3. |
-| M3 | extension host and API, hot reload, cards, island, dev servers, AI Usage and Amp extensions, sounds | you edit a card's TSX and it changes on screen; the island shows a finished Amp thread |
+| M3 | extension host and API, hot reload, cards, island, dev servers, AI Usage and Amp extensions, sounds | you edit a card's TSX and it changes on screen; the island shows a finished Amp thread. Vorssaint's own island is switched off from here, so two do not share the notch. |
 | M4 | keep awake, menu bar icon, cleaning mode, mixer, pause when headphones disconnect, app switcher; then now playing, the file shelf, and volume and brightness in the island | Vorssaint and FinderTab are quit for good |
 | M5 | Windows port, starting with a throwaway palette that tests focus return, Acrylic and `RegisterHotKey`; a restart after a crash | M1 to M4 features pass on Windows 11 |
 | M6 | Linux: the daemon and the Quickshell front end | the palette, island and cleaning mode work on Omarchy and on plain Hyprland first, then on KDE, Sway, niri and COSMIC, with the gaps listed above |
 
 The kernel is tested without a window, with `cargo test` against fake platform backends, which is why it has no NSH dependency. The UI is tested with `nsh test`, which opens the real app headlessly, emulates each platform and seeds storage; Nex runs the same setup on macOS, Linux and Windows in CI. The socket protocol is tested with `cargo test` against a daemon with fake backends. Permissions, hotkeys, audio and the lid cannot be tested headlessly, and the Linux QML has no automated test in this design, so each feature section above becomes a manual checklist on a real machine.
 
-Releases on macOS and Windows use `scripts/package.sh` and NSH's updater with a signed manifest on GitHub Releases, which is what Nex ships. On Linux a release is the `bip` binary and the QML folder in one archive or distro package that depends on `quickshell`, and the system's package manager updates it.
+Releases on macOS and Windows use `scripts/package.sh` and NSH's updater with a signed manifest on GitHub Releases, which is what Nex ships. The repository, `frixaco/bip`, is public, so the updater needs no token. On Linux a release is the `bip` binary and the QML folder in one archive or distro package that depends on `quickshell`, and the system's package manager updates it.
 
 ## What is not verified
 
@@ -922,9 +926,10 @@ Nothing in this document has been built or run. Beyond the six spikes, these poi
 - Whether bip's launchd agent keeps working after an update replaces the app and restarts it.
 - The links that open a new Claude or ChatGPT chat were read about, not opened.
 - Whether cleaning mode blocks the power button and Touch ID.
+- Whether macOS's heat reading reaches "serious" soon enough in a closed bag. I read it once, on a cool Mac.
 - How large bip's own calculator engine grows. Tinycast's is 9,500 lines, and I did not read fend's unit definitions to see what can be adapted.
 - The NSH claims in this document were read on `main` at `f2297fe`, two days after the pinned v0.10.1. At the tag I confirmed only that the pieces this design names exist: the island's click-through, the `overlay` capability, `installAndRestart`, `cutouts`, `aboveDock`, the `NSPanel` popup, `activationPolicy`, capability files and `host.call`. The engine panic in the crash section differs between the two, and other differences may exist.
-- The heartbeat that tells the kernel the shell's engine has died is a design on paper.
+- The panic hook that tells the kernel the shell's engine has died is a design on paper. That a module function runs on the engine thread comes from NSH's documentation.
 - Whether changing the lid action on Windows needs administrator rights.
 - Whether a logind lid lock is enough on GNOME and KDE, which hold their own.
 - Whether walking protected folders without Full Disk Access prompts folder by folder or fails silently.
