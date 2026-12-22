@@ -1,0 +1,6 @@
+/target/
+/.nsh/
+/out/
+node_modules/
+/.amp/in/
+.DS_Store
