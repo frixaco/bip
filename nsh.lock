@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "bip-native",
+      "version": "0.1.0",
+      "path": "ext/bip-native",
+      "module": "bip-native"
+    }
+  ]
+}

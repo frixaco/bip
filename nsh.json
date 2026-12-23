@@ -1,0 +1,9 @@
+{
+  "name": "Bip Prototype",
+  "id": "com.frixaco.bip.prototype",
+  "version": "0.1.0",
+  "build": 1,
+  "macos": { "activationPolicy": "accessory" },
+  "theme": "theme.json",
+  "dependencies": { "bip-native": { "path": "ext/bip-native" } }
+}

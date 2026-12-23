@@ -48,4 +48,4 @@ On the local prototype branch, `scripts/nsh` fetches the pinned Apple silicon SD
 
 - `scripts/nsh run` opens the prototype. Its development shortcut is ⌃⌥Space.
 - `cargo test --workspace` runs the Rust tests. `scripts/nsh check` checks the bridge and TSX, and `scripts/nsh build` bundles the UI.
-- `scripts/nsh test tests` runs the UI tests. Add `--target macos --headless` for AppKit rendering.
+- `scripts/nsh test tests/Palette.test.tsx` runs the UI tests. Add `--target macos --headless` for AppKit rendering.

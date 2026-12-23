@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/*", "ext/bip-native"]
+resolver = "3"

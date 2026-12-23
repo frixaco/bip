@@ -1,0 +1,29 @@
+{
+  "name": "Bip",
+  "cssVars": {
+    "light": {
+      "background": "#f4f5f8",
+      "foreground": "#17191e",
+      "muted-foreground": "#555860",
+      "popover": "#fafbfd",
+      "primary": "#225ccc",
+      "accent": "rgba(49,97,201,0.14)",
+      "border": "rgba(24,30,51,0.12)",
+      "keycap": "rgba(20,26,48,0.08)",
+      "veil": "rgba(250,250,255,0.23)",
+      "destructive": "#ae2828"
+    },
+    "dark": {
+      "background": "#242529",
+      "foreground": "#f6f7fa",
+      "muted-foreground": "#b6b9c2",
+      "popover": "#2c2d32",
+      "primary": "#90baff",
+      "accent": "rgba(128,174,255,0.19)",
+      "border": "rgba(243,246,255,0.13)",
+      "keycap": "rgba(245,247,255,0.10)",
+      "veil": "rgba(20,21,26,0.27)",
+      "destructive": "#ff9898"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "bip-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+nsh-core = "=0.10.1"
+bip-platform = { path = "../../crates/bip-platform" }
+bip-core = { path = "../../crates/bip-core" }

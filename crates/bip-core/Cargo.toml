@@ -1,0 +1,17 @@
+[package]
+name = "bip-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bip-platform = { path = "../bip-platform" }
+bip-calc = { path = "../bip-calc" }
+neo_frizbee = "0.13.3"
+rusqlite = "0.41"
+async-channel = "2.5"
+url = "2.5"
+toml_edit = "0.25"
+
+[dev-dependencies]
+tempfile = "3"

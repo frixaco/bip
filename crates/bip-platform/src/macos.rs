@@ -105,6 +105,8 @@ impl Desktop for Mac {
 
     fn icon(&self, path: &Path) -> Option<String> {
         autoreleasepool(|_| {
+            // Ask for the app itself, without the alias badge on /Applications/Safari.app.
+            let path = path.canonicalize().ok()?;
             let image =
                 NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path.to_str()?));
             let mut rect = NSRect::new(NSPoint::ZERO, NSSize::new(64., 64.));
