@@ -24,9 +24,14 @@ test("a calculator answer can become the next query", async () => {
   await app.type("id:palette", "10kg + 500g");
   await app.waitFor("10.5 kg");
   await app.press("id:actions");
+  await app.waitFor("Copy Unformatted");
+  expect(app.texts()).not.toContain("Swap Units");
   await app.press("Use Answer in Search");
   await app.type("id:palette", " in g");
   await app.waitFor("10,500 g");
+  await app.keyboard.press("mod+k");
+  await app.press("Swap Units");
+  await app.waitFor("0.0105 kg");
   await app.clear("id:palette");
   await app.type("id:palette", "zzqvvzzqvv");
   await app.waitFor("No results");

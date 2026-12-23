@@ -15,7 +15,7 @@ type Profile = {
     launcher?: { reopen_within?: string; widgets?: string[][]; usage?: boolean };
     files?: { roots?: string[]; hidden?: boolean; enter?: string };
     clipboard?: { keep?: string };
-    island?: { enabled?: boolean; open_on?: string; agents?: boolean; haptics?: boolean; full_screen?: string; widgets?: string[] };
+    island?: { enabled?: boolean; open_on?: string; agents?: boolean; media_keys?: boolean; haptics?: boolean; full_screen?: string; widgets?: string[] };
     sounds?: { agents?: boolean };
     calculator?: { currency?: string };
     aliases?: Record<string, string>;

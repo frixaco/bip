@@ -7,7 +7,7 @@ use crate::{
 };
 use async_channel::{Receiver, Sender};
 use bip_platform::{
-    Desktop, Hotkeys, Mac, Region, launcher::Launcher, pasteboard::Pasteboard,
+    Desktop, Hotkeys, Mac, Region, island::MediaKeys, launcher::Launcher, pasteboard::Pasteboard,
     processes::LocalSocket,
 };
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ pub struct Kernel {
     pub events: Receiver<String>,
     sender: Sender<String>,
     watchers: Mutex<Vec<Box<dyn Send>>>,
+    media_keys: Mutex<Option<Box<dyn Send>>>,
     diagnostics: Mutex<Vec<String>>,
 }
 
@@ -105,6 +106,7 @@ impl Kernel {
             sender,
             events,
             watchers: Mutex::new(watchers),
+            media_keys: Mutex::new(None),
             diagnostics: Mutex::new(vec![]),
         })
     }
@@ -127,6 +129,19 @@ impl Kernel {
         });
         if let Err(e) = watch {
             warnings.push(e.clone());
+        }
+        let island = self.catalog.read().unwrap().preferences["island"].clone();
+        let mut keys = self.media_keys.lock().unwrap();
+        if island["enabled"] != true || island["media_keys"] != true {
+            keys.take();
+        } else if keys.is_none() {
+            match Mac.watch_media_keys(move |kind, level, muted| {
+                let percent = (level * 100.0).round() as u8;
+                self.notify(&format!("level:{kind}:{percent}:{muted}"));
+            }) {
+                Ok(guard) => *keys = Some(guard),
+                Err(e) => warnings.push(e),
+            }
         }
         *self.diagnostics.lock().unwrap() = warnings;
         Mac.register_toggle(move || {
@@ -236,6 +251,49 @@ impl Kernel {
         row.ok_or_else(|| "Result no longer available".into())
     }
 
+    pub fn run_command(
+        &self,
+        id: &str,
+        query: &str,
+        args: &[String],
+        token: Option<&str>,
+        output: &mut dyn FnMut(&[u8]),
+    ) -> Result<Outcome, String> {
+        let (row, preferences) = {
+            let catalog = self.catalog.read().unwrap();
+            let row = catalog
+                .find(id)
+                .filter(|r| r.actions.contains(&"run"))
+                .ok_or("Command unavailable")?;
+            (row, catalog.preferences.clone())
+        };
+        let active = std::cell::Cell::new(false);
+        let started = || {
+            if preferences["island"]["enabled"] == true {
+                let update = json!({"method":"island.push", "id":id, "title":row.label});
+                active.set(crate::island::dispatch(self, update).is_ok());
+            }
+        };
+        let context = commands::Context {
+            config_dir: &self.config,
+            data_dir: &self.data,
+            preferences: &preferences,
+            started: &started,
+        };
+        let result = commands::run(&Mac, context, &row.target, args, token, output);
+        if active.get() {
+            let status = if result.is_ok() { "Finished" } else { "Failed" };
+            let _ = crate::island::dispatch(
+                self,
+                json!({"method":"island.end", "id":id, "title":format!("{status}: {}", row.label)}),
+            );
+        }
+        if matches!(result, Ok(Outcome::Done { .. })) {
+            self.catalog.write().unwrap().picked(id, query)?;
+        }
+        result
+    }
+
     pub fn perform(
         &self,
         mut row: Row,
@@ -324,19 +382,6 @@ impl Kernel {
                 } else if row.kind != "Quicklink" {
                     self.catalog.write().unwrap().picked(&row.id, query)?;
                 }
-            }
-            "run" => {
-                let preferences = self.catalog.read().unwrap().preferences.clone();
-                let context = commands::Context {
-                    config_dir: &self.config,
-                    data_dir: &self.data,
-                    preferences: &preferences,
-                };
-                let result = commands::run(&Mac, context, &row.target, args, token, &mut |_| {})?;
-                if matches!(result, Outcome::Done { .. }) {
-                    self.catalog.write().unwrap().picked(&row.id, query)?;
-                }
-                return Ok(Some(result));
             }
             "open-with" => return commands::open_with(&Mac, &row.target, args).map(Some),
             "edit" | "quick-look" | "duplicate" | "terminal" | "trash" | "info" | "uninstall"

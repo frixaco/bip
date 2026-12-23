@@ -8,7 +8,7 @@ import { History } from "../ui/History";
 import { Emoji } from "../ui/Emoji";
 import { Mixer } from "../ui/Mixer";
 import { Search } from "./Search";
-import { Prompt, type Outcome } from "./Prompt";
+import { Prompt, hud, type Outcome } from "./Prompt";
 
 type Props = {
   hide: (clean?: boolean) => void;
@@ -30,9 +30,10 @@ export function Palette(p: Props) {
   const prompt = signal<{row: ResultRow; action: string; result: Outcome; args: string[]}>();
   const searching = computed(() => ["", "files.search", "web.search", "calc.history"].includes(page()));
   let previous = "";
-  let running = false;
+  let running: object | undefined;
 
   function navigate(id: string, value = "") {
+    running = undefined;
     if (!page() && id) previous = query();
     page.set(id);
     query.set(value);
@@ -41,6 +42,7 @@ export function Palette(p: Props) {
     revision.update(n => n + 1);
   }
   function back() {
+    running = undefined;
     if (prompt()) prompt.set(undefined);
     else if (page()) navigate("", previous);
     else p.hide();
@@ -59,7 +61,7 @@ export function Palette(p: Props) {
 
   async function run(row: ResultRow | undefined, action = row?.actions[0], args: string[] = [], token?: string) {
     if (!row || !action || running) return;
-    running = true;
+    const request = running = {};
     error.set("");
     const input = page() === "web.search" ? `web ${query()}` : query();
     try {
@@ -77,14 +79,24 @@ export function Palette(p: Props) {
       }
       if (row.id === "calc") await Bip.remember(input, row.target);
       if (action === "use") return navigate("", row.target);
-      if (["copy", "paste", "equation", "path", "name", "bundle", "deeplink"].includes(action)) {
+      if (action === "swap") return navigate("", Bip.calculationText(input, row.target, action));
+      if (["copy", "paste", "unformatted", "equation", "path", "name", "bundle", "deeplink"].includes(action)) {
         const text = action === "name" ? row.label : action === "bundle" ? row.id :
+          action === "unformatted" ? Bip.calculationText(input, row.target, action) :
           action === "equation" ? `${input} = ${row.target}` :
           action === "deeplink" ? `bip://run/${encodeURIComponent(row.id)}` : row.target;
         const warning = await Bip.write(text, action === "paste");
         if (warning) return error.set(warning);
       } else {
-        const result = await Bip.perform(row.id, input, action, page() === "files.search", hidden(), args, token) as Outcome | null;
+        const result = (action === "run" ? await Bip.runCommand(row.id, input, args, output => {
+          if (running === request) prompt.set({ row, action, args, result: { kind: "running", output } });
+        }, token) : await Bip.perform(row.id, input, action, page() === "files.search", hidden(), args, token)) as Outcome | null;
+        if (running !== request) return;
+        if (result?.kind === "done" && result.mode === "hud") {
+          prompt.set(undefined);
+          hide();
+          return hud.set(result.output || "Finished");
+        }
         if (result && (result.kind !== "done" || result.mode !== "silent")) {
           return prompt.set({ row, action, result, args });
         }
@@ -96,9 +108,14 @@ export function Palette(p: Props) {
       }
       hide();
     } catch (e) {
+      if (running !== request) return;
+      const task = prompt();
+      if (task?.result.kind === "running") {
+        prompt.set({ ...task, result: { kind: "done", mode: "output", output: task.result.output } });
+      }
       error.set(String(e));
     } finally {
-      running = false;
+      if (running === request) running = undefined;
     }
   }
   p.connect((row, args) => { navigate(""); void run(row, undefined, args); }, text => navigate("", text));

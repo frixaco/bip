@@ -127,6 +127,7 @@ pub struct Context<'a> {
     pub config_dir: &'a Path,
     pub data_dir: &'a Path,
     pub preferences: &'a Value,
+    pub started: &'a dyn Fn(),
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -317,6 +318,7 @@ pub fn run(
         approved: (h.inherit || fallback).then_some(&bytes),
         timeout: h.timeout,
     };
+    (context.started)();
     let text = platform.script(script, &mut |bytes| {
         if h.mode == "output" {
             output(bytes);

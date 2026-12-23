@@ -70,7 +70,7 @@ export function Results(p: CommandProps) {
     placeholder={p.placeholder ?? "Search or calculate…"} class="flex-1"
     searchPrefix={p.searchPrefix ?? <Icon name="search" size={21} />}
     searchBarClass={searchBar} searchClass={searchText}
-    listClass="flex-1 px-[9px] pb-2" itemClass={!p.query ? compactRow : row}
+    listClass="flex-1 px-[9px] pb-2" itemClass={p.itemClass ?? (!p.query ? compactRow : row)}
     groupClass="h-[32px] justify-center px-3 text-[12px] font-medium text-muted-foreground"
     empty={p.empty ?? <View class="absolute inset-x-0 top-[136px] items-center gap-3">
       <Icon name="search" size={26} /><Text class="text-[15px] text-muted-foreground">No results</Text>
@@ -79,9 +79,12 @@ export function Results(p: CommandProps) {
       <View class="flex-1 flex-row items-center gap-3">
         <ItemIcon id={entry.id} kind={entry.keywords[0]} />
         <Text style={{ numberOfLines: 1 }} class={entry.id === "calc" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
+        <If when={entry.keywords[0] === "Application" && entry.keywords[1] === "Running"}>
+          <View class="size-[6px] rounded-full bg-primary" accessibilityLabel="Running" />
+        </If>
         <If when={entry.checked}><Icon name="favorite" size={14} /></If>
         <If when={entry.group !== "Suggestions" && entry.group !== "Favorites" && entry.keywords[1] !== "preview"}>
-          <Text class="max-w-[200px] line-clamp-1 text-[13px] text-muted-foreground">{entry.keywords[1] || entry.keywords[0]}</Text>
+          <Text class="max-w-[200px] line-clamp-1 text-[13px] text-muted-foreground">{entry.group === "Files" && entry.keywords[1] || entry.keywords[0]}</Text>
         </If>
       </View>
     )} />;

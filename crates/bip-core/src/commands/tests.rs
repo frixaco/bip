@@ -21,6 +21,7 @@ fn context(root: &Path) -> Context<'_> {
         config_dir: root,
         data_dir: root,
         preferences: &Value::Null,
+        started: &|| {},
     }
 }
 

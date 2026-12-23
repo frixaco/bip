@@ -11,6 +11,7 @@ nsh-engine = { version = "=0.10.1", default-features = false, features = ["js-co
 nsh-bundler = { version = "=0.10.1", default-features = false }
 oxc = "=0.153.0"
 cap-std = "4"
+async-channel = "2.5"
 serde = { version = "1", features = ["derive"] }
 toml_edit = { version = "0.25", features = ["serde"] }
 bip-platform = { path = "../../crates/bip-platform" }

@@ -403,6 +403,8 @@ A script command is an executable in `commands/` with a comment header. Your cur
 open -a Helium --args --remote-debugging-port=9222
 ```
 
+Up to three `# bip.argument = Label` lines ask for nonempty positional arguments, in order. Bip passes each answer as one argument, without shell interpolation. `# bip.timeout = 30s` is the default, in whole seconds from 1 to 3600. `silent` closes the palette, `hud` shows the final line for two seconds without taking focus, and `output` streams stdout into a dismissible view. Dismissing the view lets the command finish in the background. A failure shows the exit status and stderr.
+
 On macOS a script runs without bip's own permissions, such as Full Disk Access. A script that needs them adds the header `# bip.inherit_permissions = true`. Bip asks once before the first such run and again when the file changes.
 
 Bip reloads configuration when a file changes. It parses the whole set, validates it against the schema, and applies only the sections that differ. An invalid file changes nothing: the last good configuration stays active and a toast names the file and line. The watcher follows symlinks and watches the parent directory, so stow, chezmoi and editors that save by renaming all work.
@@ -414,6 +416,8 @@ The local Mac prototype uses `~/.config/bip-prototype` and reserves ⌃⌥Space 
 `launcher.favorite_order` is an array of row ids. It defaults to empty, which leaves favorites in file order. Moving a favorite writes the order without moving settings between files. `launcher.usage` is a boolean, off until you enable the AI limits card's local provider connections. An empty URL disables a built-in quicklink.
 
 On the prototype, `island.agents` is a boolean, off until you choose to show Amp threads. `sounds.agents` defaults to true. The login agent is opt-in through the signed package's General settings. Its registration belongs to macOS, not to synced dotfiles. The host-specific filename uses the local name returned by `hostname` without a network lookup.
+
+`island.media_keys` is a boolean, off by default. When enabled, Bip handles volume and brightness only with full Accessibility access, no conflicting key filter and a visible island. A missing heartbeat returns the keys to macOS within 2.5 seconds. `island.widgets` is an array of extension widget IDs and defaults to empty.
 
 ## The palette is a full window, and ⌘K lists what you can do with a row
 

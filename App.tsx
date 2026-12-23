@@ -3,10 +3,11 @@ import { Application, Tray, Window, displays } from "nsh/desktop";
 import { Bip, type ResultRow } from "bip-native";
 import { openLink } from "./src/palette/Links";
 import { Palette } from "./src/palette/Palette";
+import { ScriptHud, hud } from "./src/palette/Prompt";
 import { assignment, fileRevision, message, profile, quit, refresh, section } from "./src/state/profile";
 import { SettingsWindow } from "./src/settings/Settings";
 import { Cleaning } from "./src/ui/Cleaning";
-import { Island } from "./src/ui/Island";
+import { Island, announce } from "./src/ui/Island";
 import { size } from "./src/ui/tokens";
 
 function position() {
@@ -75,6 +76,7 @@ function App() {
     return () => { clearInterval(timer); Tray.set(null); };
   });
   async function event(value: string) {
+    if (value === "copied" || value.startsWith("level:")) return announce(value);
     if (value === "island") return revision.update(n => n + 1);
     if (value === "files") return fileRevision.update(n => n + 1);
     if (value === "audio") return checkMixer();
@@ -119,6 +121,7 @@ function App() {
         connect={(run, find) => { execute = run; search = find; }} clean={() => { cleaning.set(true); hide(true); }} />
     </Window>
     <SettingsWindow close={() => section.set("")} />
+    <If when={hud()}><ScriptHud /></If>
     <If when={profile()?.values.island?.enabled}>
       <Island revision={revision()} openOn={profile()?.values.island?.open_on ?? "hover"} settings={() => settings("island")} />
     </If>

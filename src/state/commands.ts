@@ -40,6 +40,8 @@ export const commands: Record<string, { label: string; mac?: string }> = {
   paste: { label: "Paste Answer", mac: "mod+enter" },
   history: { label: "Calculator History" },
   rates: { label: "Refresh Rates" },
+  unformatted: { label: "Copy Unformatted", mac: "alt+mod+c" },
+  swap: { label: "Swap Units" },
   equation: { label: "Copy Equation", mac: "alt+shift+mod+c" },
   use: { label: "Use Answer in Search" },
   link: { label: "Copy Link" },

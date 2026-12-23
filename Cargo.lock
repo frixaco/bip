@@ -232,6 +232,7 @@ dependencies = [
 name = "bip-native"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "bip-core",
  "bip-platform",
  "cap-std",

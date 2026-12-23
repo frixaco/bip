@@ -126,7 +126,14 @@ pub fn dispatch(k: &Kernel, request: Value) -> Result<Value, String> {
                 let catalog = catalog()?;
                 k.notify(&command_event(&id, &args, |key| catalog.find(key))?);
             }
-            Request::Search { query } => return Ok(json!(k.search(&query))),
+            Request::Search { query } => {
+                let mut rows = k.search(&query);
+                if rows.first().is_none_or(|r| r.group == "Results") {
+                    let hidden = catalog()?.preferences["files"]["hidden"] == true;
+                    rows.extend(k.files(&query, false, hidden)?);
+                }
+                return Ok(json!(rows));
+            }
             Request::Check {} => {
                 catalog()?.config()?;
             }

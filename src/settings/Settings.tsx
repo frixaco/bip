@@ -232,6 +232,9 @@ export function Settings() {
           <Option title="Open on"><Choices id="island-open" options={{hover:"Hover",click:"Click"}} value={values()?.island?.open_on ?? "hover"} set={v=>save("island","open_on",v)} /></Option>
           <Option title="Trackpad feedback"><Toggle id="haptics" label="Trackpad feedback" checked={values()?.island?.haptics !== false} set={v=>save("island","haptics",v)} /></Option>
           <Option title="Full-screen apps"><Choices id="fullscreen" options={{hide:"Hide",show:"Show"}} value={values()?.island?.full_screen ?? "hide"} set={v=>save("island","full_screen",v)} /></Option>
+          <Option title="Volume and brightness keys" note="Show levels in the island. Requires full Accessibility access.">
+            <Toggle id="media-keys" label="Volume and brightness keys" checked={!!values()?.island?.media_keys} set={v=>save("island","media_keys",v)} />
+          </Option>
           <Option title="Amp threads" note="Read active threads from the local Amp CLI."><Toggle id="agents" label="Amp threads" checked={!!values()?.island?.agents} set={v=>save("island","agents",v)} /></Option>
           <Option title="Agent sounds"><Toggle id="sounds" label="Agent sounds" checked={values()?.sounds?.agents !== false} set={v=>save("sounds","agents",v)} /></Option>
           <ExtensionCards surface="island" />

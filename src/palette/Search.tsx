@@ -5,6 +5,7 @@ import { actions } from "../state/commands";
 import { fileRevision, message, profile, widgets } from "../state/profile";
 import { ActionPanel, Footer, Results, type CommandRef } from "../ui";
 import { Control } from "../ui/Controls";
+import { unfocusedRow } from "../ui/tokens";
 import { Widgets } from "../ui/Widgets";
 
 type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
@@ -144,11 +145,13 @@ export function Search(p: {
   return <>
     <View class="flex-1">
       <Results ref={ref => field = ref} query={p.query} placeholder={placeholder()}
+        itemClass={widget() ? unfocusedRow : undefined}
         searchPrefix={p.page ? <Control id="back" label="‹ Back" press={p.back} /> : undefined}
         listStyle={{ marginTop: cards().length * 72, marginRight: browse() && rows().length ? 292 : 0 }}
         loading={!profile() || (!matches().length && loading())}
         items={rows().map(r => ({ id: r.id, label: r.label, group: r.group,
-          keywords: r.group === "Files" ? [r.kind, browse() ? "preview" : r.target.split("/").at(-2) ?? ""] : [r.kind],
+          keywords: r.group === "Files" ? [r.kind, browse() ? "preview" : r.target.split("/").at(-2) ?? ""] :
+            r.actions.includes("quit-app") ? [r.kind, "Running"] : [r.kind],
           checked: r.actions.includes("unfavorite"), disabled: !r.actions.length }))}
         empty={emptyFiles() ? <View class="absolute inset-x-0 top-[135px] items-center gap-3">
           <Text class="text-[15px] text-muted-foreground">Choose which folders to search</Text>

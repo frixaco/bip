@@ -38,6 +38,16 @@ function poll<T>(value: Resource<T>, period: number, enabled = () => true) {
 
 const usageEnabled = () => profile()?.values.launcher?.usage === true;
 
+const notice = signal<string[]>();
+let clearNotice: number | undefined;
+export function announce(event: string) {
+  if (!profile()?.values.island?.enabled) return;
+  const [, kind, percent, muted] = event.split(":");
+  notice.set(event === "copied" ? ["Copied", "✓"] : [kind === "volume" ? "Volume" : "Brightness", muted === "true" ? "Muted" : `${percent}%`]);
+  clearTimeout(clearNotice);
+  clearNotice = setTimeout(() => notice.set(undefined), 1400);
+}
+
 function provider(id: string, name: string): Provider {
   const enabled = computed(usageEnabled);
   const limits = resource<boolean, Limit[]>(enabled, () => Bip.widget(id) as Promise<Limit[]>);
@@ -306,6 +316,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
   const sources = [provider("codex", "Codex"), provider("claude", "Claude")];
   const providers = computed(() => usageEnabled() ? sources : []);
   const compact = computed(() => {
+    if (notice()) return notice();
     const rows = items() ?? [];
     const working = rows.filter(item => item.agent === "working");
     const slots = rows.filter(item => item.agent !== "working" || item === working[0]).slice(0, 2).map(item => {
@@ -402,7 +413,13 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
             )}</If>
           </Button>
         }>
-          <View style={{ height: notch()?.size.height ?? 10 }} />
+          <View class="flex-row items-center justify-center" style={{ height: notch()?.size.height ?? (notice() ? 28 : 10) }}>
+            <If when={notice()}>{slots => <>
+              <Text class={`flex-1 text-center ${label}`}>{slots()[0]}</Text>
+              <View style={{ width: notch()?.size.width ?? 0 }} />
+              <Text class={`flex-1 text-center ${label}`}>{slots()[1]}</Text>
+            </>}</If>
+          </View>
           <Expanded revision={p.revision} items={items() ?? []} message={String(message() || items.error() || media.error() || "")}
             track={track()} media={control} providers={providers()}
             close={() => resize(false)} settings={p.settings} perform={perform} />

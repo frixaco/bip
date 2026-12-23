@@ -77,6 +77,7 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
             ("enabled", Bool),
             ("agents", Bool),
             ("widgets", Strings),
+            ("media_keys", Bool),
             ("open_on", Choice(&["hover", "click"])),
             ("haptics", Bool),
             ("full_screen", Choice(&["hide", "show"])),

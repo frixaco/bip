@@ -5,7 +5,8 @@ use bip_core::{
     kernel::{self, kernel},
 };
 use bip_platform::{
-    Desktop, Mac, launcher::Launcher, login::Login, pasteboard::Pasteboard, widgets::Widgets,
+    Desktop, Mac, island::MediaKeys, launcher::Launcher, login::Login, pasteboard::Pasteboard,
+    widgets::Widgets,
 };
 use nsh_core::{JsonValue, prelude::*};
 use serde_json::json;
@@ -138,7 +139,16 @@ impl Bip {
 
     /// Send the same request accepted by the local CLI.
     pub async fn request(request: JsonValue) -> Result<JsonValue, String> {
-        worker(move || island::dispatch(kernel()?, request)).await
+        worker(move || {
+            let context = request["method"] == "island.context";
+            let response = island::dispatch(kernel()?, request)?;
+            // Only the shell, never a socket client, can keep the key filter live.
+            if context {
+                Mac.media_keys_visible(response["hidden"] == false);
+            }
+            Ok(response)
+        })
+        .await
     }
 
     /// Resolve or authorize one incoming link, with its exact input.
@@ -162,7 +172,7 @@ impl Bip {
                 .await
                 .map_err(|e| e.to_string())??;
         }
-        if reason == "extensions" {
+        if reason == "extensions" || reason == "config" {
             worker(commands).await?;
         }
         worker(move || Ok(k.settings())).await
@@ -220,6 +230,40 @@ impl Bip {
             .map_err(|e| e.to_string())
     }
 
+    /// Stream a bounded preview. The final result contains the platform's full output tail.
+    pub async fn run_command(
+        id: String,
+        query: String,
+        args: Vec<String>,
+        output: Callback<String>,
+        token: Option<String>,
+    ) -> Result<JsonValue, String> {
+        let (tx, rx) = async_channel::bounded(2);
+        spawn(async move {
+            while let Ok(text) = rx.recv().await {
+                output.post(text);
+            }
+        });
+        worker(move || {
+            let mut preview = std::collections::VecDeque::new();
+            let mut last = None;
+            let result =
+                kernel()?.run_command(&id, &query, &args, token.as_deref(), &mut |bytes| {
+                    preview.extend(bytes);
+                    preview.drain(..preview.len().saturating_sub(64 * 1024));
+                    let now = std::time::Instant::now();
+                    if last.is_none_or(|t| now.duration_since(t).as_millis() >= 50) {
+                        last = Some(now);
+                        let _ = tx.try_send(
+                            String::from_utf8_lossy(preview.make_contiguous()).into_owned(),
+                        );
+                    }
+                })?;
+            Ok(json!(result))
+        })
+        .await
+    }
+
     /// Run an action on a matching result, never a path supplied by a view.
     pub async fn perform(
         id: String,
@@ -233,13 +277,11 @@ impl Bip {
         worker(move || {
             let k = kernel()?;
             let row = k.resolve(&id, &query, browse, hidden)?;
-            Ok(json!(k.perform(
-                row,
-                &query,
-                &action,
-                &args,
-                token.as_deref()
-            )?))
+            let result = k.perform(row, &query, &action, &args, token.as_deref())?;
+            if action == "copy-file" || (action == "link" && result.is_none()) {
+                k.notify("copied");
+            }
+            Ok(json!(result))
         })
         .await
     }
@@ -312,6 +354,19 @@ impl Bip {
         worker(move || bip_core::emoji::customize(&kernel()?.data, &symbol, &action, &text)).await
     }
 
+    /// Return a plain answer or the query with its units reversed.
+    pub fn calculation_text(
+        query: String,
+        answer: String,
+        action: String,
+    ) -> Result<String, String> {
+        kernel()?
+            .catalog
+            .read()
+            .unwrap()
+            .calculation_text(&query, &answer, &action)
+    }
+
     /// Query past answers without evaluating them again.
     pub async fn calculations(query: String) -> Result<Vec<ResultRow>, String> {
         worker(move || {
@@ -381,6 +436,7 @@ impl Bip {
             Ok(if paste {
                 Mac.paste().err().unwrap_or_default()
             } else {
+                kernel()?.notify("copied");
                 String::new()
             })
         })
@@ -440,7 +496,13 @@ impl Bip {
                 "paste-png" => return Ok(json!(clip.paste_png(id)?)),
                 "copy-image-text" => return Ok(json!(clip.copy_image_text(id, &Mac)?)),
                 "open" | "reveal" | "quick-look" | "share" => clip.open_entry(id, &action, &Mac)?,
-                "copy" | "paste" => return Ok(json!(clip.restore(id, action == "paste")?)),
+                "copy" | "paste" => {
+                    let warning = clip.restore(id, action == "paste")?;
+                    if action == "copy" {
+                        k.notify("copied");
+                    }
+                    return Ok(json!(warning));
+                }
                 "permissions" => Mac.open(
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard",
                     false,
