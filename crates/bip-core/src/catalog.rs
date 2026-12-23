@@ -356,6 +356,29 @@ impl Catalog {
         self.search_both(input, None)
     }
 
+    fn calculation_context(&self) -> bip_calc::Context {
+        let mut context = self.calc.clone();
+        context.unix_seconds = now();
+        if let Some(currency) = self.preferences["calculator"]["currency"].as_str() {
+            context.currency = currency.to_uppercase();
+        }
+        context
+    }
+
+    pub fn calculation_text(
+        &self,
+        query: &str,
+        answer: &str,
+        action: &str,
+    ) -> Result<String, String> {
+        match action {
+            "unformatted" => Ok(bip_calc::unformatted(answer)),
+            "swap" => bip_calc::swap_units(query, &self.calculation_context())
+                .ok_or_else(|| "This conversion cannot be reversed".into()),
+            _ => Err("Unknown calculator action".into()),
+        }
+    }
+
     pub fn search_both(&self, input: &str, latin: Option<&str>) -> Vec<Row> {
         let query = input.trim().to_lowercase();
         if query.is_empty() {
@@ -370,11 +393,7 @@ impl Catalog {
                 vec![row]
             };
         }
-        let mut context = self.calc.clone();
-        context.unix_seconds = now();
-        if let Some(currency) = self.preferences["calculator"]["currency"].as_str() {
-            context.currency = currency.to_uppercase();
-        }
+        let context = self.calculation_context();
         let answer = if self.preferences["calculator"]["enabled"] == false {
             Ok(None)
         } else {
@@ -382,12 +401,17 @@ impl Catalog {
         };
         match answer {
             Ok(Some(answer)) => {
+                let mut actions = vec!["copy", "paste", "use", "unformatted", "equation"];
+                if bip_calc::swap_units(input, &context).is_some() {
+                    actions.push("swap");
+                }
+                actions.extend(["history", "rates"]);
                 return vec![Row {
                     id: "calc".into(),
                     label: answer.clone(),
                     kind: "Answer",
                     group: "Calculator",
-                    actions: vec!["copy", "paste", "use", "equation", "history", "rates"],
+                    actions,
                     target: answer,
                 }];
             }

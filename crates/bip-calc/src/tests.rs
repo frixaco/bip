@@ -1,4 +1,4 @@
-use super::{Context, answer, answer_with};
+use super::{Context, answer, answer_with, swap_units, unformatted};
 
 fn check(query: &str, expected: &str) {
     assert_eq!(answer(query), Ok(Some(expected.into())), "{query}");
@@ -148,6 +148,108 @@ fn expect(ctx: &Context, query: &str, expected: &str) {
         answer_with(query, ctx),
         Ok(Some(expected.into())),
         "{query}"
+    );
+}
+
+#[test]
+fn copy_only_a_single_decimal_amount() {
+    // M2-24, Python arithmetic, SI factors and the fixed USD snapshot.
+    let ctx = snapshot(1_709_146_800);
+    for (query, plain) in [
+        ("2^32", "4294967296"),
+        ("-2^54", "-1.801439851e16"),
+        ("10kg + 500g in g", "10500"),
+        ("1 hectare in square meters", "10000"),
+        ("36 km/h to m/s", "10"),
+        ("80 to 60 in %", "-25"),
+        ("100 usd", "1250000.00"),
+        ("1 usd to btc", "0.00001000"),
+        ("days till 9 april", "40"),
+        ("today", "2024-02-29"),
+        ("now", "2024-02-29 00:00"),
+        ("time until 01:30", "1 hour 30 minutes"),
+        ("42 in hex", "0x2a"),
+    ] {
+        let rendered = answer_with(query, &ctx).unwrap().unwrap();
+        assert_eq!(unformatted(&rendered), plain, "{query}");
+    }
+    for other in [
+        "01:00 (+1 day)",
+        "1,200 kg + 5 g",
+        "1 = 1",
+        "1,25 kg",
+        "1,000/2",
+    ] {
+        assert_eq!(unformatted(other), other);
+    }
+}
+
+#[test]
+fn swap_preserves_the_literal_and_reverses_the_conversion() {
+    // NIST SP 811 Appendix B, SI definitions and hand-calculated snapshot rates.
+    let ctx = snapshot(0);
+    for (query, reversed, value) in [
+        ("120 usd in eur", "120 EUR to USD", "133.33 USD"),
+        ("$1,250.00", "1,250.00 UZS to USD", "0.10 USD"),
+        ("1 ₿ in usd", "1 USD to BTC", "0.00001000 BTC"),
+        ("Convert 9€ into US dollars?", "9 USD to EUR", "8.10 EUR"),
+        ("12 in in ft", "12 ft to in", "144 in"),
+        ("36  km/h to m/s", "36 m/s to km/h", "129.6 km/h"),
+        ("1 hectare to square meters", "1 m² to ha", "0.0001 ha"),
+        ("3 m^2 in cm^2", "3 cm² to m²", "0.0003 m²"),
+        ("−40 °C to °F", "-40 °F to °C", "-40 °C"),
+        ("32F", "32 °C to °F", "89.6 °F"),
+        (
+            "how many meters in a mile?",
+            "1 m to mi",
+            "0.0006213711922 mi",
+        ),
+        ("1.20e-3L to mL", "1.20e-3 mL to L", "0.0000012 L"),
+    ] {
+        let swapped = swap_units(query, &ctx).unwrap_or_else(|| panic!("{query}"));
+        assert_eq!(swapped, reversed, "{query}");
+        expect(&ctx, &swapped, value);
+    }
+}
+
+#[test]
+fn no_swap_for_non_conversions_errors_or_ambiguous_input() {
+    let mut ctx = snapshot(0);
+    // A rate ticker must not override a higher-priority grammar.
+    ctx.rates
+        .extend([("HEX".into(), 2.), ("PM".into(), 3.), ("NY".into(), 4.)]);
+    for query in [
+        "",
+        "42",
+        "01/02/2024",
+        "2024-12-31 + 1 day",
+        "days till 9 april",
+        "5 pm in ny",
+        "5 ny to pm",
+        "5pm london in sf",
+        "12 hex",
+        "42 in hex",
+        "2^32",
+        "10kg + 500g",
+        "10kg + 500g in g",
+        "(1kg * 2) to lb",
+        "120 to 150 in %",
+        "10% of $90 in euros",
+        "1 kg to kg",
+        "1$ to usd",
+        "1m to kg",
+        "1 EUR to PLN",
+        "1kg in",
+        "1kg to g +",
+        "1 kg to g notes",
+        "1,2 kg to g",
+        "1e308 g to kg",
+    ] {
+        assert_eq!(swap_units(query, &ctx), None, "{query}");
+    }
+    assert_eq!(
+        swap_units(&format!("1kg to g{}", " ".repeat(1024)), &ctx),
+        None
     );
 }
 

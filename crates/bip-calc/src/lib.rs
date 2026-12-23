@@ -43,24 +43,118 @@ pub fn answer(query: &str) -> Result<Option<String>, String> {
     solve(query, None)
 }
 
-fn solve(query: &str, context: Option<&Context>) -> Result<Option<String>, String> {
-    if query.len() > 1024 {
-        return Ok(None);
+/// Copy the numeric part of a rendered English answer, without grouping or
+/// units. Keep the displayed precision. Dates, clocks, bases and compound
+/// durations have no single decimal amount, so leave them intact.
+pub fn unformatted(answer: &str) -> String {
+    let (amount, suffix) = answer
+        .split_once(' ')
+        .unwrap_or_else(|| (answer.strip_suffix('%').unwrap_or(answer), ""));
+    let mut p = Parser {
+        rest: amount.strip_prefix(['+', '-']).unwrap_or(amount),
+        operation: false,
+        context: None,
+    };
+    if p.number().is_some()
+        && p.rest.is_empty()
+        && (suffix.is_empty()
+            || unit(&suffix.to_ascii_lowercase()).is_some()
+            || matches!(suffix, "year" | "years")
+            || (suffix.len() >= 2 && suffix.bytes().all(|c| c.is_ascii_uppercase())))
+    {
+        amount.replace(',', "")
+    } else {
+        answer.to_owned()
     }
+}
+
+/// Reverse a single quantity's conversion, including implicit counterparts.
+/// Retain the input amount, not the rounded answer. Never rewrite arithmetic.
+pub fn swap_units(input: &str, context: &Context) -> Option<String> {
+    let text = conversion_text(input, context)?;
+    let mut p = Parser {
+        rest: &text,
+        operation: false,
+        context: Some(context),
+    };
+    let sign = if p.take("-") {
+        "-"
+    } else if p.take("+") {
+        "+"
+    } else {
+        ""
+    };
+    let (n, from, digits) = p.literal()?;
+    let n = if sign == "-" { -n } else { n };
+    let (_, to) = p.conversion(Ok((n, from)))?.ok()?;
+    if !p.rest.is_empty() || from.symbol.eq_ignore_ascii_case(to.symbol) {
+        return None;
+    }
+    let swapped = if from.kind == Currency {
+        format!(
+            "{sign}{digits} {} to {}",
+            to.symbol.to_ascii_uppercase(),
+            from.symbol.to_ascii_uppercase()
+        )
+    } else {
+        format!("{sign}{digits} {} to {}", to.symbol, from.symbol)
+    };
+    // The other direction can overflow even when the original was finite.
+    let reverse = conversion_text(&swapped, context)?;
+    evaluate(&reverse, Some(context))?.ok()?;
+    Some(swapped)
+}
+
+fn conversion_text(input: &str, context: &Context) -> Option<String> {
+    let text = normalized(input)?;
+    // Even if the rate table contains e.g. HEX, a base or clock takes priority.
+    if calendar::answer(&text, context).is_some() || bases::answer(&text).is_some() {
+        return None;
+    }
+    Some(worded_conversion(&text).unwrap_or(text))
+}
+
+fn normalized(query: &str) -> Option<String> {
+    if query.len() > 1024 {
+        return None;
+    }
+    let query = query.trim_end();
+    let query = query.strip_suffix('?').unwrap_or(query);
     let text = query.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = text
+    let mut text = text
         .to_ascii_lowercase()
         .replace('×', "*")
         .replace('÷', "/")
         .replace('−', "-");
-    let text = text.strip_suffix('?').unwrap_or(&text).trim_end();
-    let text = ["what is ", "how much is ", "calculate ", "convert "]
-        .iter()
-        .find_map(|prefix| text.strip_prefix(prefix))
-        .unwrap_or(text);
+    for prefix in ["what is ", "how much is ", "calculate ", "convert "] {
+        if text.starts_with(prefix) {
+            text.drain(..prefix.len());
+            break;
+        }
+    }
+    Some(text)
+}
+
+fn worded_conversion(text: &str) -> Option<String> {
+    let (target, source) = text.strip_prefix("how many ")?.split_once(" in ")?;
+    Some(
+        match source
+            .strip_prefix("a ")
+            .or_else(|| source.strip_prefix("an "))
+        {
+            Some(name) => format!("1 {name} to {target}"),
+            None => format!("{source} to {target}"),
+        },
+    )
+}
+
+fn solve(query: &str, context: Option<&Context>) -> Result<Option<String>, String> {
+    let Some(text) = normalized(query) else {
+        return Ok(None);
+    };
     let text = text
         .strip_suffix(['+', '-', '*', '/', '^'])
-        .unwrap_or(text)
+        .unwrap_or(&text)
         .trim_end();
     if let Some(ctx) = context
         && let Some(result) = calendar::answer(text, ctx)
@@ -76,22 +170,8 @@ fn solve(query: &str, context: Option<&Context>) -> Result<Option<String>, Strin
     if let Some(result) = bases::answer(text) {
         return Ok(Some(result));
     }
-    let rewritten;
-    let text = if let Some((target, source)) = text
-        .strip_prefix("how many ")
-        .and_then(|s| s.split_once(" in "))
-    {
-        rewritten = match source
-            .strip_prefix("a ")
-            .or_else(|| source.strip_prefix("an "))
-        {
-            Some(name) => format!("1 {name} to {target}"),
-            None => format!("{source} to {target}"),
-        };
-        &rewritten
-    } else {
-        text
-    };
+    let rewritten = worded_conversion(text);
+    let text = rewritten.as_deref().unwrap_or(text);
     let Some((n, u)) = evaluate(text, context).transpose()? else {
         return Ok(None);
     };
@@ -130,26 +210,10 @@ fn evaluate<'a>(input: &'a str, context: Option<&'a Context>) -> Option<Value<'a
     }) {
         p.rest = rhs;
         combine(left, "change", p.expr(0, 0)?)?
-    } else if p.take("into ") || p.take("in ") || p.take("to ") {
-        convert(left, p.suffix()?)?
-    } else if !p.operation {
-        let (_, u) = left.ok()?;
-        let target = if u.kind == Currency {
-            let ctx = context?;
-            let code = if !ctx.currency.eq_ignore_ascii_case(u.symbol) {
-                ctx.currency.as_str()
-            } else if u.symbol.eq_ignore_ascii_case("USD") {
-                "EUR"
-            } else {
-                "USD"
-            };
-            ctx.money(code)?
-        } else {
-            unit(u.counterpart)?
-        };
-        convert(left, target)?
-    } else {
+    } else if p.operation && p.rest.is_empty() {
         left
+    } else {
+        p.conversion(left)?
     };
     p.rest.is_empty().then_some(result)
 }
@@ -169,7 +233,31 @@ impl<'a> Parser<'a> {
         false
     }
 
-    fn number(&mut self) -> Option<f64> {
+    fn conversion(&mut self, left: Value<'a>) -> Option<Value<'a>> {
+        if self.take("into ") || self.take("in ") || self.take("to ") {
+            return convert(left, self.suffix()?);
+        }
+        if !self.rest.is_empty() {
+            return None;
+        }
+        let (_, u) = left.ok()?;
+        let target = if u.kind == Currency {
+            let ctx = self.context?;
+            let code = if !ctx.currency.eq_ignore_ascii_case(u.symbol) {
+                ctx.currency.as_str()
+            } else if u.symbol.eq_ignore_ascii_case("USD") {
+                "EUR"
+            } else {
+                "USD"
+            };
+            ctx.money(code)?
+        } else {
+            unit(u.counterpart)?
+        };
+        convert(left, target)
+    }
+
+    fn number(&mut self) -> Option<(f64, &'a str)> {
         let integer = self
             .rest
             .split(|c: char| !c.is_ascii_digit() && c != ',')
@@ -193,12 +281,24 @@ impl<'a> Parser<'a> {
                 rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
             }
         }
-        let n = self.rest[..self.rest.len() - rest.len()]
-            .replace(',', "")
-            .parse::<f64>()
-            .ok()?;
+        let digits = &self.rest[..self.rest.len() - rest.len()];
+        let n = digits.replace(',', "").parse::<f64>().ok()?;
         self.rest = rest.trim_start();
-        n.is_finite().then_some(n)
+        n.is_finite().then_some((n, digits))
+    }
+
+    fn literal(&mut self) -> Option<(f64, Unit<'a>, &'a str)> {
+        if self
+            .rest
+            .starts_with(|c: char| !c.is_ascii_digit() && c != '.')
+        {
+            let prefix = self.suffix()?;
+            let (n, digits) = self.number()?;
+            (prefix.kind == Currency).then_some((n, prefix, digits))
+        } else {
+            let (n, digits) = self.number()?;
+            Some((n, self.suffix().unwrap_or(NUMBER), digits))
+        }
     }
 
     fn measure(&self, name: &'a str) -> Option<Unit<'a>> {
@@ -255,14 +355,9 @@ impl<'a> Parser<'a> {
         } else if self.take("(") {
             let inner = self.expr(0, depth + 1)?;
             self.take(")").then_some(inner)?
-        } else if self
-            .rest
-            .starts_with(|c: char| !c.is_ascii_digit() && c != '.')
-        {
-            let prefix = self.suffix()?;
-            (prefix.kind == Currency).then_some(Ok((self.number()?, prefix)))?
         } else {
-            Ok((self.number()?, self.suffix().unwrap_or(NUMBER)))
+            let (n, u, _) = self.literal()?;
+            Ok((n, u))
         };
         loop {
             let (op, level) = match self.rest.get(..1) {
