@@ -111,7 +111,7 @@ pub struct ExtensionSurfaceProps {
 pub fn ExtensionSurface(props: ExtensionSurfaceProps) -> impl IntoElement {
     dynamic(move || {
         let command = props.command.get();
-        let activation = props.activation.clone();
+        let activation = props.activation;
         let program = signal(JsonValue::Null);
         let error = signal(String::new());
         spawn(async move {

@@ -241,6 +241,13 @@ fn watches_in_place_saves_renames_broken_saves_and_new_fragments() {
     next().unwrap();
     fs::remove_file(&command).unwrap();
     next().unwrap();
+    let guest = profile.path().join("extensions/example");
+    fs::create_dir_all(&guest).unwrap();
+    next().unwrap();
+    fs::write(guest.join("extension.toml"), "name='example'").unwrap();
+    next().unwrap();
+    fs::remove_dir_all(&guest).unwrap();
+    next().unwrap();
     drop(guard);
     assert!(matches!(
         rx.recv_timeout(Duration::from_secs(5)),

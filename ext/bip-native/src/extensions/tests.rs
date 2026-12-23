@@ -1,6 +1,7 @@
 use super::{Extensions, manifest, runtime};
 use nsh_engine::{Bundle, EngineConfig};
 use nsh_testing::Headless;
+use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 #[test]
@@ -53,7 +54,7 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
 }
 
 #[test]
-fn only_the_api_and_explicit_state_grants_reach_a_guest() {
+fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     for source in [
         "import 'bip-native'",
         "export * from 'nsh'",
@@ -74,8 +75,28 @@ fn only_the_api_and_explicit_state_grants_reach_a_guest() {
     let bundle = tally("guest");
     assert!(bundle.policy.harden);
     let access = bundle.policy.access();
+    assert_eq!(
+        access.declared.host,
+        [
+            "bip.subscribe",
+            "bip.set",
+            "bip.storage.get",
+            "bip.storage.set",
+            "bip.storage.remove",
+            "bip.apps.list",
+            "bip.apps.frontmost",
+            "bip.island.push",
+            "bip.island.end",
+        ]
+    );
+    assert_eq!(access.granted.as_ref(), Some(&access.declared));
     assert!(access.allows_host("bip.set"));
     assert!(!access.allows_host("bip.exec"));
+    assert!(!access.allows_host("bip.request"));
+    assert!(!access.allows_host("bip.apps.launch"));
+    assert!(!access.allows_host("bip.island.list"));
+    assert!(!access.allows_home_dir());
+    assert!(!access.allows_open_url("https://example.org"));
     assert!(!access.allows_application());
     assert!(!access.allows_process("anything"));
     assert!(!access.allows_clipboard());
@@ -83,6 +104,67 @@ fn only_the_api_and_explicit_state_grants_reach_a_guest() {
     assert!(!access.allows_webviews());
     assert!(!access.allows_websocket("wss://example.org"));
     assert!(Bundle::default().policy.access().allows_clipboard());
+}
+
+#[test]
+fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
+    let source = r#"
+        import { bip, mount, Button, Text, signal } from "@bip/api";
+        function Probe() {
+          const result = signal("Ready");
+          async function run() {
+            try {
+              const id = await bip.apps.frontmost();
+              const app = (await bip.apps.list()).find(a => a.id === id);
+              await bip.storage.set("last", app.name);
+              const name = await bip.storage.get("last");
+              await bip.storage.remove("last");
+              if (await bip.storage.get("absent") !== undefined) throw Error("missing");
+              await bip.island.push({ id: "job", title: name, progress: 0.4, when: id });
+              await bip.island.end("job", "Finished");
+              result.set(name);
+            } catch (e) { result.set(e.message); }
+          }
+          return <Button onPress={run}><Text>Check</Text><Text>{result()}</Text></Button>;
+        }
+        mount(Probe);
+    "#;
+    let program = runtime::compile("Probe.tsx", source).unwrap();
+    let config = EngineConfig {
+        ui_sets: vec![nsh_base::registry()],
+        ..EngineConfig::new(runtime::bundle("probe", &program).unwrap())
+    };
+    // Replace only the kernel boundary, not the bundled API, policy or channel.
+    runtime::connect_with(&config.host, "probe", |scope, method, args| {
+        assert_eq!(scope, "probe");
+        match method {
+            "bip.apps.frontmost" if args.is_null() => return Ok(json!("org.demo")),
+            "bip.apps.list" if args.is_null() => {
+                return Ok(json!([{"id":"org.demo","name":"Demo","running":true}]));
+            }
+            "bip.storage.set" => assert_eq!(args, json!({"key":"last","value":"Demo"})),
+            "bip.storage.get" if args == json!({"key":"last"}) => {
+                return Ok(json!({"value":"Demo"}));
+            }
+            "bip.storage.get" => assert_eq!(args, json!({"key":"absent"})),
+            "bip.storage.remove" => assert_eq!(args, json!({"key":"last"})),
+            "bip.island.push" => assert_eq!(
+                args,
+                json!({"id":"job","title":"Demo","progress":0.4,"when":"org.demo"})
+            ),
+            "bip.island.end" => assert_eq!(args, json!({"id":"job","title":"Finished"})),
+            _ => return Err("Unexpected guest call".into()),
+        }
+        Ok(Value::Null)
+    });
+    let mut guest = Headless::start(config).unwrap();
+    guest.wait_for("Ready").unwrap();
+    guest.press("Check").unwrap();
+    guest.wait_for("Demo").unwrap();
+    Extensions::set_enabled("probe".into(), false);
+    guest.press("Check").unwrap();
+    guest.wait_for("Extension unavailable").unwrap();
+    Extensions::set_enabled("probe".into(), true);
 }
 
 fn tally(scope: &str) -> Bundle {

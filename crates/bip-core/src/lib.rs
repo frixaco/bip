@@ -6,6 +6,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod config;
 pub mod emoji;
+pub mod extensions;
 mod files;
 mod history;
 pub mod ipc;

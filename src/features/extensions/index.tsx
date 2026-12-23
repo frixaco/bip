@@ -1,12 +1,13 @@
 import { List, resource, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Extensions, ExtensionSurface } from "bip-native";
+import { profile } from "../../state/profile";
 
 const button = "rounded-lg px-3 py-2 hover:bg-keycap focus-visible:bg-accent active:opacity-70";
 
 /** The palette owns navigation; discovery never starts an extension. */
 export function ManageExtensions(p: { onOpen: (command: string) => void; onChange?: () => void }) {
-  const catalog = resource(() => Extensions.list());
+  const catalog = resource(profile, () => Extensions.list());
   function refresh() {
     catalog.refetch();
     p.onChange?.();

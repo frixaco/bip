@@ -1,15 +1,17 @@
 //! Keep resolution closed: compile strings, not a filesystem project. Even
 //! import-time reads by a package resolver would bypass NSH's runtime policy.
 
+use bip_core::{extensions, kernel::kernel};
 use nsh_core::{JsonValue, access::Capabilities};
-use nsh_engine::{Bundle, Chunk, HostChannel, HostSender, Policy};
+use nsh_engine::{Bundle, Chunk, HostCall, HostChannel, HostSender, Policy};
 use oxc::{allocator::Allocator, parser::Parser, span::SourceType};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
+        mpsc::{SyncSender, TrySendError, sync_channel},
     },
 };
 
@@ -56,6 +58,9 @@ pub(super) fn compile(entry: &str, source: &str) -> Result<JsonValue, String> {
 pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
     let mut grants = Capabilities::default();
     grants.host = vec!["bip.subscribe".into(), "bip.set".into()];
+    grants
+        .host
+        .extend(extensions::METHODS.iter().map(|s| (*s).into()));
     Some(
         Bundle::source(program["code"].as_str()?.into())
             .with_chunks([Chunk::source("@bip/api", program["api"].as_str()?.into())])
@@ -76,10 +81,69 @@ struct State {
 
 static STATES: Mutex<BTreeMap<String, State>> = Mutex::new(BTreeMap::new());
 
+// AppView reuses a channel across loads. A late call from the outgoing VM
+// must not run against the next guest's newly installed handlers.
+fn available(scope: &str, call: &HostCall) -> bool {
+    !call.sender().is_closed() && super::manifest::slug(scope) && !super::status(scope).disabled
+}
+
+type GuestCall = fn(&str, &str, JsonValue) -> Result<JsonValue, String>;
+
+// NSH delivers calls on the engine thread. Start one bounded FIFO on first
+// use; replacing the handlers drops its senders and retires the worker.
+fn worker(scope: String, run: GuestCall) -> Result<SyncSender<HostCall>, String> {
+    let (tx, rx) = sync_channel::<HostCall>(16);
+    std::thread::Builder::new()
+        .name("bip-extension".into())
+        .spawn(move || {
+            for mut call in rx {
+                if !available(&scope, &call) {
+                    call.reject("Extension unavailable");
+                    continue;
+                }
+                let args = call.take_data();
+                let result = run(&scope, call.name(), args);
+                call.reply(result);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(tx)
+}
+
 pub(super) fn connect(channel: &HostChannel, name: &str) {
+    connect_with(channel, name, |owner, method, args| {
+        extensions::call(kernel()?, owner, method, args)
+    });
+}
+
+pub(super) fn connect_with(channel: &HostChannel, name: &str, run: GuestCall) {
+    let queue = Arc::new(OnceLock::new());
+    for &method in extensions::METHODS {
+        let queue = queue.clone();
+        let scope = name.to_owned();
+        channel.handle(method, move |call| {
+            if call.is_post() || !available(&scope, &call) {
+                return call.reject("Extension unavailable");
+            }
+            let tx = match queue.get_or_init(|| worker(scope.clone(), run)) {
+                Ok(tx) => tx,
+                Err(error) => return call.reject(error),
+            };
+            match tx.try_send(call) {
+                Ok(()) => (),
+                Err(TrySendError::Full(call)) => call.reject("Too many pending extension requests"),
+                Err(TrySendError::Disconnected(call)) => {
+                    call.reject("Extension worker unavailable")
+                }
+            }
+        });
+    }
     let scope = name.to_owned();
     let subscribed = AtomicBool::new(false);
     channel.handle("bip.subscribe", move |call| {
+        if !available(&scope, &call) {
+            return call.reject("Extension unavailable");
+        }
         if !subscribed.swap(true, Ordering::Relaxed) {
             let mut states = STATES.lock().unwrap();
             let state = states.entry(scope.clone()).or_default();
@@ -93,6 +157,9 @@ pub(super) fn connect(channel: &HostChannel, name: &str) {
     });
     let scope = name.to_owned();
     channel.handle("bip.set", move |call| {
+        if !available(&scope, &call) {
+            return call.reject("Extension unavailable");
+        }
         let Some(key) = call.data()["key"]
             .as_str()
             .filter(|key| super::manifest::slug(key))

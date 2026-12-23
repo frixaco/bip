@@ -20,4 +20,35 @@ function state<T extends number | boolean | string>(key: string, initial: T) {
   });
 }
 
-export const bip = { state, onPress: (press: () => void) => host.on("bip.press", press) };
+/** A regular application, identified by its bundle id. */
+export type App = { id: string; name: string; running: boolean };
+
+/** An extension-local activity. Progress is a fraction; `when` is a bundle id. */
+export type Activity = { id: string; title: string; progress?: number; when?: string };
+
+/** Keys and activity ids use 1–64 lowercase ASCII letters, digits, `-` or `_`. */
+export const bip = {
+  state,
+  onPress: (press: () => void) => host.on("bip.press", press),
+  /** Persistent JSON, not secrets. Up to 64 keys of 64 KiB each per extension. */
+  storage: {
+    /** A missing key returns undefined, distinct from a stored null. */
+    async get<T = HostValue>(key: string): Promise<T | undefined> {
+      return (await host.call<{ value: T } | null>("bip.storage.get", { key }))?.value;
+    },
+    set: (key: string, value: HostValue) => host.call<void>("bip.storage.set", { key, value }),
+    remove: (key: string) => host.call<void>("bip.storage.remove", { key }),
+  },
+  apps: {
+    /** Installed and running apps, once per bundle id. */
+    list: () => host.call<App[]>("bip.apps.list"),
+    /** The current frontmost bundle id, or null if unavailable. */
+    frontmost: () => host.call<string | null>("bip.apps.frontmost"),
+  },
+  island: {
+    /** Push the same id again to update its title and progress. */
+    push: (activity: Activity) => host.call<void>("bip.island.push", activity),
+    /** Remove immediately, or show a result title for five seconds. */
+    end: (id: string, title?: string) => host.call<void>("bip.island.end", { id, title }),
+  },
+};

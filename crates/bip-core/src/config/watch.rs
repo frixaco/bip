@@ -1,13 +1,33 @@
 use super::{Config, Layer, layers};
 use notify::{EventKind, PathOp, RecommendedWatcher, Watcher};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    fs,
     path::{Path, PathBuf},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
-fn directories(path: &Path, files: &[Layer]) -> HashSet<PathBuf> {
+// Only metadata is needed to detect manifest changes. The extension host
+// validates each folder and reads the manifest with its own scoped handle.
+type Manifests = HashMap<PathBuf, Option<SystemTime>>;
+
+fn manifests(root: &Path) -> Manifests {
+    fs::read_dir(root.join("extensions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| {
+            let modified = fs::symlink_metadata(e.path().join("extension.toml"))
+                .and_then(|m| m.modified())
+                .ok();
+            (e.path(), modified)
+        })
+        .collect()
+}
+
+fn directories(path: &Path, files: &[Layer], extensions: &Manifests) -> HashSet<PathBuf> {
     let root = path.parent().unwrap();
     let mut dirs = HashSet::new();
     let mut add = |dir: &Path| {
@@ -27,6 +47,10 @@ fn directories(path: &Path, files: &[Layer]) -> HashSet<PathBuf> {
     }
     add(&root.join("config.d"));
     add(&root.join("commands"));
+    add(&root.join("extensions"));
+    for dir in extensions.keys() {
+        add(dir);
+    }
     for layer in files {
         add(layer.path.parent().unwrap());
         add(layer.target.parent().unwrap());
@@ -69,7 +93,8 @@ impl Config {
         let host = self.host.clone();
         let mut previous = layers(&path, &host);
         let mut commands = crate::commands::rows(path.parent().unwrap());
-        let mut dirs = directories(&path, previous.as_deref().unwrap_or_default());
+        let mut extensions = manifests(path.parent().unwrap());
+        let mut dirs = directories(&path, previous.as_deref().unwrap_or_default(), &extensions);
         let (tx, rx) = async_channel::bounded(1);
         let mut watcher = listen(&dirs, tx.clone())?;
         // Catch changes in the interval between reading and arming the watches.
@@ -86,8 +111,9 @@ impl Config {
                         break;
                     }
                     let current = layers(&path, &host);
+                    let entries = manifests(path.parent().unwrap());
                     if let Ok(files) = &current {
-                        let new_dirs = directories(&path, files);
+                        let new_dirs = directories(&path, files, &entries);
                         if new_dirs != dirs
                             && let Ok(new) = listen(&new_dirs, tx.clone())
                         {
@@ -97,9 +123,12 @@ impl Config {
                         }
                     }
                     let next = crate::commands::rows(path.parent().unwrap());
-                    if (previous != current || commands != next) && !rx.is_closed() {
+                    if (previous != current || commands != next || extensions != entries)
+                        && !rx.is_closed()
+                    {
                         previous = current;
                         commands = next;
+                        extensions = entries;
                         changed();
                     }
                 }
