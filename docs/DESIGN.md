@@ -2,7 +2,7 @@
 
 Bip is a Rust kernel that owns every OS integration and stays up, with a front end that can reload at any moment. On macOS and Windows the two are one process, and the front end is TSX on [NSH](https://nsh.dev). Extensions are full NSH apps that load straight from `~/.config/bip`, each surface in its own engine, so you can write a widget, save the file, and see it change without restarting anything. On Linux the same kernel runs as a daemon and [Quickshell](https://quickshell.org) draws the UI in QML, because NSH cannot make a launcher window there. macOS is the first target, Windows the second and Linux the third, starting with Hyprland and Omarchy. The [decisions at the end of this document](#decisions-you-made) are settled.
 
-Bip replaces three apps you run today: Tinycast (launcher, hotkeys, clipboard, calculator), Vorssaint (keep awake, cleaning mode, volume mixer) and your own FinderTab. This document fixes the architecture before any code exists. Every claim about NSH, Nex, fff, Tinycast and Vorssaint comes from reading their source at the revisions listed under [Sources](#sources), and every claim about Quickshell and Raycast comes from their documentation. Nothing here has been built or measured, so the numbers are the projects' own, and six spikes at the start of the plan test the assumptions the design rests on.
+Bip replaces three apps you run today: Tinycast (launcher, hotkeys, clipboard, calculator), Vorssaint (keep awake, cleaning mode, volume mixer) and your own FinderTab. This document describes the target architecture. The [local Mac prototype](../README.md#try-the-mac-prototype) runs a subset of the palette on NSH 0.10.1. It uses ⌃⌥Space and a separate profile, and searches files only in a folder you specify. The six spikes still have their own acceptance criteria.
 
 Three apps are the reference for how bip's features behave: [Tinycast](reference/tinycast.md), [Vorssaint](reference/vorssaint.md) and [Raycast](reference/raycast.md). Each file records where its windows sit, its keys and defaults, and how it works underneath. This document says what bip does, and it wins where the two differ.
 
@@ -851,7 +851,7 @@ cargo build --release -p bip-cli     # Linux: the daemon. The QML is copied, not
 
 During development a TSX change reaches the screen in about 120 ms without a restart, by NSH's own number, and a Rust change rebuilds and restarts the app. On Linux, Quickshell reloads QML on save and only a daemon change needs a rebuild.
 
-`nsh package` alone does not produce a working Mac app. The research found no setting that adds an executable to the package, and bip needs two files inside it. `scripts/package.sh` adds them the way Nex's release workflow adds its server:
+`scripts/nsh package --target macos --sign - -o out` produces a working, ad hoc signed Mac prototype. It has no launch agent or lid guard. The full app needs two additional files that NSH cannot package directly. The planned `scripts/package.sh` adds them the way Nex's release workflow adds its server:
 
 1. Run `nsh package --target macos --sign "<identity>"`.
 2. Copy the `bip` command, which is also the lid guard, to `Contents/Helpers/bip`, and the launchd agent's plist to `Contents/Library/LaunchAgents/`. The command cannot go in `Contents/MacOS`, because Mac disks ignore case by default and `bip` would be the same file as the app's own `Bip`.
@@ -862,7 +862,7 @@ The app also has to declare what it asks macOS for. `NSAppleEventsUsageDescripti
 
 Each package is built on the OS it targets. NSH's packaging guide says "the runner is built for the machine it is built on", so a release needs a Mac and a Windows machine, or CI. Bip copies Nex's CI: a macOS, Ubuntu and Windows matrix with the stable Rust toolchain, NSH's `setup-nsh` action pinned to the NSH version, and a Rust build cache. Notarization on macOS stays a manual step.
 
-NSH reports 17.6 MB for a hello-world TSX executable on macOS. Bip adds the kernel, `fff-search` and SQLite to that. Its size and its build times are not measured.
+NSH reports 17.6 MB for a hello-world TSX executable on macOS. The first arm64 prototype executable with the kernel, `fff-search` and SQLite measured 26.8 MB. Packaging took 4 min 17 s on the development Mac while the AppKit test host was also building. This is one local run, not a clean-build benchmark.
 
 ## Plan: six spikes, then six milestones
 
@@ -903,7 +903,7 @@ Releases on macOS and Windows use `scripts/package.sh` and NSH's updater with a 
 
 ## What is not verified
 
-Nothing in this document has been built or run. Beyond the six spikes, these points rest on reading alone or on nothing:
+The packaged Mac prototype opened Calculator, hid and reopened with ⌃⌥Space and restored an unfinished query. These checks did not exercise Secure Input, privacy grants or a login agent. Beyond the six spikes, the following questions remain:
 
 - Quickshell was read about in its 0.3.2 documentation, not run, and I did not read its source. Which compositors honor its blur, and whether the GlobalShortcuts portal accepts a daemon with no window, are unknown.
 - Omarchy was read at tag `v4.6.1`, not installed, and I did not check which Hyprland and Quickshell versions it ships. Unknown there: whether a second Quickshell process runs cleanly beside `omarchy-shell`, whether `GlobalShortcut`s can be added and removed while Quickshell runs, whether Hyprland reloads when a Lua file its config loads changes, and whether Omarchy's lid script and bip's lid lock get in each other's way.
@@ -914,7 +914,7 @@ Nothing in this document has been built or run. Beyond the six spikes, these poi
 - The tap limits in the mixer section come from FineTune's issue tracker and two developers' write-ups, not from a tap of my own.
 - Frankfurter was called once. Its terms, limits and uptime are not checked, and neither is the crypto source.
 - A headless NSH engine in the Linux daemon is an idea from a dependency list, not a test. That Omarchy serves the PulseAudio protocol is inferred from `pamixer` in its package list.
-- The build steps come from NSH's documentation and Nex's CI, not from a build of bip. Build times and binary size are unknown.
+- Packaging the full release with its helper, launch agent, Developer ID and update signature has not been tested.
 - That the island passes clicks through its empty area and gets hover without activating comes from NSH's documentation and source, not from a run.
 - Trackpad ticks from an app that is not in front. Two projects report opposite results, and I tried nothing.
 - Pausing the app that plays. Reading what plays worked once on this Mac; I sent no pause.
@@ -981,4 +981,3 @@ You settled the first five on 2026-12-20, the next two on 2026-12-22 and the las
 | FinderTab, your local repo | `b18f2bc` | yours |
 
 Crate versions were read from crates.io on 2026-12-19. The Amp CLI was the build of 2026-12-19 and the Codex CLI was 0.178.0. The per-OS mechanisms come from Apple's, Microsoft's, systemd's and the Wayland protocol documentation, read the same day.
-

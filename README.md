@@ -4,11 +4,28 @@ Bip is a personal tool. I build it for my own daily use first and publish it so 
 
 It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You open it with a hotkey and type a few letters to launch an app, find a file, do some math, paste from clipboard history or run one of your scripts. Around the launcher it brings the small tools people (mostly, devs) usually install one by one: keep awake, a per-app volume mixer, cleaning mode, an app switcher and a dynamic island. You extend it with widgets written in TSX that change on screen as you save the file.
 
-I have written the [design](docs/DESIGN.md), and I start with six short experiments that test its riskiest assumptions.
+The `prototype` branch runs a first slice of the [design](docs/DESIGN.md) on Apple silicon Macs. The roadmap below describes the full app.
+
+## Try the Mac prototype
+
+With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The first run downloads the pinned NSH 0.10.1 SDK into `target/`. For a local app without the development server, run `scripts/nsh package --target macos --sign - -o out`, then `open "out/Bip Prototype.app"`.
+
+Press ⌃⌥Space to toggle the palette. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
+
+Try `10kg + 500g`, `20% of 50`, `2^32` or `gh liquid glass`. The site prefixes are `g`, `gh`, `yt` and `tr`. Only opening a web result sends the query to the browser. The prototype stores app and pane picks in `~/Library/Application Support/com.frixaco.bip.prototype/` and favorites in `~/.config/bip-prototype/config.toml`. `BIP_CONFIG_DIR` overrides the config folder.
+
+File search is opt-in. Add a single folder to `config.toml`, then relaunch Bip:
+
+```toml
+[files]
+roots = ["~/Projects"]
+```
+
+From the third character, up to five filenames appear below apps. Return reveals a file in Finder and ⌘Return opens it. Set `enter = "open"` under `[files]` to swap them. The prototype takes an in-memory snapshot on the first search and refreshes it when you relaunch. Choose a small folder: the walker can visit excluded directories before it filters out hidden files, caches, app bundles, photo libraries and `node_modules`.
 
 ## Features
 
-Everything here is planned.
+These are the planned milestones. The Mac prototype does not install a login agent, capture clipboard history or include keep awake or restart actions.
 
 | Feature | What you get | Milestone |
 | --- | --- | --- |
@@ -81,7 +98,7 @@ Once the whole design is built, I plan to keep extending bip into a broader all-
 
 ## Contributing
 
-There is no code yet, so the most useful help right now is to read the [design](docs/DESIGN.md) and open an issue where it is wrong, unclear, or would not work on your setup. That goes most of all for Windows and Linux, whose sections are written from reading and not from a test. Bip follows my own needs first, so not every request will fit, but ideas are welcome.
+The most useful help right now is to read the [design](docs/DESIGN.md) and open an issue where it is wrong, unclear, or would not work on your setup. That goes most of all for Windows and Linux, whose sections are written from reading and not from a test. Bip follows my own needs first, so not every request will fit, but ideas are welcome.
 
 A few rules to know before you write code:
 
