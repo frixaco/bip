@@ -1,17 +1,49 @@
 //! Pure, English-format calculator for the palette.
 
+mod bases;
+mod calendar;
 #[cfg(test)]
 mod tests;
 mod units;
 
+use std::collections::HashMap;
 use units::{Kind::*, NUMBER, PERCENT, Unit, unit};
+
+/// One kernel snapshot. Numbers coming in and going out are in English format.
+#[derive(Clone, Debug)]
+pub struct Context {
+    pub unix_seconds: i64,
+    /// IANA identifier, e.g. `Asia/Tashkent`.
+    pub time_zone: String,
+    /// Preferred ISO 4217 currency for amounts without an explicit target.
+    pub currency: String,
+    /// Units of each currency (or coin) per USD. Use uppercase or lowercase
+    /// codes and positive finite rates. USD itself is implicit.
+    pub rates: HashMap<String, f64>,
+}
 
 // Keep math errors as values until we know the *whole* query is a calculation.
 // For example, `1/0` is an error, but `1/0 notes` is just a search.
-type Value = Result<(f64, Unit), &'static str>;
+type Value<'a> = Result<(f64, Unit<'a>), &'static str>;
+
+/// Use the same calendar day for file dates, quicklinks and calculations.
+pub fn local_date(seconds: i64, zone: &str) -> Option<String> {
+    let utc = chrono::DateTime::from_timestamp(seconds, 0)?;
+    let zone = zone.parse::<chrono_tz::Tz>().ok()?;
+    Some(utc.with_timezone(&zone).date_naive().to_string())
+}
+
+/// Adds date, time zone and currency answers using only the supplied snapshot.
+pub fn answer_with(input: &str, context: &Context) -> Result<Option<String>, String> {
+    solve(input, Some(context))
+}
 
 /// Returns no card for searches, incomplete expressions and overflow.
 pub fn answer(query: &str) -> Result<Option<String>, String> {
+    solve(query, None)
+}
+
+fn solve(query: &str, context: Option<&Context>) -> Result<Option<String>, String> {
     if query.len() > 1024 {
         return Ok(None);
     }
@@ -30,9 +62,48 @@ pub fn answer(query: &str) -> Result<Option<String>, String> {
         .strip_suffix(['+', '-', '*', '/', '^'])
         .unwrap_or(text)
         .trim_end();
-    let Some((n, u)) = evaluate(text).transpose()? else {
+    if let Some(ctx) = context
+        && let Some(result) = calendar::answer(text, ctx)
+    {
+        return result.map(Some).map_err(String::from);
+    }
+    // Never read an unfinished ISO date calculation as two subtractions.
+    if text.get(..10).is_some_and(|s| {
+        s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' && s.parse::<chrono::NaiveDate>().is_ok()
+    }) {
+        return Ok(None);
+    }
+    if let Some(result) = bases::answer(text) {
+        return Ok(Some(result));
+    }
+    let rewritten;
+    let text = if let Some((target, source)) = text
+        .strip_prefix("how many ")
+        .and_then(|s| s.split_once(" in "))
+    {
+        rewritten = match source
+            .strip_prefix("a ")
+            .or_else(|| source.strip_prefix("an "))
+        {
+            Some(name) => format!("1 {name} to {target}"),
+            None => format!("{source} to {target}"),
+        };
+        &rewritten
+    } else {
+        text
+    };
+    let Some((n, u)) = evaluate(text, context).transpose()? else {
         return Ok(None);
     };
+    if u.kind == Currency {
+        let places = if n == 0. || n.abs() >= 0.01 {
+            2
+        } else {
+            (3. - n.abs().log10().floor()) as usize
+        };
+        let amount = grouped(format!("{:.*}", places, n.abs()), n < 0.);
+        return Ok(Some(format!("{amount} {}", u.symbol.to_ascii_uppercase())));
+    }
     let mut result = format_number(n);
     if !matches!(u.kind, Scalar | Percent) {
         result.push(' ');
@@ -41,10 +112,11 @@ pub fn answer(query: &str) -> Result<Option<String>, String> {
     Ok(Some(result))
 }
 
-fn evaluate(input: &str) -> Option<Value> {
+fn evaluate<'a>(input: &'a str, context: Option<&'a Context>) -> Option<Value<'a>> {
     let mut p = Parser {
         rest: input,
         operation: false,
+        context,
     };
     let left = p.expr(0, 0)?;
     let result = if p.take("is what ") {
@@ -62,7 +134,20 @@ fn evaluate(input: &str) -> Option<Value> {
         convert(left, p.suffix()?)?
     } else if !p.operation {
         let (_, u) = left.ok()?;
-        convert(left, unit(u.counterpart)?)?
+        let target = if u.kind == Currency {
+            let ctx = context?;
+            let code = if !ctx.currency.eq_ignore_ascii_case(u.symbol) {
+                ctx.currency.as_str()
+            } else if u.symbol.eq_ignore_ascii_case("USD") {
+                "EUR"
+            } else {
+                "USD"
+            };
+            ctx.money(code)?
+        } else {
+            unit(u.counterpart)?
+        };
+        convert(left, target)?
     } else {
         left
     };
@@ -72,9 +157,10 @@ fn evaluate(input: &str) -> Option<Value> {
 struct Parser<'a> {
     rest: &'a str,
     operation: bool,
+    context: Option<&'a Context>,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn take(&mut self, token: &str) -> bool {
         if let Some(rest) = self.rest.strip_prefix(token) {
             self.rest = rest.trim_start();
@@ -102,7 +188,10 @@ impl Parser<'_> {
         }
         if let Some(exponent) = rest.strip_prefix('e') {
             let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
-            rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+            // `9eur` is an amount, not the start of an exponent.
+            if digits.starts_with(|c: char| c.is_ascii_digit()) {
+                rest = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+            }
         }
         let n = self.rest[..self.rest.len() - rest.len()]
             .replace(',', "")
@@ -112,26 +201,50 @@ impl Parser<'_> {
         n.is_finite().then_some(n)
     }
 
-    fn suffix(&mut self) -> Option<Unit> {
+    fn measure(&self, name: &'a str) -> Option<Unit<'a>> {
+        unit(name).or_else(|| self.context?.money(name))
+    }
+
+    fn suffix(&mut self) -> Option<Unit<'a>> {
         // In `10kg * 2 in g`, `in` introduces the target, not an inch suffix.
-        if self.rest.strip_prefix("in ").and_then(unit).is_some() {
+        if self
+            .rest
+            .strip_prefix("in ")
+            .and_then(|name| self.measure(name))
+            .is_some()
+        {
             return None;
         }
-        let mut words = self
+        let after = self
             .rest
-            .split(|c: char| !c.is_ascii_alphabetic() && c != '°');
-        let name = ["%", "m/s", "km/h"]
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic() || "°'ʻ".contains(c));
+        // Longest match for two-word measures such as `square meters` and `US dollars`.
+        if let Some(second) = after.strip_prefix(' ') {
+            let end = second.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            let name = &self.rest[..self.rest.len() - end.len()];
+            if let Some(u) = self.measure(name) {
+                self.take(name);
+                return Some(u);
+            }
+        }
+        let name = ["%", "m/s", "km/h", "$", "€", "£", "¥", "₽", "₸", "₿", "₹"]
             .into_iter()
             .find(|s| self.rest.starts_with(s))
-            .or_else(|| words.next())?;
-        let u = unit(name)?;
+            .unwrap_or(&self.rest[..self.rest.len() - after.len()]);
+        let u = self.measure(name)?;
         self.take(name);
+        if u.kind == Length
+            && let Some(power) = ["^2", "2", "²"].into_iter().find(|s| after.starts_with(s))
+        {
+            self.take(power);
+            return u.squared();
+        }
         Some(u)
     }
 
     // Precedence climbing: only exponentiation associates to the right. Its
     // precedence also puts the sign outside the power in `-2^2`.
-    fn expr(&mut self, minimum: u8, depth: u8) -> Option<Value> {
+    fn expr(&mut self, minimum: u8, depth: u8) -> Option<Value<'a>> {
         if depth >= 48 {
             return None;
         }
@@ -142,6 +255,12 @@ impl Parser<'_> {
         } else if self.take("(") {
             let inner = self.expr(0, depth + 1)?;
             self.take(")").then_some(inner)?
+        } else if self
+            .rest
+            .starts_with(|c: char| !c.is_ascii_digit() && c != '.')
+        {
+            let prefix = self.suffix()?;
+            (prefix.kind == Currency).then_some(Ok((self.number()?, prefix)))?
         } else {
             Ok((self.number()?, self.suffix().unwrap_or(NUMBER)))
         };
@@ -166,7 +285,7 @@ impl Parser<'_> {
     }
 }
 
-fn convert(value: Value, target: Unit) -> Option<Value> {
+fn convert<'a>(value: Value<'a>, target: Unit<'a>) -> Option<Value<'a>> {
     let Ok((n, u)) = value else {
         return Some(value);
     };
@@ -176,11 +295,19 @@ fn convert(value: Value, target: Unit) -> Option<Value> {
         }
         return Some(Err("Incompatible units"));
     }
-    let n = u.convert(n, target);
+    let n = if u.kind != Currency {
+        u.convert(n, target)
+    } else if u.symbol.eq_ignore_ascii_case(target.symbol) {
+        n
+    } else if u.scale == 0. || target.scale == 0. {
+        return Some(Err("Exchange rate unavailable"));
+    } else {
+        n / u.scale * target.scale
+    };
     n.is_finite().then_some(Ok((n, target)))
 }
 
-fn combine(left: Value, op: &str, right: Value) -> Option<Value> {
+fn combine<'a>(left: Value<'a>, op: &str, right: Value<'a>) -> Option<Value<'a>> {
     let (Ok((a, u)), Ok((b, v))) = (left, right) else {
         return Some(left.and(right));
     };
@@ -194,9 +321,24 @@ fn combine(left: Value, op: &str, right: Value) -> Option<Value> {
         }
         "*" if u.kind == Scalar => (a * b, v),
         "*" if v.kind == Scalar => (a * b, u),
+        "*" if u.kind == Length && v.kind == Length => (a * v.convert(b, u), u.squared()?),
+        "^" if u.kind == Length && v.kind == Scalar && b == 2. => (a * a, u.squared()?),
+        "*" if matches!((u.kind, v.kind), (Speed, Time) | (Time, Speed)) => {
+            (a * u.scale * b * v.scale, unit("m")?)
+        }
         "/" if b == 0.0 => return Some(Err("Division by zero")),
         "/" if v.kind == Percent && u.kind != Percent => (a / (b / 100.0), u),
         "/" if v.kind == Scalar => (a / b, u),
+        "/" if u.kind == Length && v.kind == Time => {
+            let speed = unit(match (u.symbol, v.symbol) {
+                ("km", "h") => "km/h",
+                ("mi", "h") => "mph",
+                _ => "m/s",
+            })?;
+            (a / b * (u.scale / v.scale / speed.scale), speed)
+        }
+        "/" if u.kind == Area && v.kind == Length => (a / b * (u.scale / v.scale), unit("m")?),
+        "/" if u.kind == Length && v.kind == Speed => (a / b * (u.scale / v.scale), unit("s")?),
         "/" if u.kind != v.kind => return None,
         "^" if u.kind == Scalar && v.kind == Scalar => {
             if a == 0.0 && b < 0.0 {
@@ -231,7 +373,7 @@ fn format_number(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
     }
-    let mut text = if n.abs() > (1_u64 << 53) as f64 || n.abs() < 1e-9 {
+    let text = if n.abs() > (1_u64 << 53) as f64 || n.abs() < 1e-9 {
         let scientific = format!("{n:.9e}");
         let (mantissa, exponent) = scientific.split_once('e').unwrap();
         return format!(
@@ -246,12 +388,16 @@ fn format_number(n: f64) -> String {
             .unwrap()
             .to_string()
     };
+    grouped(text, n < 0.)
+}
+
+fn grouped(mut text: String, negative: bool) -> String {
     let mut end = text.find('.').unwrap_or(text.len());
     while end > 3 {
         end -= 3;
         text.insert(end, ',');
     }
-    if n < 0.0 {
+    if negative {
         text.insert(0, '-');
     }
     text

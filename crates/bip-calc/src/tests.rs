@@ -1,4 +1,4 @@
-use super::answer;
+use super::{Context, answer, answer_with};
 
 fn check(query: &str, expected: &str) {
     assert_eq!(answer(query), Ok(Some(expected.into())), "{query}");
@@ -54,6 +54,209 @@ fn quantities() {
     check("100 °C in °F", "212 °F");
     check("32F", "0 °C");
     check("36 km/h to m/s", "10 m/s");
+    check("how many meters in a mile?", "1,609.344 m");
+    check("100 km / 2 hours", "50 km/h");
+    check("100 m / 10 s in km/h", "36 km/h");
+    check("60 mph * 30 minutes in miles", "30 mi");
+    check("2 m * 30 cm", "0.6 m²");
+    check("1 ft² in cm2", "929.0304 cm²");
+    check("3 m^2 in cm^2", "30,000 cm²");
+    check("(4 m)^2 / 2 m", "8 m");
+    check("1 hectare in square meters", "10,000 m²");
+}
+
+#[test]
+fn unit_round_trips() {
+    // BIPM SI Brochure, tables 7 and 8, and NIST SP 811, appendix B.
+    // The workday is the reference notes' fixed eight hours, not a calendar day.
+    for (left, right) in [
+        ("1 cm", "10 mm"),
+        ("1 m", "100 cm"),
+        ("1 km", "1,000 m"),
+        ("1 in", "25.4 mm"),
+        ("1 ft", "12 in"),
+        ("1 yd", "3 ft"),
+        ("1 mi", "1,760 yd"),
+        ("1 cm²", "100 mm²"),
+        ("1 m²", "10,000 cm²"),
+        ("1 km²", "100 ha"),
+        ("1 ft²", "144 in²"),
+        ("1 yd²", "9 ft²"),
+        ("1 mi²", "640 acre"),
+        ("1 g", "1,000 mg"),
+        ("1 kg", "1,000 g"),
+        ("1 lb", "16 oz"),
+        ("1 s", "1,000 ms"),
+        ("1 min", "60 s"),
+        ("1 h", "60 min"),
+        ("1 d", "24 h"),
+        ("1 week", "7 d"),
+        ("1 workday", "8 h"),
+        ("1 L", "1,000 mL"),
+        ("1 gal", "3.785411784 L"),
+        ("0 °C", "273.15 K"),
+        ("32 °F", "0 °C"),
+        ("1 m/s", "3.6 km/h"),
+        ("1 mph", "1.609344 km/h"),
+    ] {
+        let (_, from) = left.split_once(' ').unwrap();
+        let (_, to) = right.split_once(' ').unwrap();
+        check(&format!("{left} to {to}"), right);
+        check(&format!("{right} to {from}"), left);
+    }
+}
+
+#[test]
+fn integer_bases() {
+    // Python int, bin, oct, hex, inclusive of the exact binary64 boundary.
+    check("0 to binary", "0b0");
+    check("42 in hex", "0x2a");
+    check("0xFF to decimal", "255");
+    check("101010 binary to octal", "0o52");
+    check("0o52 in bin", "0b101010");
+    check("-10 in hex", "-0xa");
+    check("2^53 in hex", "0x20000000000000");
+    check("0x20000000000000", "9,007,199,254,740,992");
+    for q in [
+        "0b102",
+        "2.5 in hex",
+        "0x",
+        "0x20000000000001",
+        "9007199254740993 to hex",
+        "3 in he",
+    ] {
+        assert_eq!(answer(q), Ok(None), "{q}");
+    }
+}
+
+fn snapshot(unix_seconds: i64) -> Context {
+    Context {
+        unix_seconds,
+        time_zone: "Asia/Tashkent".into(),
+        currency: "UZS".into(),
+        rates: [
+            ("EUR".into(), 0.9),
+            ("UZS".into(), 12500.),
+            ("btc".into(), 0.00001),
+        ]
+        .into(),
+    }
+}
+
+fn expect(ctx: &Context, query: &str, expected: &str) {
+    assert_eq!(
+        answer_with(query, ctx),
+        Ok(Some(expected.into())),
+        "{query}"
+    );
+}
+
+#[test]
+fn currency_snapshot() {
+    // M2-23: hand calculations from the snapshot, not live exchange rates.
+    let mut ctx = snapshot(0);
+    expect(&ctx, "120 usd in eur", "108.00 EUR");
+    expect(&ctx, "1 btc in usd", "100,000.00 USD");
+    expect(&ctx, "1 usd to btc", "0.00001000 BTC");
+    expect(&ctx, "100 usd", "1,250,000.00 UZS");
+    expect(&ctx, "25,000 uzs", "2.00 USD");
+    expect(&ctx, "100 usd + 9eur", "110.00 USD");
+    expect(&ctx, "20% of $10 in euros", "1.80 EUR");
+    expect(&ctx, "USD20 in Uzbekistani som", "250,000.00 UZS");
+    expect(&ctx, "convert 9€ into US dollars", "10.00 USD");
+    ctx.currency = "eur".into();
+    expect(&ctx, "100 usd", "90.00 EUR");
+    ctx.currency = "USD".into();
+    expect(&ctx, "$100", "90.00 EUR");
+    ctx.rates.clear();
+    assert!(answer_with("120 usd in eur", &ctx).is_err());
+    assert!(answer_with("120 usd in pln", &ctx).is_err());
+    assert_eq!(answer_with("120 usd in eu", &ctx), Ok(None));
+    assert_eq!(answer_with("1 eur in usd notes", &ctx), Ok(None));
+    for invalid in [0., -1., f64::NAN, f64::INFINITY] {
+        ctx.rates.insert("EUR".into(), invalid);
+        assert!(answer_with("1 eur in usd", &ctx).is_err());
+    }
+}
+
+#[test]
+fn calendar_and_elapsed_time() {
+    // Python datetime / zoneinfo, fromtimestamp in Asia/Tashkent and New York.
+    let mut ctx = snapshot(1_709_146_799);
+    expect(&ctx, "today", "2024-02-28");
+    expect(&ctx, "tomorrow", "2024-02-29");
+    expect(&ctx, "time", "23:59");
+    expect(&ctx, "days till 9 april", "41 days");
+    ctx.unix_seconds += 1;
+    expect(&ctx, "now", "2024-02-29 00:00");
+    assert_eq!(
+        super::local_date(ctx.unix_seconds, "Asia/Tashkent").as_deref(),
+        Some("2024-02-29")
+    );
+    assert_eq!(
+        super::local_date(ctx.unix_seconds, "America/New_York").as_deref(),
+        Some("2024-02-28")
+    );
+    expect(&ctx, "yesterday", "2024-02-28");
+    expect(&ctx, "days till 9 april", "40 days");
+    expect(&ctx, "day of the year", "60");
+    expect(&ctx, "week number", "9");
+    expect(&ctx, "today + 1 year", "2025-02-28");
+    expect(&ctx, "March 1, 2024 - 1 day", "2024-02-29");
+    expect(&ctx, "2024-12-31 + 1 day", "2025-01-01");
+    expect(&ctx, "today+1d", "2024-03-01");
+    ctx.unix_seconds = 1_735_671_599;
+    expect(&ctx, "week number", "1");
+    expect(&ctx, "day of year", "366");
+    expect(&ctx, "days until april 9", "99 days");
+    ctx.unix_seconds = 1_710_052_200;
+    ctx.time_zone = "America/New_York".into();
+    expect(&ctx, "now + 1 hour", "2024-03-10 03:30");
+    expect(&ctx, "now + 1 day", "2024-03-11 01:30");
+    expect(&ctx, "time until 3:30 am", "1 hour");
+    expect(&ctx, "days until 29 february", "1,451 days");
+    for q in [
+        "days till 31 april",
+        "today + 1",
+        "2024-12-31 + 1",
+        "today - 5000000000000 weeks",
+        "day",
+        "london",
+        "usd",
+        "time in",
+    ] {
+        assert_eq!(answer_with(q, &ctx), Ok(None), "{q}");
+    }
+    assert_eq!(answer("today"), Ok(None));
+}
+
+#[test]
+fn zones_follow_both_cities_clocks() {
+    // zdump -V -c 2024,2025; Python zoneinfo for 17:00 on Jan/Jul 15.
+    for (cities, winter, summer) in [
+        ("london in sf", "09:00", "09:00"),
+        ("nyc to london", "22:00", "22:00"),
+        ("paris in tokyo", "01:00 (+1 day)", "00:00 (+1 day)"),
+        ("sydney in tashkent", "11:00", "12:00"),
+        ("tashkent to melbourne", "23:00", "22:00"),
+        ("chicago to dubai", "03:00 (+1 day)", "02:00 (+1 day)"),
+        ("toronto in auckland", "11:00 (+1 day)", "09:00 (+1 day)"),
+        ("Europe/Berlin in Asia/Kolkata", "21:30", "20:30"),
+        ("denver in paris", "01:00 (+1 day)", "01:00 (+1 day)"),
+        ("tokyo in san francisco", "00:00", "01:00"),
+    ] {
+        let query = format!("5pm {cities}");
+        expect(&snapshot(1_705_320_000), &query, winter);
+        expect(&snapshot(1_721_044_800), &query, summer);
+    }
+    let march = snapshot(1_710_504_000);
+    expect(&march, "17:00 London in SF", "10:00");
+    expect(&march, "17:00 America/New_York to London", "21:00");
+    expect(&march, "17:00 Amsterdam in London", "16:00");
+    expect(&march, "00:30 in NY", "15:30 (-1 day)");
+    expect(&march, "time in London", "12:00");
+    assert!(answer_with("2:30am nyc to london", &snapshot(1_710_052_200)).is_err());
+    assert!(answer_with("1:30am nyc to london", &snapshot(1_730_615_400)).is_err());
 }
 
 #[test]

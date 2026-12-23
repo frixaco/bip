@@ -3,3 +3,7 @@ name = "bip-calc"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
