@@ -1,15 +1,33 @@
 use crate::Row;
-use fff_search::{FilePicker, FilePickerOptions, FuzzySearchOptions, PaginationArgs, QueryParser};
-use std::{path::PathBuf, sync::OnceLock};
+use fff_search::{FFFMode, FrecencyTracker, QueryTracker};
+use std::{
+    collections::HashSet,
+    path::{Component, Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
 use toml_edit::DocumentMut;
 
+mod index;
+#[cfg(test)]
+mod tests;
+
 trait FileSearch: Send + Sync {
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<PathBuf>, String>;
+    fn search(
+        &self,
+        query: &str,
+        latin: Option<&str>,
+        hidden: bool,
+        limit: usize,
+    ) -> Result<Vec<Hit>, String>;
+    fn picked(&self, path: &Path, query: &str) -> Result<(), String>;
 }
 
 pub struct FileSource {
-    root: PathBuf,
+    roots: Vec<PathBuf>,
+    data: Option<PathBuf>,
     open_first: bool,
+    hidden: bool,
+    updates: OnceLock<async_channel::Sender<String>>,
     index: OnceLock<Result<Box<dyn FileSearch>, String>>,
 }
 
@@ -18,6 +36,23 @@ impl FileSource {
         let Some(files) = doc.get("files") else {
             return Ok(None);
         };
+        let files = files.as_table_like().ok_or("Expected a [files] table")?;
+        if let Some(enabled) = files.get("enabled")
+            && !enabled
+                .as_bool()
+                .ok_or("Expected a boolean for files.enabled")?
+        {
+            return Ok(None);
+        }
+        let open_first = match files.get("enter").map(|v| v.as_str()) {
+            None | Some(Some("reveal")) => false,
+            Some(Some("open")) => true,
+            _ => return Err("File Enter must be open or reveal".into()),
+        };
+        let hidden = match files.get("hidden") {
+            None => false,
+            Some(v) => v.as_bool().ok_or("Expected a boolean for files.hidden")?,
+        };
         let Some(roots) = files.get("roots") else {
             return Ok(None);
         };
@@ -25,56 +60,96 @@ impl FileSource {
         if roots.is_empty() {
             return Ok(None);
         }
-        if roots.len() > 1 {
-            return Err("The prototype supports one file root".into());
-        }
-        let root = roots
-            .get(0)
-            .and_then(|v| v.as_str())
-            .ok_or("Expected a directory path")?;
-        let root = match root.strip_prefix("~/") {
-            Some(relative) if relative.is_empty() || relative.starts_with('/') => {
-                return Err("Choose a subfolder for file search".into());
+        let mut paths = Vec::new();
+        for value in roots {
+            let root = value.as_str().ok_or("Expected a directory path")?;
+            let path = if root == "~" || root.starts_with("~/") && !root.starts_with("~//") {
+                std::env::home_dir()
+                    .ok_or("Home folder unavailable")?
+                    .join(root.strip_prefix("~/").unwrap_or_default())
+            } else {
+                PathBuf::from(root)
+            };
+            if !path.is_absolute()
+                || path.parent().is_none()
+                || path.components().any(|c| c == Component::ParentDir)
+            {
+                return Err("Use ~, ~/folder or an absolute folder path for file search".into());
             }
-            Some(relative) => std::env::home_dir()
-                .ok_or("Home folder unavailable")?
-                .join(relative),
-            None => PathBuf::from(root),
-        };
-        if !root.is_absolute() {
-            return Err("Use an absolute path or ~/folder for file search".into());
+            paths.push(path);
         }
-        let open_first = match files.get("enter").and_then(|v| v.as_str()) {
-            None | Some("reveal") => false,
-            Some("open") => true,
-            _ => return Err("File Enter must be open or reveal".into()),
-        };
         Ok(Some(Self {
-            root,
+            roots: paths,
+            data: None,
             open_first,
+            hidden,
+            updates: OnceLock::new(),
             index: OnceLock::new(),
         }))
     }
 
-    /// The first eligible query builds the snapshot off the UI thread.
-    pub fn search(&self, input: &str) -> Result<Vec<Row>, String> {
-        let query = input.trim();
-        if query.len() > 256 || query.chars().count() < 3 {
-            return Ok(vec![]);
-        }
-        let index = self
-            .index
+    /// Use the caller's data profile, never the config or indexed folders, for machine state.
+    pub(crate) fn with_data(mut self, data: &Path) -> Self {
+        self.data = Some(data.join("files-v1"));
+        self
+    }
+
+    pub(crate) fn subscribe(&self, updates: &async_channel::Sender<String>) {
+        self.updates.get_or_init(|| updates.clone());
+    }
+
+    fn engine(&self) -> Result<&dyn FileSearch, String> {
+        self.index
             .get_or_init(|| {
-                Files::new(self.root.clone()).map(|files| Box::new(files) as Box<dyn FileSearch>)
+                let data = self
+                    .data
+                    .as_deref()
+                    .ok_or("Missing file search data directory")?;
+                Files::new(&self.roots, data, self.updates.get())
+                    .map(|files| Box::new(files) as Box<dyn FileSearch>)
             })
-            .as_ref()
-            .map_err(Clone::clone)?;
-        Ok(index
-            .search(query, 5)?
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
+    /// Cold index construction runs on the calling search worker, never in configured().
+    pub fn search(&self, input: &str) -> Result<Vec<Row>, String> {
+        self.query(input, None, false, self.hidden)
+    }
+
+    pub fn browse(&self, query: &str, hidden: bool) -> Result<Vec<Row>, String> {
+        self.query(query, None, true, hidden || self.hidden)
+    }
+
+    pub fn picked(&self, path: &str, query: &str) -> Result<(), String> {
+        self.engine()?.picked(Path::new(path), query.trim())
+    }
+
+    pub(crate) fn query(
+        &self,
+        input: &str,
+        latin: Option<&str>,
+        browse: bool,
+        hidden: bool,
+    ) -> Result<Vec<Row>, String> {
+        let query = input.trim();
+        if query.len() > 256 || (!browse && query.chars().nth(2).is_none()) {
+            return Ok(Vec::new());
+        }
+        let limit = if !browse {
+            5
+        } else if query.is_empty() {
+            20
+        } else {
+            100
+        };
+        Ok(self
+            .engine()?
+            .search(query, latin.map(str::trim), hidden, limit)?
             .into_iter()
-            .filter_map(|path| {
-                let label = path.file_name()?.to_str()?.to_owned();
-                let target = path.into_os_string().into_string().ok()?;
+            .filter_map(|hit| {
+                let label = hit.path.file_name()?.to_str()?.to_owned();
+                let target = hit.path.into_os_string().into_string().ok()?;
                 let mut actions = vec!["reveal", "open", "path", "name"];
                 if self.open_first {
                     actions.swap(0, 1);
@@ -82,7 +157,7 @@ impl FileSource {
                 Some(Row {
                     id: format!("file:{target}"),
                     label,
-                    kind: "File",
+                    kind: if hit.folder { "Folder" } else { "File" },
                     group: "Files",
                     actions,
                     target,
@@ -92,140 +167,139 @@ impl FileSource {
     }
 }
 
+struct Hit {
+    path: PathBuf,
+    folder: bool,
+    score: i64,
+}
+
 struct Files {
-    picker: FilePicker,
+    roots: Vec<index::Root>,
+    frecency: FrecencyTracker,
+    queries: Mutex<QueryTracker>,
 }
 
 impl Files {
-    /// Build a single-root snapshot synchronously on the caller's worker thread.
-    pub fn new(root: PathBuf) -> Result<Self, String> {
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
-        if !root.is_dir() {
-            return Err("File search needs a directory".into());
-        }
-        let mut picker = FilePicker::new(FilePickerOptions {
-            base_path: root
-                .into_os_string()
-                .into_string()
-                .map_err(|_| "Invalid UTF-8 root")?,
-            watch: false,
-            ..Default::default()
-        })
-        .map_err(|e| e.to_string())?;
-        picker.collect_files().map_err(|e| e.to_string())?;
-
-        // fff's default walker can't take custom rules. Remove from the in-memory
-        // index once, before ranking, so excluded hits never consume the limit.
-        for i in 0..picker.get_files().len() {
-            let file = &picker.get_files()[i];
-            let mut path = file.relative_path(&picker);
-            path.make_ascii_lowercase();
-            if path.split('/').any(excluded) {
-                let absolute = file.absolute_path(&picker, picker.base_path());
-                if !picker.remove_file_by_path(absolute) {
-                    return Err("Could not exclude a file from the index".into());
+    fn new(
+        roots: &[PathBuf],
+        data: &Path,
+        updates: Option<&async_channel::Sender<String>>,
+    ) -> Result<Self, String> {
+        let frecency = FrecencyTracker::open(data.join("frecency")).map_err(|e| e.to_string())?;
+        let queries = QueryTracker::open(data.join("queries")).map_err(|e| e.to_string())?;
+        let data = data.canonicalize().map_err(|e| e.to_string())?;
+        let mut seen = HashSet::new();
+        let mut indices = Vec::new();
+        let mut error = None;
+        for root in roots {
+            let path = match root.canonicalize() {
+                Ok(path) => path,
+                Err(e) => {
+                    error = Some(e.to_string());
+                    continue;
                 }
+            };
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            // An unmounted drive must not disable other configured roots.
+            match index::Root::open(path, &data, updates.cloned()) {
+                Ok(root) => indices.push(root),
+                Err(e) => error = Some(e),
             }
         }
-        Ok(Self { picker })
+        if indices.is_empty() {
+            return Err(error.unwrap_or_else(|| "File search needs a directory".into()));
+        }
+        Ok(Self {
+            roots: indices,
+            frecency,
+            queries: Mutex::new(queries),
+        })
     }
-}
-
-fn excluded(name: &str) -> bool {
-    name.starts_with('.')
-        || matches!(name, "cache" | "caches" | "__pycache__" | "node_modules")
-        || name.ends_with(".app")
-        || name.ends_with(".photoslibrary")
-        || name.ends_with(".photolibrary")
 }
 
 impl FileSearch for Files {
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<PathBuf>, String> {
-        if limit == 0 {
-            return Ok(Vec::new());
+    fn search(
+        &self,
+        query: &str,
+        latin: Option<&str>,
+        hidden: bool,
+        limit: usize,
+    ) -> Result<Vec<Hit>, String> {
+        let mut hits = Vec::new();
+        let terms = [Some(query), latin.filter(|s| !s.is_empty() && *s != query)];
+        for root in &self.roots {
+            for term in terms.into_iter().flatten() {
+                root.search(term, hidden, &mut hits);
+            }
         }
-        let results = self.picker.fuzzy_search(
-            &QueryParser::default().parse(query),
-            None,
-            FuzzySearchOptions {
-                pagination: PaginationArgs { offset: 0, limit },
-                ..Default::default()
-            },
-        );
-        // fff allows at least two typos even for three letters. Its matched
-        // byte ranges let us enforce the app budget for plain ASCII words.
-        let minimum = if query.bytes().all(|b| b.is_ascii_alphanumeric()) {
-            query.len() - crate::catalog::typo_budget(query)
-        } else {
-            0
-        };
-        let mut paths: Vec<_> = results
-            .items
+        if !query.is_empty() {
+            // Use one query namespace across roots, including folder and hidden picks.
+            let last = self
+                .queries
+                .lock()
+                .unwrap()
+                .get_last_query_entry(&query.to_lowercase(), Path::new("/"), 1)
+                .map_err(|e| e.to_string())?;
+            for hit in &mut hits {
+                let path = &hit.path;
+                let exact = [path.file_name(), path.file_stem()]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| {
+                        s.to_str().is_some_and(|name| {
+                            terms.into_iter().flatten().any(|term| {
+                                name.eq_ignore_ascii_case(term)
+                                    || name
+                                        .strip_prefix('.')
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(term))
+                            })
+                        })
+                    });
+                let location = if path.iter().any(|c| c == "Library") {
+                    -20
+                } else if path
+                    .iter()
+                    .any(|c| matches!(c.to_str(), Some("Documents" | "Desktop" | "Downloads")))
+                {
+                    15
+                } else {
+                    0
+                };
+                let kind = match path.extension().and_then(|e| e.to_str()) {
+                    _ if hit.folder => 5,
+                    Some("pdf" | "txt" | "md" | "docx" | "pages") => 10,
+                    _ => 0,
+                };
+                let picked = last.as_ref().is_some_and(|entry| entry.file_path == *path);
+                hit.score += 100 * i64::from(exact)
+                    + location
+                    + kind
+                    + 15 * self.frecency.get_access_score(path, FFFMode::default())
+                    + 200 * i64::from(picked);
+            }
+        }
+        hits.sort_unstable_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+        let mut seen = HashSet::new();
+        Ok(hits
             .into_iter()
-            .zip(results.match_byte_offsets)
-            .filter(|(_, ranges)| {
-                ranges.iter().map(|(a, b)| (b - a) as usize).sum::<usize>() >= minimum
-            })
-            .map(|(file, _)| file.absolute_path(&self.picker, self.picker.base_path()))
-            .collect();
-        paths.sort_by_key(|p| !p.file_stem().is_some_and(|s| s.eq_ignore_ascii_case(query)));
-        Ok(paths)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn excludes_hidden_and_generated_entries_before_limiting() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        fs::create_dir_all(root.join(".git/objects")).unwrap();
-        fs::create_dir_all(root.join(".git/refs")).unwrap();
-        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        for path in [
-            ".zshrc",
-            ".private/quartz.md",
-            "project/.secret",
-            "Tools/Editor.app/Contents/quartz.md",
-            "Pictures/Album.photoslibrary/quartz.md",
-            "Pictures/Legacy.photolibrary/quartz.md",
-            "Library/Caches/quartz.md",
-            "project/cache/quartz.md",
-            "project/__pycache__/quartz.md",
-            "node_modules/pkg/quartz.md",
-            "project/Node_Modules/pkg/quartz.md",
-            "project/quartz-notes.md",
-        ] {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "").unwrap();
-        }
-        let files = Files::new(root.clone()).unwrap();
-        let expected = [root.join("project/quartz-notes.md")];
-        assert_eq!(files.search("", 100).unwrap(), expected);
-        assert_eq!(files.search("*.md", 100).unwrap(), expected);
-        assert_eq!(files.search("quartz.md", 1).unwrap(), expected);
+            .filter(|h| seen.insert(h.path.clone()))
+            .take(limit)
+            .collect())
     }
 
-    #[test]
-    fn returns_ranked_absolute_paths_and_honors_the_limit() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let expected = [root.join("quartz.md"), root.join("quartz-notes.md")];
-        for path in &expected {
-            fs::write(path, "").unwrap();
+    fn picked(&self, path: &Path, query: &str) -> Result<(), String> {
+        self.frecency
+            .track_access(path)
+            .map_err(|e| e.to_string())?;
+        if !query.is_empty() {
+            self.queries
+                .lock()
+                .unwrap()
+                .track_query_completion(&query.to_lowercase(), Path::new("/"), path)
+                .map_err(|e| e.to_string())?;
         }
-        fs::create_dir(root.join("Studio")).unwrap();
-        fs::write(root.join("Studio/Calendar reminders.txt"), "").unwrap();
-        let files = Files::new(root).unwrap();
-        assert_eq!(files.search("quartz", 5).unwrap(), expected);
-        assert_eq!(files.search("quartz.md", 10).unwrap(), expected);
-        assert_eq!(files.search("quatz.md", 1).unwrap(), expected[..1]);
-        assert!(files.search("quartz", 0).unwrap().is_empty());
-        assert!(files.search("unrelated", 10).unwrap().is_empty());
-        assert!(Files::new(expected[0].clone()).is_err());
+        Ok(())
     }
 }

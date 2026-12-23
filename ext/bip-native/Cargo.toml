@@ -6,5 +6,20 @@ publish = false
 
 [dependencies]
 nsh-core = "=0.10.1"
+nsh-base = { version = "=0.10.1", default-features = false }
+nsh-engine = { version = "=0.10.1", default-features = false, features = ["js-core"] }
+nsh-bundler = { version = "=0.10.1", default-features = false }
+oxc = "=0.153.0"
+cap-std = "4"
+serde = { version = "1", features = ["derive"] }
+toml_edit = { version = "0.25", features = ["serde"] }
 bip-platform = { path = "../../crates/bip-platform" }
 bip-core = { path = "../../crates/bip-core" }
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "=0.10.1", default-features = false, features = ["js"] }
+
+[dev-dependencies]
+nsh-testing = { version = "=0.10.1", default-features = false }
+tempfile = "3"

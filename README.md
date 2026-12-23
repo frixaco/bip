@@ -4,28 +4,31 @@ Bip is a personal tool. I build it for my own daily use first and publish it so 
 
 It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You open it with a hotkey and type a few letters to launch an app, find a file, do some math, paste from clipboard history or run one of your scripts. Around the launcher it brings the small tools people (mostly, devs) usually install one by one: keep awake, a per-app volume mixer, cleaning mode, an app switcher and a dynamic island. You extend it with widgets written in TSX that change on screen as you save the file.
 
-The `prototype` branch runs a first slice of the [design](docs/DESIGN.md) on Apple silicon Macs. The roadmap below describes the full app.
+The `prototype` branch runs the [Mac prototype](docs/DESIGN.md) on Apple silicon. The roadmap below describes the full app.
 
 ## Try the Mac prototype
 
-With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The first run downloads the pinned NSH 0.10.1 SDK into `target/`. For a local app without the development server, run `scripts/nsh package --target macos --sign - -o out`, then `open "out/Bip Prototype.app"`.
+With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The first run downloads the pinned NSH 0.10.1 SDK into `target/`. For a local, ad hoc signed app with the `bip` command and optional login agent, run `scripts/package out` in the repository root, then `open "out/Bip Prototype.app"`. Pick a fresh output folder for each build. Run one copy at a time.
 
 Press ⌃⌥Space to toggle the palette. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
 
-Try `10kg + 500g`, `20% of 50`, `2^32` or `gh liquid glass`. The site prefixes are `g`, `gh`, `yt` and `tr`. Only opening a web result sends the query to the browser. The prototype stores app and pane picks in `~/Library/Application Support/com.frixaco.bip.prototype/` and favorites in `~/.config/bip-prototype/config.toml`. `BIP_CONFIG_DIR` overrides the config folder.
+Press ⌘, for Bip Settings. In Widgets, enable Tally, close Settings, then use ↑ and the arrow keys to reach the card. Press Return to count, then search for `Open Tally`. The [example extension](extensions/README.md) shares its count between views. Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
 
-File search is opt-in. Add a single folder to `config.toml`, then relaunch Bip:
+In File Search, add Home or enter individual folder paths. From the third character, up to five files and folders appear below apps. Open `Search Files` for a longer list and a preview. Return reveals the item in Finder, ⌘Return opens it, and ⇧⌘. toggles hidden items for this search. You can also edit `~/.config/bip-prototype/config.toml` while Bip runs:
 
 ```toml
 [files]
-roots = ["~/Projects"]
+roots = ["~/Projects", "~/Documents"]
+enter = "open" # swap Return and ⌘Return
 ```
 
-From the third character, up to five filenames appear below apps. Return reveals a file in Finder and ⌘Return opens it. Set `enter = "open"` under `[files]` to swap them. The prototype takes an in-memory snapshot on the first search and refreshes it when you relaunch. Choose a small folder: the walker can visit excluded directories before it filters out hidden files, caches, app bundles, photo libraries and `node_modules`.
+The first search builds a filename index in the background. Later searches use a saved snapshot and follow changes on disk. The scanner skips app packages, photo libraries, caches and `node_modules`. macOS may restrict which folders it can see. `BIP_CONFIG_DIR` and `BIP_DATA_DIR` override the config and local data folders. Either override disables login registration.
+
+Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The prototype leaves ⌘Tab alone pending the [signed switcher test](spikes/4-switcher/README.md). It has no signed update feed, keep-awake mode or Mac restart command.
 
 ## Features
 
-These are the planned milestones. The Mac prototype does not install a login agent, capture clipboard history or include keep awake or restart actions.
+These are the planned milestones, including work beyond the prototype.
 
 | Feature | What you get | Milestone |
 | --- | --- | --- |

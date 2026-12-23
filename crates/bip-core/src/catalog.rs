@@ -1,15 +1,17 @@
-use crate::{FileSource, history::History};
+use crate::{FileSource, commands, config::Config, history::History};
 use bip_platform::{Bundle, Desktop};
-use neo_frizbee::{CaseMatching, Config, Matcher};
+use neo_frizbee::{CaseMatching, Matcher};
+use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::SystemTime,
 };
-use toml_edit::{DocumentMut, value};
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Row {
     pub id: String,
     pub label: String,
@@ -20,91 +22,290 @@ pub struct Row {
 }
 
 pub struct Catalog {
-    entries: Vec<Bundle>,
+    entries: Vec<Row>,
+    alternates: Vec<(usize, String)>,
+    commands: Vec<Row>,
+    extensions: Vec<Row>,
+    bundles: HashMap<String, PathBuf>,
     config: PathBuf,
+    host: String,
     history: History,
     database: PathBuf,
     favorites: Vec<String>,
+    pub preferences: Value,
     pub files: Option<Arc<FileSource>>,
     pub warning: Option<String>,
+    pub calc: bip_calc::Context,
 }
 
 pub(crate) fn typo_budget(query: &str) -> usize {
     (query.chars().count() / 5).min(2)
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::UNIX_EPOCH
         .elapsed()
         .unwrap_or_default()
         .as_secs() as i64
 }
 
-fn config(path: &Path) -> Result<DocumentMut, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => text
-            .parse()
-            .map_err(|e: toml_edit::TomlError| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(DocumentMut::new()),
-        Err(e) => Err(e.to_string()),
-    }
-}
+pub const SITES: &[(&str, &str, &str)] = &[
+    ("g", "Google", "https://www.google.com/search?q={query}"),
+    ("gh", "GitHub", "https://github.com/search?q={query}"),
+    (
+        "yt",
+        "YouTube",
+        "https://www.youtube.com/results?search_query={query}",
+    ),
+    (
+        "tr",
+        "Google Translate",
+        "https://translate.google.com/?text={query}",
+    ),
+];
 
-fn favorites(doc: &DocumentMut) -> Result<Vec<String>, String> {
-    let Some(list) = doc.get("favorites") else {
-        return Ok(Vec::new());
-    };
-    let table = list.as_table_like().ok_or("Expected a [favorites] table")?;
-    Ok(table
-        .iter()
-        .filter(|(_, v)| v.as_bool() == Some(true))
-        .map(|(k, _)| k.to_owned())
-        .collect())
-}
+const TOOLS: &[(&str, &str)] = &[
+    ("bip.settings", "Bip Settings"),
+    ("files.search", "Search Files"),
+    ("clipboard.history", "Clipboard History"),
+    ("web.search", "Search the Web"),
+    ("emoji", "Search Emoji"),
+    ("calc.history", "Calculator History"),
+    ("widgets", "Customize Widgets"),
+    ("links", "Manage Quicklinks"),
+    ("hotkeys", "Manage Hotkeys"),
+    ("extensions", "Manage Extensions"),
+    ("island", "Dynamic Island"),
+    ("switcher", "App Switcher"),
+    ("cleaning.start", "Cleaning Mode"),
+    ("mixer", "Volume Mixer"),
+    ("quit", "Quit Bip"),
+];
 
 impl Catalog {
     pub fn load(platform: &impl Desktop, data: PathBuf, config: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&data).map_err(|e| e.to_string())?;
         let database = data.join("usage.sqlite");
         let history = History::load(&database).map_err(|e| e.to_string())?;
-        let doc = self::config(&config)?;
-        let (files, warning) = match FileSource::configured(&doc) {
-            Ok(source) => (source.map(Arc::new), None),
-            Err(message) => (None, Some(message)),
-        };
-        Ok(Self {
-            entries: platform.bundles(),
+        let mut this = Self {
+            entries: vec![],
+            alternates: vec![],
+            commands: vec![],
+            extensions: vec![],
+            bundles: HashMap::new(),
             config,
+            host: platform.hostname(),
             database,
             history,
-            favorites: favorites(&doc)?,
-            files,
-            warning,
-        })
+            favorites: vec![],
+            preferences: json!({}),
+            files: None,
+            warning: None,
+            calc: bip_calc::Context {
+                unix_seconds: now(),
+                time_zone: "UTC".into(),
+                currency: "USD".into(),
+                rates: HashMap::new(),
+            },
+        };
+        this.replace_apps(platform.bundles(), vec![]);
+        if let Err(e) = this.reload() {
+            this.warning = Some(e);
+        }
+        Ok(this)
+    }
+
+    pub fn replace_apps(&mut self, installed: Vec<Bundle>, running: Vec<Bundle>) {
+        let active: HashSet<_> = running.iter().map(|b| b.id.clone()).collect();
+        self.entries.clear();
+        self.alternates.clear();
+        self.bundles.clear();
+        for item in installed.into_iter().chain(running) {
+            if self.bundles.contains_key(&item.id) {
+                continue;
+            }
+            let (kind, target, mut actions) = if item.settings {
+                (
+                    "System Settings",
+                    format!("x-apple.systempreferences:{}", item.id),
+                    vec!["open", "name"],
+                )
+            } else {
+                (
+                    "Application",
+                    item.path.to_string_lossy().into_owned(),
+                    vec![
+                        "open",
+                        "reveal",
+                        "path",
+                        "bundle",
+                        "name",
+                        "info",
+                        "contents",
+                        "uninstall",
+                    ],
+                )
+            };
+            if active.contains(&item.id) && !item.settings {
+                actions.extend(["hide", "quit-app", "force-quit", "restart-app"]);
+            }
+            self.bundles.insert(item.id.clone(), item.path);
+            let index = self.entries.len();
+            self.alternates
+                .extend(item.alternates.into_iter().map(|name| (index, name)));
+            self.entries.push(Row {
+                id: item.id,
+                label: item.name,
+                kind,
+                group: "Results",
+                actions,
+                target,
+            });
+        }
+        self.entries.extend(TOOLS.iter().map(|&(id, label)| Row {
+            id: id.into(),
+            label: label.into(),
+            kind: "Command",
+            group: "Results",
+            actions: vec![if id == "quit" { "quit" } else { "view" }],
+            target: String::new(),
+        }));
+        self.refresh_commands();
+    }
+
+    fn refresh_commands(&mut self) {
+        self.entries.truncate(self.bundles.len() + TOOLS.len());
+        self.entries.extend_from_slice(&self.commands);
+        self.entries.extend_from_slice(&self.extensions);
+        let mut names = SITES.iter().map(|(key, _, _)| *key).collect::<Vec<_>>();
+        if let Some(links) = self.preferences["quicklinks"].as_object() {
+            names.extend(links.keys().map(String::as_str));
+        }
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let Some(mut entry) = self.shortcut(name, "") else {
+                continue;
+            };
+            entry.id = format!("link:{name}");
+            entry.label = entry.label.trim_end_matches(": ").to_owned();
+            entry.group = "Results";
+            let template = self.preferences["quicklinks"][name].as_str();
+            if template.is_none_or(|v| v.contains("{query}") || v.contains("{argument}")) {
+                entry.actions = vec!["fill"];
+            }
+            entry
+                .actions
+                .extend(["edit-link", "duplicate-link", "delete-link"]);
+            self.entries.push(entry);
+        }
+    }
+
+    pub fn set_extensions(&mut self, commands: Vec<(String, String)>) {
+        self.extensions = commands
+            .into_iter()
+            .map(|(id, label)| Row {
+                id,
+                label,
+                kind: "Extension",
+                group: "Results",
+                actions: vec!["view"],
+                target: String::new(),
+            })
+            .collect();
+        self.refresh_commands();
+    }
+
+    pub fn config(&self) -> Result<Config, String> {
+        Config::load(&self.config, &self.host)
+    }
+
+    pub fn reload(&mut self) -> Result<(), String> {
+        let config = self.config()?;
+        let commands = commands::rows(self.config.parent().unwrap());
+        self.apply(&config.doc, commands)
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        doc: &toml_edit::DocumentMut,
+        commands: Vec<Row>,
+    ) -> Result<(), String> {
+        let values: Value = toml_edit::de::from_document(doc.clone()).map_err(|e| e.to_string())?;
+        if self.preferences["files"] != values["files"] {
+            self.files = FileSource::configured(doc)?
+                .map(|source| Arc::new(source.with_data(self.database.parent().unwrap())));
+        }
+        self.favorites = doc
+            .get("favorites")
+            .and_then(|t| t.as_table_like())
+            .into_iter()
+            .flat_map(|t| t.iter())
+            .filter(|(_, v)| v.as_bool() == Some(true))
+            .map(|(k, _)| k.into())
+            .collect();
+        if let Some(order) = values["launcher"]["favorite_order"].as_array() {
+            self.favorites.sort_by_cached_key(|id| {
+                order
+                    .iter()
+                    .position(|item| item == id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        self.preferences = values;
+        self.commands = commands;
+        self.warning = None;
+        self.refresh_commands();
+        Ok(())
+    }
+
+    pub fn edit(&mut self, section: &str, key: &str, value: Value) -> Result<(), String> {
+        let value = if value.is_null() {
+            None
+        } else {
+            Some(
+                toml_edit::ser::to_document(&json!({"v":value})).map_err(|e| e.to_string())?["v"]
+                    .as_value()
+                    .ok_or("Expected a setting value")?
+                    .clone(),
+            )
+        };
+        self.config()?.set(section, key, value)?;
+        self.reload()
     }
 
     pub fn set_favorite(&mut self, id: &str, enabled: bool) -> Result<(), String> {
-        let mut doc = config(&self.config)?;
-        let mut list = favorites(&doc)?;
-        let index = list.iter().position(|v| v == id);
-        if index.is_some() == enabled {
-            self.favorites = list;
-            return Ok(());
+        self.edit(
+            "favorites",
+            id,
+            if enabled {
+                Value::Bool(true)
+            } else {
+                Value::Null
+            },
+        )
+    }
+
+    pub fn move_favorite(&mut self, id: &str, offset: isize) -> Result<(), String> {
+        let mut order = self.favorites.clone();
+        let index = order.iter().position(|s| s == id).ok_or("Not a favorite")?;
+        if let Some(next) = index
+            .checked_add_signed(offset)
+            .filter(|&i| i < order.len())
+        {
+            order.swap(index, next);
+            self.edit("launcher", "favorite_order", json!(order))?;
         }
-        if let Some(index) = index {
-            list.remove(index);
-            doc["favorites"].as_table_like_mut().unwrap().remove(id);
-        } else {
-            list.push(id.to_owned());
-            if !doc.contains_key("favorites") {
-                doc["favorites"] = toml_edit::Item::Table(toml_edit::Table::new());
-            }
-            doc["favorites"][id] = value(true);
-        }
-        fs::create_dir_all(self.config.parent().unwrap()).map_err(|e| e.to_string())?;
-        fs::write(&self.config, doc.to_string()).map_err(|e| e.to_string())?;
-        self.favorites = list;
         Ok(())
+    }
+
+    pub fn bindings(&self) -> BTreeMap<String, String> {
+        self.preferences["hotkeys"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .collect()
     }
 
     pub fn picked(&mut self, id: &str, query: &str) -> Result<(), String> {
@@ -113,29 +314,80 @@ impl Catalog {
             .map_err(|e| e.to_string())
     }
 
+    pub fn forget(&mut self, id: &str) -> Result<(), String> {
+        self.history
+            .forget(&self.database, id)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn icon_path(&self, id: &str) -> Option<PathBuf> {
+        self.bundles.get(id).cloned()
+    }
+
+    fn decorate(&self, entry: &Row, group: &'static str) -> Row {
+        let mut row = entry.clone();
+        row.group = group;
+        if let Some(key) = entry.id.strip_prefix("link:") {
+            // Resolve the local date again after midnight without a config reload.
+            if let Some(link) = self.shortcut(key, "") {
+                row.target = link.target;
+            }
+        }
+        if entry.id != "quit" {
+            if self.favorites.contains(&row.id) {
+                row.actions.extend(["unfavorite", "move-up", "move-down"]);
+            } else {
+                row.actions.push("favorite");
+            }
+            row.actions
+                .extend(["assign", "deeplink", "exclude", "forget"]);
+        }
+        row
+    }
+
+    pub fn find(&self, id: &str) -> Option<Row> {
         self.entries
             .iter()
-            .find(|e| e.id == id)
-            .map(|e| e.path.clone())
+            .find(|r| r.id == id)
+            .map(|r| self.decorate(r, "Results"))
     }
 
     pub fn search(&self, input: &str) -> Vec<Row> {
+        self.search_both(input, None)
+    }
+
+    pub fn search_both(&self, input: &str, latin: Option<&str>) -> Vec<Row> {
         let query = input.trim().to_lowercase();
         if query.is_empty() {
             return self.home();
         }
-        if let Some(row) = shortcut(&query, input.trim()) {
-            return vec![row];
+        if let Some((alias, term)) = input.trim_start().split_once(' ')
+            && let Some(row) = self.shortcut(&alias.to_lowercase(), term.trim())
+        {
+            return if term.trim().is_empty() {
+                vec![]
+            } else {
+                vec![row]
+            };
         }
-        match bip_calc::answer(input) {
+        let mut context = self.calc.clone();
+        context.unix_seconds = now();
+        if let Some(currency) = self.preferences["calculator"]["currency"].as_str() {
+            context.currency = currency.to_uppercase();
+        }
+        let answer = if self.preferences["calculator"]["enabled"] == false {
+            Ok(None)
+        } else {
+            bip_calc::answer_with(input, &context)
+        };
+        match answer {
             Ok(Some(answer)) => {
                 return vec![Row {
                     id: "calc".into(),
                     label: answer.clone(),
                     kind: "Answer",
                     group: "Calculator",
-                    actions: vec!["copy", "use", "equation"],
+                    actions: vec!["copy", "paste", "use", "equation", "history", "rates"],
                     target: answer,
                 }];
             }
@@ -154,51 +406,76 @@ impl Catalog {
         if query.len() > 256 {
             return vec![];
         }
-        let names: Vec<_> = self.entries.iter().map(|e| e.name.as_str()).collect();
-        let mut matches = Matcher::new(
-            &query,
-            &Config {
-                max_typos: Some(typo_budget(&query) as u16),
-                casing: CaseMatching::Ignore,
-                ..Config::default()
-            },
-        )
-        .match_list(&names);
+        let names: Vec<_> = self
+            .entries
+            .iter()
+            .map(|e| e.label.as_str())
+            .chain(self.alternates.iter().map(|(_, name)| name.as_str()))
+            .collect();
+        let mut scores = vec![None; self.entries.len()];
         let now = now();
-        matches.sort_by_cached_key(|m| {
-            let entry = &self.entries[m.index as usize];
-            let name = entry.name.to_lowercase();
-            let quality = if name == query {
-                4
-            } else if name.starts_with(&query) {
-                3
-            } else if name.split_whitespace().any(|w| w.starts_with(&query)) {
-                2
-            } else if name.contains(&query) {
-                1
-            } else {
-                0
-            };
-            let score = i64::from(m.score) + self.history.score(&entry.id, &query, now)
-                - i64::from(entry.settings) * 10;
-            Reverse((quality, score))
-        });
-        let mut rows: Vec<_> = matches
+        let alternate = latin.map(|s| s.trim().to_lowercase());
+        for term in [Some(query.as_str()), alternate.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|q| !q.is_empty())
+        {
+            let matches = Matcher::new(
+                term,
+                &neo_frizbee::Config {
+                    max_typos: Some(typo_budget(term) as u16),
+                    casing: CaseMatching::Ignore,
+                    ..Default::default()
+                },
+            )
+            .match_list(&names);
+            for m in matches {
+                let matched = m.index as usize;
+                let i = if matched < self.entries.len() {
+                    matched
+                } else {
+                    self.alternates[matched - self.entries.len()].0
+                };
+                let entry = &self.entries[i];
+                let name = names[matched].to_lowercase();
+                let quality = if name == term {
+                    4
+                } else if name.starts_with(term) {
+                    3
+                } else if name.split_whitespace().any(|w| w.starts_with(term)) {
+                    2
+                } else if name.contains(term) {
+                    1
+                } else {
+                    0
+                };
+                let score = i64::from(m.score) + self.history.score(&entry.id, &query, now)
+                    - i64::from(entry.kind == "System Settings") * 10;
+                scores[i] = scores[i].max(Some((quality, score)));
+            }
+            if let Some(aliases) = self.preferences["aliases"].as_object() {
+                for (id, alias) in aliases {
+                    if alias.as_str().is_some_and(|s| s.to_lowercase() == term)
+                        && let Some(i) = self.entries.iter().position(|r| r.id == *id)
+                    {
+                        scores[i] = Some((5, 0));
+                    }
+                }
+            }
+        }
+        let mut ranked: Vec<_> = scores
+            .into_iter()
+            .zip(&self.entries)
+            .filter_map(|(score, row)| {
+                (self.preferences["hidden"][&row.id] != true).then_some((Reverse(score?), row))
+            })
+            .collect();
+        ranked.sort_by_key(|(score, _)| *score);
+        ranked
             .iter()
             .take(40)
-            .map(|m| self.row(&self.entries[m.index as usize], "Results"))
-            .collect();
-        if "quit bip".starts_with(&query) {
-            rows.push(Row {
-                id: "quit".into(),
-                label: "Quit Bip".into(),
-                kind: "Command",
-                group: "Results",
-                actions: vec!["quit"],
-                target: String::new(),
-            });
-        }
-        rows
+            .map(|(_, r)| self.decorate(r, "Results"))
+            .collect()
     }
 
     fn home(&self) -> Vec<Row> {
@@ -206,10 +483,13 @@ impl Catalog {
         let mut rows: Vec<_> = self
             .favorites
             .iter()
-            .filter_map(|id| self.entries.iter().find(|e| e.id == *id))
-            .map(|e| self.row(e, "Favorites"))
+            .filter_map(|id| {
+                self.entries
+                    .iter()
+                    .find(|e| e.id == *id && self.preferences["hidden"][id] != true)
+            })
+            .map(|e| self.decorate(e, "Favorites"))
             .collect();
-        // On a new profile, start with common system tools that are actually installed.
         let first = [
             "com.apple.finder",
             "com.apple.Safari",
@@ -222,7 +502,8 @@ impl Catalog {
             .iter()
             .filter(|e| {
                 !self.favorites.contains(&e.id)
-                    && (!e.settings || self.history.score(&e.id, "", now) > 0)
+                    && self.preferences["hidden"][&e.id] != true
+                    && (e.kind == "Application" || self.history.score(&e.id, "", now) > 0)
             })
             .collect();
         rest.sort_by_cached_key(|e| {
@@ -232,61 +513,86 @@ impl Catalog {
                     .iter()
                     .position(|id| *id == e.id)
                     .unwrap_or(first.len()),
-                &e.name,
+                &e.label,
             )
         });
-        rows.extend(rest.into_iter().take(5).map(|e| self.row(e, "Suggestions")));
+        rows.extend(
+            rest.into_iter()
+                .take(5)
+                .map(|e| self.decorate(e, "Suggestions")),
+        );
         rows
     }
 
-    fn row(&self, entry: &Bundle, group: &'static str) -> Row {
-        let (kind, target, mut actions) = if entry.settings {
-            (
-                "System Settings",
-                format!("x-apple.systempreferences:{}", entry.id),
-                vec!["open"],
-            )
-        } else {
-            (
-                "Application",
-                entry.path.to_string_lossy().into_owned(),
-                vec!["open", "reveal", "path", "bundle"],
-            )
+    pub fn shortcut(&self, alias: &str, term: &str) -> Option<Row> {
+        let (site, base) = match alias {
+            "web" => (
+                "Search the Web",
+                match self.preferences["web_search"]["with"]
+                    .as_str()
+                    .unwrap_or("google")
+                {
+                    "chatgpt" => "https://chatgpt.com/?q={query}",
+                    "claude" => "claude://claude.ai/new?q={query}",
+                    "google" => "https://www.google.com/search?q={query}",
+                    custom => custom,
+                },
+            ),
+            _ => SITES
+                .iter()
+                .find(|(name, _, _)| *name == alias)
+                .map(|(_, site, url)| (*site, *url))
+                .unwrap_or((alias, "")),
         };
-        actions.push("name");
-        actions.push(if self.favorites.contains(&entry.id) {
-            "unfavorite"
-        } else {
-            "favorite"
-        });
-        Row {
-            id: entry.id.clone(),
-            label: entry.name.clone(),
-            kind,
-            group,
-            actions,
-            target,
+        let template = self.preferences["quicklinks"][alias]
+            .as_str()
+            .unwrap_or(base);
+        if template.is_empty() {
+            return None;
         }
+        let encoded = encode(term);
+        let target = template
+            .replace(
+                "{date}",
+                &bip_calc::local_date(now(), &self.calc.time_zone)?,
+            )
+            .replace("{query}", &encoded)
+            .replace("{argument}", &encoded);
+        let address = quicklink_url(&target)?;
+        Some(Row {
+            id: format!("web:{alias}"),
+            label: format!("{site}: {term}"),
+            kind: "Quicklink",
+            group: "Web",
+            actions: vec!["open", "link", "open-with"],
+            target: if target.contains("{clipboard}") {
+                target
+            } else {
+                address.into()
+            },
+        })
     }
 }
 
-fn shortcut(query: &str, input: &str) -> Option<Row> {
-    let (alias, _) = query.split_once(' ')?;
-    let term = input.split_once(' ')?.1.trim();
-    let (site, base, key) = match alias {
-        "g" => ("Google", "https://www.google.com/search", "q"),
-        "gh" => ("GitHub", "https://github.com/search", "q"),
-        "yt" => ("YouTube", "https://www.youtube.com/results", "search_query"),
-        "tr" => ("Google Translate", "https://translate.google.com/", "text"),
-        _ => return None,
-    };
-    let url = url::Url::parse_with_params(base, [(key, term)]).ok()?;
-    Some(Row {
-        id: format!("web:{alias}"),
-        label: format!("{site}: {term}"),
-        kind: "Quicklink",
-        group: "Web",
-        actions: vec!["open", "link"],
-        target: url.into(),
-    })
+pub(crate) fn encode(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+
+pub(crate) fn quicklink_url(template: &str) -> Option<url::Url> {
+    let address = url::Url::parse(template).ok()?;
+    if !matches!(address.scheme(), "https" | "http" | "file" | "claude") {
+        return None;
+    }
+    if template.contains("{clipboard}") {
+        // The user must see the actual destination before authorizing a read.
+        let probe = url::Url::parse(&template.replace("{clipboard}", "probe")).ok()?;
+        if address.scheme() != "https"
+            || address.origin() != probe.origin()
+            || !address.username().is_empty()
+            || address.password().is_some()
+        {
+            return None;
+        }
+    }
+    Some(address)
 }

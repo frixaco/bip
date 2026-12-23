@@ -1,24 +1,19 @@
-use bip_core::Catalog;
-use bip_platform::{Desktop, Mac};
-use nsh_core::prelude::*;
-use std::{
-    path::PathBuf,
-    sync::{OnceLock, RwLock},
+mod extensions;
+
+use bip_core::{
+    calculator, cleaning, island,
+    kernel::{self, kernel},
 };
+use bip_platform::{
+    Desktop, Mac, launcher::Launcher, login::Login, pasteboard::Pasteboard, widgets::Widgets,
+};
+use nsh_core::{JsonValue, prelude::*};
+use serde_json::json;
 
-static CATALOG: OnceLock<RwLock<Catalog>> = OnceLock::new();
-
-fn catalog() -> Result<&'static RwLock<Catalog>, String> {
-    CATALOG.get().ok_or_else(|| "Catalog not ready".to_string())
-}
-
-fn file_rows(query: &str) -> Result<Vec<bip_core::Row>, String> {
-    // Don't hold the catalog lock during indexing or ranking.
-    let files = catalog()?.read().unwrap().files.clone();
-    match files {
-        Some(source) => source.search(query),
-        None => Ok(Vec::new()),
-    }
+async fn worker<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    blocking(work).await.map_err(|e| e.to_string())?
 }
 
 #[derive(Clone, Debug, JsObject)]
@@ -35,6 +30,8 @@ pub struct ResultRow {
     pub actions: Vec<String>,
     /// Path, URL or calculator answer for copying.
     pub target: String,
+    /// User-defined names in the emoji picker.
+    pub keywords: Option<String>,
 }
 
 impl From<bip_core::Row> for ResultRow {
@@ -46,21 +43,33 @@ impl From<bip_core::Row> for ResultRow {
             group: row.group.into(),
             actions: row.actions.into_iter().map(String::from).collect(),
             target: row.target,
+            keywords: None,
         }
     }
 }
 
 #[native_module("bip-native")]
 fn native(registry: &mut Registry) {
-    registry.module::<Bip>();
+    registry
+        .module::<Bip>()
+        .module::<extensions::Extensions>()
+        .register::<extensions::ExtensionSurface>();
 }
 
-#[derive(Clone, Debug, JsObject)]
-pub struct CatalogStatus {
-    /// Is a file root configured?
-    pub files: bool,
-    /// An optional provider could not start.
-    pub warning: Option<String>,
+#[native_components(macos)]
+fn components(components: &nsh_platform_macos::Components) {
+    extensions::register(components);
+}
+
+fn commands() -> Result<(), String> {
+    let commands = extensions::discover()?
+        .into_iter()
+        .filter(|e| e.enabled)
+        .flat_map(|e| e.commands)
+        .map(|c| (c.id, c.title))
+        .collect();
+    kernel()?.catalog.write().unwrap().set_extensions(commands);
+    Ok(())
 }
 
 /// Local launcher kernel.
@@ -69,50 +78,141 @@ pub struct Bip;
 
 #[module]
 impl Bip {
-    /// Scan bundles once across UI reloads.
-    pub async fn start() -> Result<CatalogStatus, String> {
-        if CATALOG.get().is_none() {
-            let loaded = blocking(|| {
-                let home = std::env::home_dir().ok_or("Home folder unavailable")?;
-                let config = std::env::var_os("BIP_CONFIG_DIR")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| home.join(".config/bip-prototype"));
-                let data = home.join("Library/Application Support/com.frixaco.bip.prototype");
-                Catalog::load(&Mac, data, config.join("config.toml"))
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            let _ = CATALOG.set(RwLock::new(loaded));
+    /// A packaged agent can wait for the previous instance to release its socket.
+    pub async fn prepare_launch() -> Result<(), String> {
+        worker(|| Mac.launch().map(|_| ())).await
+    }
+
+    /// Attach this shell engine before any extension, watcher or app window starts.
+    pub fn attach() -> Result<bool, String> {
+        kernel::attach_shell()
+    }
+
+    /// A requested quit should leave the agent stopped until the next launch.
+    pub fn prepare_quit() -> Result<(), String> {
+        if let Some(state) = kernel::recovery() {
+            state.quit(&Mac)?;
         }
-        let catalog = catalog()?.read().unwrap();
-        Ok(CatalogStatus {
-            files: catalog.files.is_some(),
-            warning: catalog.warning.clone(),
+        Ok(())
+    }
+
+    /// Omitting the value only inspects the signed package's registration.
+    pub async fn login(enabled: Option<bool>) -> Result<String, String> {
+        worker(move || {
+            let status = match enabled {
+                None => Mac.login_status(),
+                Some(value) => bip_core::recovery::set_enabled(&Mac, kernel::recovery(), value)?,
+            };
+            Ok(format!("{status:?}"))
         })
+        .await
+    }
+
+    /// Connect the view to the resident kernel.
+    pub async fn start() -> Result<JsonValue, String> {
+        let k = worker(kernel).await?;
+        let result = run_on_main_thread(|| kernel()?.register())
+            .await
+            .map_err(|e| e.to_string())?;
+        worker(move || {
+            k.update_apps();
+            commands()?;
+            let mut state = k.settings();
+            if let Err(error) = island::start(k) {
+                state["warning"] = json!(error);
+            }
+            if let Some(previous) = kernel::recovery() {
+                if previous.extensions_off {
+                    state["warning"] = json!(
+                        "Extensions paused after a crash. Open Manage Extensions to enable them."
+                    );
+                } else if let Some(error) = &previous.last_error {
+                    state["warning"] = json!(error);
+                }
+            }
+            state["shortcutError"] = json!(result.err());
+            Ok(state)
+        })
+        .await
+    }
+
+    /// Send the same request accepted by the local CLI.
+    pub async fn request(request: JsonValue) -> Result<JsonValue, String> {
+        worker(move || island::dispatch(kernel()?, request)).await
+    }
+
+    /// Resolve or authorize one incoming link, with its exact input.
+    pub async fn link(url: String, decision: String) -> Result<JsonValue, String> {
+        worker(move || bip_core::links::link(kernel()?, &url, &decision)).await
+    }
+
+    /// Refresh the affected providers after an external change.
+    pub async fn refresh(reason: String) -> Result<JsonValue, String> {
+        let k = kernel()?;
+        if reason == "apps" {
+            worker(move || {
+                k.update_apps();
+                Ok(())
+            })
+            .await?;
+        }
+        if reason == "config" {
+            worker(move || k.reload()).await?;
+            run_on_main_thread(move || k.register())
+                .await
+                .map_err(|e| e.to_string())??;
+        }
+        if reason == "extensions" {
+            worker(commands).await?;
+        }
+        worker(move || Ok(k.settings())).await
+    }
+
+    /// Change a single key in the file that sets it.
+    pub async fn edit(section: String, key: String, value: JsonValue) -> Result<JsonValue, String> {
+        worker(move || {
+            kernel()?
+                .catalog
+                .write()
+                .unwrap()
+                .edit(&section, &key, value)
+        })
+        .await?;
+        Self::refresh("config".into()).await
     }
 
     /// Rank catalog results synchronously.
     pub fn search(query: String) -> Result<Vec<ResultRow>, String> {
-        Ok(catalog()?
-            .read()
-            .unwrap()
+        Ok(kernel()?
             .search(&query)
             .into_iter()
             .map(Into::into)
             .collect())
     }
 
+    /// Resolve a catalog command selected by a global key.
+    pub fn find(id: String) -> Result<Option<ResultRow>, String> {
+        Ok(kernel()?.catalog.read().unwrap().find(&id).map(Into::into))
+    }
+
     /// Append the best files without blocking catalog search.
-    pub async fn files(query: String) -> Result<Vec<ResultRow>, String> {
-        let rows = blocking(move || file_rows(&query))
-            .await
-            .map_err(|e| e.to_string())??;
+    pub async fn files(
+        query: String,
+        browse: bool,
+        hidden: bool,
+    ) -> Result<Vec<ResultRow>, String> {
+        let rows = worker(move || kernel()?.files(&query, browse, hidden)).await?;
         Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    /// Inspect the selected file, without reading its contents.
+    pub async fn preview(id: String, query: String, hidden: bool) -> Result<JsonValue, String> {
+        worker(move || kernel::preview(kernel()?.resolve(&id, &query, true, hidden)?)).await
     }
 
     /// Fetch the system icon for a visible row.
     pub async fn icon(id: String) -> Result<Option<String>, String> {
-        let Some(path) = catalog()?.read().unwrap().icon_path(&id) else {
+        let Some(path) = kernel()?.catalog.read().unwrap().icon_path(&id) else {
             return Ok(None);
         };
         blocking(move || Mac.icon(&path))
@@ -121,54 +221,250 @@ impl Bip {
     }
 
     /// Run an action on a matching result, never a path supplied by a view.
-    pub async fn perform(id: String, query: String, action: String) -> Result<(), String> {
-        blocking(move || {
-            let catalog = catalog()?;
-            let rows = if id.starts_with("file:") {
-                file_rows(&query)?
-            } else {
-                catalog.read().unwrap().search(&query)
-            };
-            let row = rows
-                .into_iter()
-                .find(|row| row.id == id && row.actions.contains(&action.as_str()))
-                .ok_or("Result no longer available")?;
-            match action.as_str() {
-                "favorite" | "unfavorite" => catalog
-                    .write()
-                    .unwrap()
-                    .set_favorite(&id, action == "favorite"),
-                "open" | "reveal" => {
-                    Mac.open(&row.target, action == "reveal")?;
-                    if matches!(row.kind, "Quicklink" | "File") {
-                        return Ok(());
-                    }
-                    catalog.write().unwrap().picked(&id, &query)
-                }
-                _ => Err("Unknown action".into()),
-            }
+    pub async fn perform(
+        id: String,
+        query: String,
+        action: String,
+        browse: bool,
+        hidden: bool,
+        args: Vec<String>,
+        token: Option<String>,
+    ) -> Result<JsonValue, String> {
+        worker(move || {
+            let k = kernel()?;
+            let row = k.resolve(&id, &query, browse, hidden)?;
+            Ok(json!(k.perform(
+                row,
+                &query,
+                &action,
+                &args,
+                token.as_deref()
+            )?))
         })
         .await
-        .map_err(|e| e.to_string())?
     }
 
-    /// Listen for the prototype shortcut. A nonempty message means registration failed.
-    pub fn on_toggle(handler: Callback<String>, cx: &mut ModuleCx) -> Stop {
-        let registration = cx.run_on_main_thread(|| bip_core::listen(&Mac));
+    /// Observe app changes, preferences and global keyboard events.
+    pub fn on_event(handler: Callback<String>, _cx: &mut ModuleCx) -> Stop {
         let task = spawn(async move {
-            match registration
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r)
-            {
-                Ok(events) => {
-                    while events.recv().await.is_ok() {
-                        handler.post(String::new());
-                    }
+            if let Ok(k) = worker(kernel).await {
+                while let Ok(event) = k.events.recv().await {
+                    handler.post(event);
                 }
-                Err(error) => handler.post(error),
             }
         });
         Stop::new(move || task.cancel())
+    }
+
+    /// Toggle an app without focusing the palette first.
+    pub async fn toggle_app(id: String) -> Result<(), String> {
+        worker(move || Mac.app_action(&id, "toggle")).await
+    }
+
+    /// Open a provider or the prototype configuration folder.
+    pub async fn provider(name: String) -> Result<(), String> {
+        worker(move ||Mac.open(match name.as_str(){
+            "codex"=>"https://chatgpt.com/codex/settings/usage", "claude"=>"https://claude.ai/settings/usage",
+            "settings"=>kernel()?.config.to_str().ok_or("Invalid directory")?,
+            "audio"=>"x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
+            "accessibility"=>"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            _=>return Err("Unknown provider".into())
+        },false)).await
+    }
+
+    /// Fetch one visible widget's live state.
+    pub async fn widget(source: String) -> Result<JsonValue, String> {
+        worker(move || {
+            if source == "media" {
+                Mac.media()
+            } else {
+                Mac.limits(&source)
+            }
+        })
+        .await
+    }
+
+    /// Send a playback command to the current player.
+    pub async fn media(action: String) -> Result<(), String> {
+        worker(move || Mac.control(&action)).await
+    }
+
+    /// Search Unicode names and shortcodes.
+    pub async fn emoji(query: String) -> Result<Vec<ResultRow>, String> {
+        worker(move || {
+            Ok(bip_core::emoji::search(&kernel()?.data, &query)?
+                .into_iter()
+                .map(|(row, keywords)| ResultRow {
+                    keywords,
+                    ..row.into()
+                })
+                .collect())
+        })
+        .await
+    }
+
+    /// Change the selected emoji's pin or custom keywords.
+    pub async fn customize_emoji(
+        symbol: String,
+        action: String,
+        text: String,
+    ) -> Result<(), String> {
+        worker(move || bip_core::emoji::customize(&kernel()?.data, &symbol, &action, &text)).await
+    }
+
+    /// Query past answers without evaluating them again.
+    pub async fn calculations(query: String) -> Result<Vec<ResultRow>, String> {
+        worker(move || {
+            Ok(calculator::history(&kernel()?.data, &query)?
+                .into_iter()
+                .map(Into::into)
+                .collect())
+        })
+        .await
+    }
+
+    /// Add an accepted answer to the history.
+    pub async fn remember(query: String, answer: String) -> Result<(), String> {
+        worker(move || calculator::record(&kernel()?.data, &query, &answer)).await
+    }
+
+    /// Only public, dated tables are requested, never calculator input.
+    pub async fn rates(force: bool) -> Result<(), String> {
+        worker(move || {
+            let k = kernel()?;
+            let rates = calculator::rates(&k.data, force)?;
+            k.catalog.write().unwrap().calc.rates = rates;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Read or change the selected output or a single application.
+    pub async fn audio(action: String, id: String, value: u16) -> Result<JsonValue, String> {
+        worker(move || {
+            let k = kernel()?;
+            let mixer = &k.mixer;
+            let device = || id.parse().map_err(|_| "Invalid output");
+            match action.as_str() {
+                "adjusted" => return Ok(json!(mixer.adjusted()?)),
+                "snapshot" => {}
+                "output" => mixer.set_output(device()?)?,
+                "volume" => mixer.set_volume(device()?, value)?,
+                "mute" => mixer.set_muted(device()?, value != 0)?,
+                "app-volume" => mixer.set_app_volume(&id, value)?,
+                "app-mute" => mixer.set_app_muted(&id, value != 0)?,
+                "reset" => mixer.reset_app(&id)?,
+                "restore-speakers" => {
+                    k.headphones.restore()?;
+                    k.notify("headphones");
+                    return Ok(JsonValue::Null);
+                }
+                _ => return Err("Unknown volume action".into()),
+            }
+            if action != "snapshot" {
+                k.notify("audio");
+            }
+            Ok(json!(mixer.snapshot()?))
+        })
+        .await
+    }
+
+    /// Supported variations of the selected emoji.
+    pub fn tones(symbol: String) -> Vec<String> {
+        kernel::tones(&symbol)
+    }
+
+    /// Copy text without re-recording it in Bip history.
+    pub async fn write(text: String, paste: bool) -> Result<String, String> {
+        worker(move || {
+            Mac.write(&[vec![("public.utf8-plain-text".into(), text.into_bytes())]])?;
+            Ok(if paste {
+                Mac.paste().err().unwrap_or_default()
+            } else {
+                String::new()
+            })
+        })
+        .await
+    }
+
+    /// Read history only from the local store. Enable requires explicit consent.
+    pub async fn clipboard(
+        action: String,
+        id: i64,
+        query: String,
+        kind: String,
+    ) -> Result<JsonValue, String> {
+        worker(move || {
+            let k = kernel()?;
+            let clip = &k.clipboard;
+            match action.as_str() {
+                "status" => {
+                    let mut status = json!(clip.status()?);
+                    status["bytes"] = json!(clip.disk_usage()?);
+                    return Ok(status);
+                }
+                "search" => {
+                    return Ok(json!(clip.search(
+                        &query,
+                        (!kind.is_empty()).then_some(kind.as_str()),
+                        100
+                    )?));
+                }
+                "enable" | "disable" => {
+                    let enabled = action == "enable";
+                    if !enabled {
+                        clip.stop()?;
+                    }
+                    k.catalog
+                        .write()
+                        .unwrap()
+                        .edit("clipboard", "enabled", json!(enabled))?;
+                    k.reload()?;
+                    if enabled {
+                        clip.start()?;
+                    }
+                }
+                "pin" | "unpin" => clip.pin(id, action == "pin")?,
+                "request" => bip_platform::pasteboard::request_access(&Mac)?,
+                "delete" => clip.delete(id)?,
+                "delete-range" => {
+                    return Ok(json!(format!(
+                        "Deleted {} items",
+                        clip.delete_range(&query)?
+                    )));
+                }
+                "edit" => clip.edit(id, &query)?,
+                "rename" => clip.rename(id, &query)?,
+                "text" => return Ok(json!(clip.text(id)?)),
+                "paste-plain" => return Ok(json!(clip.paste_plain(id)?)),
+                "paste-png" => return Ok(json!(clip.paste_png(id)?)),
+                "copy-image-text" => return Ok(json!(clip.copy_image_text(id, &Mac)?)),
+                "open" | "reveal" | "quick-look" | "share" => clip.open_entry(id, &action, &Mac)?,
+                "copy" | "paste" => return Ok(json!(clip.restore(id, action == "paste")?)),
+                "permissions" => Mac.open(
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard",
+                    false,
+                )?,
+                _ => return Err("Unknown clipboard action".into()),
+            }
+            Ok(json!(""))
+        })
+        .await
+    }
+
+    /// The lock and safety timeout are independent of this view.
+    pub async fn cleaning(action: String) -> Result<JsonValue, String> {
+        worker(move || {
+            match action.as_str() {
+                "start" => {
+                    cleaning::start(Mac)?;
+                }
+                "stop" => cleaning::stop(),
+                "status" => {}
+                _ => return Err("Unknown cleaning action".into()),
+            }
+            Ok(json!(cleaning::status()))
+        })
+        .await
     }
 }

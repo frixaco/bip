@@ -1,0 +1,14 @@
+name = "tally"
+title = "Tally"
+api = "1"
+
+[[command]]
+id = "show"
+title = "Open Tally"
+mode = "view"
+entry = "Tally.tsx"
+
+[[widget]]
+id = "count"
+entry = "Card.tsx"
+surfaces = ["launcher", "island"]

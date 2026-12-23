@@ -1,113 +1,134 @@
-import { Clipboard, computed, effect, keymap, resource, signal, untracked } from "nsh";
-import { Application } from "nsh/desktop";
+import { Text, View, computed, effect, keymap, signal, untracked } from "nsh";
 import { Bip, type ResultRow } from "bip-native";
-import { actions } from "../state/commands";
-import { ActionPanel, Footer, Results, Surface, type CommandRef } from "../ui";
+import { ExtensionView, ManageExtensions } from "../features/extensions";
+import { profile, quit, refresh } from "../state/profile";
+import { Surface } from "../ui";
+import { Control } from "../ui/Controls";
+import { History } from "../ui/History";
+import { Emoji } from "../ui/Emoji";
+import { Mixer } from "../ui/Mixer";
+import { Search } from "./Search";
+import { Prompt, type Outcome } from "./Prompt";
 
-export function Palette(p: { hide: (clean?: boolean) => void; reset: number; unavailable: boolean }) {
-  let field: CommandRef | undefined;
-  const catalog = resource(() => Bip.start());
+type Props = {
+  hide: (clean?: boolean) => void;
+  reset: number;
+  visible: boolean;
+  settings: (section?: string, row?: ResultRow) => void;
+  connect: (run: (row: ResultRow, args: string[]) => void, search: (text: string) => void) => void;
+  clean: () => void;
+};
+
+export function Palette(p: Props) {
+  const page = signal("");
   const query = signal("");
-  const revision = signal(0);
-  const highlight = signal<string | null>(null);
-  const panel = signal(false);
+  const hiddenOverride = signal<boolean>();
+  const hidden = computed(() => hiddenOverride() ?? profile()?.values.files?.hidden ?? false);
+  const toggleHidden = () => hiddenOverride.set(!hidden());
   const error = signal("");
+  const revision = signal(0);
+  const prompt = signal<{row: ResultRow; action: string; result: Outcome; args: string[]}>();
+  const searching = computed(() => ["", "files.search", "web.search", "calc.history"].includes(page()));
+  let previous = "";
   let running = false;
 
-  const matches = computed(() => {
-    revision();
-    return catalog.state() === "ready" ? Bip.search(query()) : [];
-  });
-  const fileQuery = computed(() => {
-    const text = query().trim();
-    const group = matches()[0]?.group;
-    return catalog()?.files && text.length >= 3 && (!group || group === "Results") ? text : null;
-  });
-  const files = resource(fileQuery, async text => ({ text, hits: await Bip.files(text) }));
-  const rows = computed(() => {
-    // NSH keeps the last successful value while a new request is in flight.
-    const result = files();
-    return result && result.text === fileQuery() ? matches().concat(result.hits) : matches();
-  });
-  const selected = computed(() => rows().find(r => r.id === highlight()) ?? rows()[0]);
-  const choices = computed(() => actions(selected()?.actions ?? []));
-
-  function close() {
-    panel.set(false);
-    field?.focus();
-  }
-
-  function change(value: string) {
+  function navigate(id: string, value = "") {
+    if (!page() && id) previous = query();
+    page.set(id);
     query.set(value);
-    highlight.set(null);
+    prompt.set(undefined);
     error.set("");
+    revision.update(n => n + 1);
+  }
+  function back() {
+    if (prompt()) prompt.set(undefined);
+    else if (page()) navigate("", previous);
+    else p.hide();
+  }
+  effect(() => {
+    if (!p.reset) return;
+    untracked(() => { hiddenOverride.set(undefined); navigate(""); });
+  });
+  const hide = () => p.hide(true);
+  function view(id: string) {
+    if (id === "bip.settings") return p.settings();
+    if (["widgets", "links", "hotkeys", "island", "switcher"].includes(id)) return p.settings(id);
+    if (id === "cleaning.start") return p.clean();
+    navigate(id);
   }
 
-  effect(() => {
-    if (p.reset) {
-      change("");
-      revision.update(n => n + 1);
-      // Command keeps its highlight if the old query was also empty.
-      const first = untracked(() => matches()[0]);
-      if (first) field?.highlight(first.id);
-      close();
-    }
-  });
-
-  async function run(item: ResultRow | undefined, action = item?.actions[0]) {
-    if (!item || !action || running) return;
+  async function run(row: ResultRow | undefined, action = row?.actions[0], args: string[] = [], token?: string) {
+    if (!row || !action || running) return;
     running = true;
+    error.set("");
+    const input = page() === "web.search" ? `web ${query()}` : query();
     try {
-      close();
-      if (action === "quit") return Application.quit();
-      if (action === "use") return change(item.target);
-      if (["open", "reveal", "favorite", "unfavorite"].includes(action)) {
-        await Bip.perform(item.id, query(), action);
-        if (action === "favorite" || action === "unfavorite") {
-          revision.update(n => n + 1);
-          return;
-        }
-      } else {
-        const text = action === "name" ? item.label : action === "bundle" ? item.id
-          : action === "equation" ? `${query()} = ${item.target}` : item.target;
-        if (await Clipboard.writeText(text) === "failed") throw Error("Could not copy");
+      if (action === "quit") return quit();
+      if (action === "view") return view(row.id);
+      if (action === "assign") return p.settings("hotkeys", row);
+      if (action === "fill") return navigate("", `${row.id.slice(5)} `);
+      if (action === "save-link" || action === "edit-link") return p.settings("links", row);
+      if (action === "duplicate-link") return p.settings("links", { ...row, id: `duplicate:${row.id.slice(5)}` });
+      if (action === "hidden") return toggleHidden();
+      if (action === "history") return navigate("calc.history");
+      if (action === "rates") {
+        await Bip.rates(true);
+        return revision.update(n => n + 1);
       }
-      p.hide(true);
+      if (row.id === "calc") await Bip.remember(input, row.target);
+      if (action === "use") return navigate("", row.target);
+      if (["copy", "paste", "equation", "path", "name", "bundle", "deeplink"].includes(action)) {
+        const text = action === "name" ? row.label : action === "bundle" ? row.id :
+          action === "equation" ? `${input} = ${row.target}` :
+          action === "deeplink" ? `bip://run/${encodeURIComponent(row.id)}` : row.target;
+        const warning = await Bip.write(text, action === "paste");
+        if (warning) return error.set(warning);
+      } else {
+        const result = await Bip.perform(row.id, input, action, page() === "files.search", hidden(), args, token) as Outcome | null;
+        if (result && (result.kind !== "done" || result.mode !== "silent")) {
+          return prompt.set({ row, action, result, args });
+        }
+        prompt.set(undefined);
+        if (["favorite", "unfavorite", "move-up", "move-down", "forget", "exclude", "duplicate", "trash", "delete-link"].includes(action)) {
+          await refresh("state");
+          return revision.update(n => n + 1);
+        }
+      }
+      hide();
     } catch (e) {
       error.set(String(e));
     } finally {
       running = false;
     }
   }
-
-  function toggle() {
-    if (panel()) close();
-    else if (choices().length) panel.set(true);
-  }
-
-  keymap.bind("mod+k", toggle, { when: "always" });
-  effect(() => {
-    for (const choice of choices().slice(1)) {
-      if (choice.shortcut) keymap.bind(choice.shortcut, () => run(selected(), choice.id), { when: "always" });
-    }
-  });
-
-  return (
-    <Surface>
-      <Results ref={ref => field = ref} loading={catalog.loading() || (!matches().length && files.loading())} query={query()}
-        items={rows().map(r => ({ id: r.id, label: r.label, group: r.group,
-          keywords: r.kind === "File" ? [r.kind, r.target.split("/").at(-2) ?? ""] : [r.kind],
-          checked: r.actions.includes("unfavorite"), disabled: !r.actions.length }))}
-        onQueryChange={e => change(e.query)} onHighlightChange={e => highlight.set(e.highlighted)}
-        onSelect={e => run(rows().find(r => r.id === e.id))}
-        onCancel={() => catalog.error() ? Application.quit() : p.hide()} />
-      <Footer primary={choices()[0]?.label} onRun={() => run(selected())} onActions={toggle}
-        message={String(catalog.error() || error() || (fileQuery() && files.error()) ||
-          (p.unavailable ? "⌃⌥Space unavailable" : catalog.loading() ? "Loading apps…" :
-            files.loading() ? "Searching files…" : catalog()?.warning || ""))} />
-      <If when={panel()}>
-        <ActionPanel items={choices()} close={close} run={id => run(selected(), id)} />
+  p.connect((row, args) => { navigate(""); void run(row, undefined, args); }, text => navigate("", text));
+  keymap.bind("mod+,", () => p.settings(), { when: "always" });
+  const extensions = computed(() => page() === "extensions" || page().startsWith("ext:"));
+  effect(() => { if (extensions()) keymap.bind("escape", back, { when: "always" }); });
+  return <Surface>
+    <If when={!prompt()}>
+      <If when={searching()}>
+        <Search page={page()} query={query()} set={query.set} revision={revision()} hidden={hidden()}
+          toggleHidden={toggleHidden} visible={p.visible} back={back} hide={hide} settings={p.settings} run={run} error={error()} fail={error.set} />
       </If>
-    </Surface>
-  );
+      <If when={page() === "clipboard.history"}>
+        <History back={back} hide={hide} settings={() => p.settings("clipboard")} />
+      </If>
+      <If when={page() === "emoji"}><Emoji back={back} hide={hide} settings={() => p.settings()} /></If>
+      <If when={page() === "mixer"}><Mixer back={back} /></If>
+      <If when={extensions()}>
+        <View class="flex-row h-12 items-center gap-3 px-3 border-b border-border">
+          <Control id="back" label="‹ Back" press={back} />
+          <Text class="text-foreground font-medium">{Bip.find(page())?.label}</Text>
+        </View>
+        <If when={page() === "extensions"} else={<ExtensionView command={page()} />}>
+          <ManageExtensions onOpen={view} onChange={() => refresh("extensions")} />
+        </If>
+      </If>
+    </If>
+    <If when={prompt()}>{task =>
+      <Prompt title={task().row.label} result={task().result} error={error()} back={back}
+        submit={(args, token) => run(task().row, task().action, args ?? task().args, token)} />}
+    </If>
+  </Surface>;
 }

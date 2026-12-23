@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+# Build from the repo root. Only publish the final signed .app; any archive
+# NSH created before the additions is stale. Never install or register it.
+out=${1:-out}
+name=$(plutil -extract name raw -o - nsh.json)
+if [ -e "$out/$name.app" ]; then
+    echo "Choose an output directory without an existing $name.app" >&2
+    exit 1
+fi
+mkdir -p "$out"
+stage=$(mktemp -d "$out/.bip.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+scripts/nsh package --target macos --sign - -o "$stage"
+app="$stage/$name.app"
+info="$app/Contents/Info.plist"
+id=$(plutil -extract CFBundleIdentifier raw -o - "$info")
+exe=$(plutil -extract CFBundleExecutable raw -o - "$info")
+plist="packaging/$id.agent.plist"
+plutil -lint "$plist"
+test "$(plutil -extract Label raw -o - "$plist")" = "$id.agent"
+test "$(plutil -extract BundleProgram raw -o - "$plist")" = "Contents/MacOS/$exe"
+test "$(plutil -extract ProgramArguments.0 raw -o - "$plist")" = "$exe"
+test -x "$app/Contents/MacOS/$exe"
+
+cargo build --locked --release -p bip-cli
+mkdir -p "$app/Contents/Library/LaunchAgents" "$app/Contents/Helpers"
+cp "$plist" "$app/Contents/Library/LaunchAgents/"
+cp "${CARGO_TARGET_DIR:-target}/release/bip" "$app/Contents/Helpers/bip"
+codesign --force --sign - --options runtime "$app/Contents/Helpers/bip"
+codesign --force --sign - --preserve-metadata=identifier,entitlements,flags,runtime "$app"
+codesign --verify --deep --strict "$app"
+mv "$app" "$out/"

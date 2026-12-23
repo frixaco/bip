@@ -1,0 +1,11 @@
+{
+  "extends": "../.nsh/tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@bip/api": ["../packages/api/index.ts"],
+      "nsh": ["../.nsh/types/nsh/index.d.ts"],
+      "nsh/*": ["../.nsh/types/nsh/*.d.ts"]
+    }
+  },
+  "include": ["**/*.tsx"]
+}

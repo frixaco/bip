@@ -2,7 +2,7 @@
 
 Bip is a Rust kernel that owns every OS integration and stays up, with a front end that can reload at any moment. On macOS and Windows the two are one process, and the front end is TSX on [NSH](https://nsh.dev). Extensions are full NSH apps that load straight from `~/.config/bip`, each surface in its own engine, so you can write a widget, save the file, and see it change without restarting anything. On Linux the same kernel runs as a daemon and [Quickshell](https://quickshell.org) draws the UI in QML, because NSH cannot make a launcher window there. macOS is the first target, Windows the second and Linux the third, starting with Hyprland and Omarchy. The [decisions at the end of this document](#decisions-you-made) are settled.
 
-Bip replaces three apps you run today: Tinycast (launcher, hotkeys, clipboard, calculator), Vorssaint (keep awake, cleaning mode, volume mixer) and your own FinderTab. This document describes the target architecture. The [local Mac prototype](../README.md#try-the-mac-prototype) runs a subset of the palette on NSH 0.10.1. It uses ⌃⌥Space and a separate profile, and searches files only in a folder you specify. The six spikes still have their own acceptance criteria.
+Bip replaces three apps you run today: Tinycast (launcher, hotkeys, clipboard, calculator), Vorssaint (keep awake, cleaning mode, volume mixer) and your own FinderTab. This document describes the target architecture. The [local Mac prototype](../README.md#try-the-mac-prototype) uses NSH 0.10.1, ⌃⌥Space and a separate profile. You choose the folders it searches in Settings. The six spikes still have their own acceptance criteria.
 
 Three apps are the reference for how bip's features behave: [Tinycast](reference/tinycast.md), [Vorssaint](reference/vorssaint.md) and [Raycast](reference/raycast.md). Each file records where its windows sit, its keys and defaults, and how it works underneath. This document says what bip does, and it wins where the two differ.
 
@@ -409,6 +409,12 @@ Bip reloads configuration when a file changes. It parses the whole set, validate
 
 Machine state never enters this folder. Clipboard history, usage ranking, the file index, extension storage and logs live in the OS data directory (`~/Library/Application Support/bip`, `%LOCALAPPDATA%\bip`, `$XDG_STATE_HOME/bip`), and secrets live in the OS keychain. Each store carries a schema version and migrates forward at launch. Setting up a new machine is cloning your dotfiles and launching bip. `bip config check` validates the files from a terminal or CI, and `bip config schema` prints a JSON Schema for editor completion.
 
+The local Mac prototype uses `~/.config/bip-prototype` and reserves ⌃⌥Space for development. `[aliases]` maps row ids to strings, `[hidden]` and `[favorites]` map them to booleans, and `[quicklinks]` maps site shortcuts to URL templates. These tables default to empty overrides. `clipboard.enabled` and `island.enabled` are booleans, both off until you opt in, so trying Bip alongside your existing utilities starts neither a clipboard recorder nor a second notch panel. `files.roots` starts empty until you choose Home or add a folder. The default widget row splits its twelve columns between AI limits and playback. A provider without access shows its connection state, never a made-up value.
+
+`launcher.favorite_order` is an array of row ids. It defaults to empty, which leaves favorites in file order. Moving a favorite writes the order without moving settings between files. `launcher.usage` is a boolean, off until you enable the AI limits card's local provider connections. An empty URL disables a built-in quicklink.
+
+On the prototype, `island.agents` is a boolean, off until you choose to show Amp threads. `sounds.agents` defaults to true. The login agent is opt-in through the signed package's General settings. Its registration belongs to macOS, not to synced dotfiles. The host-specific filename uses the local name returned by `hostname` without a network lookup.
+
 ## The palette is a full window, and ⌘K lists what you can do with a row
 
 The palette opens at its full size, with your cards, favorites and suggestions under the search field. It is centered, with its top edge 18% of the way down the usable part of the display, where Tinycast puts it, and it does not move or resize while you type.
@@ -793,6 +799,8 @@ Materials differ per OS, and bip accepts the difference. Until bip's own design 
 
 Bip is light or dark as the system is, and changes with it. Your `theme.toml` overrides tokens. NSH's `setTheme` replaces the whole theme, so bip merges your overrides over a copy of the built-in one and applies the result on reload. Extensions get the same controls through `ui` in `@bip/api`, and the API's runtime applies the same merged theme inside each extension engine, so a card you write matches the shell.
 
+In the prototype, the palette keeps a fixed frame. Typing replaces cards with rows immediately, and arrow keys move selection without waiting on animation. Settings uses a sidebar and a detail pane. Hover and selection change the background of a control in place. Files and history keep their list and preview side by side. Only the island grows and contracts; Reduce Motion skips that transition.
+
 None of the rules above reach Linux, because QML has no `src/ui` and Nex's code does not apply there. The token names and values do. The daemon serves the merged theme as state over the socket, and one `Theme` object in bip's QML exposes it, so the Linux surfaces and your extension QML read the same tokens and follow `theme.toml`. The controls themselves are written again in QML.
 
 ## Menu bar icon, updates and sounds stay out of the way
@@ -851,7 +859,7 @@ cargo build --release -p bip-cli     # Linux: the daemon. The QML is copied, not
 
 During development a TSX change reaches the screen in about 120 ms without a restart, by NSH's own number, and a Rust change rebuilds and restarts the app. On Linux, Quickshell reloads QML on save and only a daemon change needs a rebuild.
 
-`scripts/nsh package --target macos --sign - -o out` produces a working, ad hoc signed Mac prototype. It has no launch agent or lid guard. The full app needs two additional files that NSH cannot package directly. The planned `scripts/package.sh` adds them the way Nex's release workflow adds its server:
+`scripts/package out` stages an ad hoc signed Mac prototype, adds the command-line helper and the opt-in launch agent, then signs and verifies the app. It has no lid guard. The full app needs two additional files that NSH cannot package directly:
 
 1. Run `nsh package --target macos --sign "<identity>"`.
 2. Copy the `bip` command, which is also the lid guard, to `Contents/Helpers/bip`, and the launchd agent's plist to `Contents/Library/LaunchAgents/`. The command cannot go in `Contents/MacOS`, because Mac disks ignore case by default and `bip` would be the same file as the app's own `Bip`.

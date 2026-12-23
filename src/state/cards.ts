@@ -1,0 +1,55 @@
+import { save } from "./profile";
+
+const name = (card: string) => card.slice(0, card.lastIndexOf(":"));
+const span = (card: string) => Number(card.slice(card.lastIndexOf(":") + 1));
+
+// Keep every row at twelve columns, including at the ends of a resize.
+export function cardActions(layout: string[][], index: number, select: (index: number) => void,
+  press: (id: string) => void, settings: () => void) {
+  const y = index < layout[0].length ? 0 : 1;
+  const x = index - (y ? layout[0].length : 0);
+  const row = layout[y];
+  const id = name(row[x]);
+  const actions: { id: string; label: string; shortcut?: string; run: () => void }[] = [
+    { id: "open", label: "Open Widget", shortcut: "enter", run: () => press(id) },
+  ];
+  function add(action: string, label: string, shortcut: string | undefined, rows: string[][], next: number) {
+    actions.push({ id: action, label, shortcut, run: async () => {
+      await save("launcher", "widgets", rows);
+      select(next);
+    } });
+  }
+  const replace = (cards: string[]) => layout.map((r, i) => i === y ? cards : r).filter(r => r.length);
+  if (row.length === 2 || row.length === 3) {
+    const sizes = row.length === 2 ? [3,4,6,8,9] : [3,4,6];
+    for (const step of [1,-1]) {
+      const size = sizes[sizes.indexOf(span(row[x])) + step];
+      if (!size) continue;
+      const widths = row.length === 2 ? [12 - size] : size === 3 ? [6,3] : size === 4 ? [4,4] : [3,3];
+      widths.splice(x, 0, size);
+      add(step > 0 ? "larger" : "smaller", step > 0 ? "Make Larger" : "Make Smaller",
+        step > 0 ? "mod+plus" : "mod+minus", replace(row.map((c,i) => `${name(c)}:${widths[i]}`)), index);
+    }
+  }
+  for (const step of [-1,1]) {
+    if (row[x + step]) {
+      const moved = [...row];
+      [moved[x], moved[x + step]] = [moved[x + step], moved[x]];
+      add(step < 0 ? "left" : "right", step < 0 ? "Move Left" : "Move Right",
+        step < 0 ? "alt+mod+left" : "alt+mod+right", replace(moved), index + step);
+    }
+  }
+  if (layout.length === 2) {
+    const other = layout[1 - y];
+    const dest = Math.min(x, other.length - 1);
+    const rows = layout.map(r => [...r]);
+    rows[1-y][dest] = `${id}:${span(other[dest])}`;
+    rows[y][x] = `${name(other[dest])}:${span(row[x])}`;
+    add(y ? "up" : "down", y ? "Move Up" : "Move Down", y ? "alt+mod+up" : "alt+mod+down", rows, y ? dest : row.length + dest);
+  }
+  actions.push({ id: "settings", label: "Widget Settings", shortcut: "shift+mod+,", run: settings });
+  const rest = row.filter((_,i) => i !== x);
+  add("remove", "Remove Widget", "ctrl+x", replace(rest.map(c => `${name(c)}:${12/rest.length}`)), -1);
+  add("clear", "Hide All Widgets", undefined, [], -1);
+  return actions;
+}

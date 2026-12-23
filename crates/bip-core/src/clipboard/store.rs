@@ -1,0 +1,517 @@
+use super::{
+    Entry,
+    format::{describe, image_ext, plain, text_item, text_kind},
+};
+use bip_platform::pasteboard::Item;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::{
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{ErrorKind, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub(super) struct Store {
+    db: Connection,
+    images: PathBuf,
+}
+
+fn fingerprint(items: &[Item]) -> i64 {
+    let mut hash = DefaultHasher::new();
+    items.hash(&mut hash);
+    hash.finish() as i64
+}
+
+impl Store {
+    pub fn open(data: &Path) -> Result<Self> {
+        let root = data.join("clipboard");
+        let images = root.join("images");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&images)?;
+        let path = root.join("history.sqlite3");
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)?;
+        let db = Connection::open(path)?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        match version {
+            0 => db.execute_batch(
+                "
+                BEGIN;
+                CREATE TABLE settings(consented INTEGER NOT NULL);
+                INSERT INTO settings VALUES(0);
+                CREATE TABLE entries(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint INTEGER NOT NULL,
+                    kind TEXT NOT NULL, preview TEXT NOT NULL, files TEXT NOT NULL, image TEXT,
+                    copied INTEGER NOT NULL, position INTEGER NOT NULL, pin INTEGER);
+                CREATE INDEX copies ON entries(fingerprint);
+                CREATE INDEX recent ON entries(position);
+                CREATE INDEX expiry ON entries(copied) WHERE pin IS NULL;
+                CREATE TABLE formats(
+                    entry INTEGER REFERENCES entries ON DELETE CASCADE, item INTEGER, slot INTEGER,
+                    type TEXT NOT NULL, bytes BLOB, PRIMARY KEY(entry, item, slot));
+                CREATE VIRTUAL TABLE search USING fts5(body, tokenize='trigram case_sensitive 1');
+                INSERT INTO search(search, rank) VALUES('secure-delete', 1);
+                CREATE TRIGGER cleanup AFTER DELETE ON entries BEGIN
+                    DELETE FROM search WHERE rowid=old.id;
+                END;
+                PRAGMA user_version=1;
+                COMMIT;",
+            )?,
+            1 | 2 => (),
+            _ => return Err("Unsupported clipboard history schema".into()),
+        }
+        // Names are sparse. Keep the original full-text index intact during migration.
+        if version < 2 {
+            db.execute_batch(
+                "BEGIN;
+                CREATE TABLE names(entry INTEGER PRIMARY KEY REFERENCES entries ON DELETE CASCADE,
+                    name TEXT NOT NULL, folded TEXT NOT NULL);
+                PRAGMA user_version=2;
+                COMMIT;",
+            )?;
+        }
+        // A crash between SQLite commit/rollback and file cleanup can leave orphan images.
+        for dir in fs::read_dir(&images)? {
+            let dir = dir?;
+            if let Ok(id) = dir.file_name().to_string_lossy().parse::<i64>()
+                && !db
+                    .prepare_cached("SELECT 1 FROM entries WHERE id=?")?
+                    .exists([id])?
+            {
+                fs::remove_dir_all(dir.path())?;
+            }
+        }
+        Ok(Self { db, images })
+    }
+
+    pub fn consented(&self) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT consented FROM settings", [], |r| r.get(0))?)
+    }
+
+    pub fn set_consent(&self, consented: bool) -> Result<()> {
+        self.db
+            .execute("UPDATE settings SET consented=?", [consented])?;
+        Ok(())
+    }
+
+    fn duplicate(&self, items: &[Item], fingerprint: i64) -> Result<Option<i64>> {
+        // The hash only narrows the comparison. A collision must never replace a copy.
+        let mut candidates = self
+            .db
+            .prepare_cached("SELECT id FROM entries WHERE fingerprint=?")?;
+        for id in candidates.query_map([fingerprint], |r| r.get::<_, i64>(0))? {
+            let id = id?;
+            if self.items(id)? == items {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn capture(&mut self, items: &[Item], now: i64) -> Result<()> {
+        let fingerprint = fingerprint(items);
+        if let Some(id) = self.duplicate(items, fingerprint)? {
+            self.db.execute(
+                "UPDATE entries SET copied=?1, position=(SELECT MAX(position)+1 FROM entries)
+                WHERE id=?2 AND pin IS NULL",
+                (now, id),
+            )?;
+            return Ok(());
+        }
+        let (kind, text, files) = describe(items)?;
+        let preview: String = text.chars().take(2048).collect();
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "INSERT INTO entries(fingerprint, kind, preview, files, copied, position)
+            VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM entries))",
+            params![
+                fingerprint,
+                kind,
+                preview,
+                serde_json::to_string(&files)?,
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO search(rowid,body) VALUES(?,?)",
+            (id, text.to_lowercase()),
+        )?;
+        let dir = self.images.join(id.to_string());
+        let mut has_images = false;
+        let result = (|| -> Result<()> {
+            for (i, item) in items.iter().enumerate() {
+                for (j, (ty, bytes)) in item.iter().enumerate() {
+                    let blob = if let Some(ext) = image_ext(ty) {
+                        let name = format!("{i}-{j}.{ext}");
+                        if !has_images {
+                            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+                            has_images = true;
+                            tx.execute("UPDATE entries SET image=? WHERE id=?", (&name, id))?;
+                        }
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(dir.join(name))?
+                            .write_all(bytes)?;
+                        None
+                    } else {
+                        Some(bytes)
+                    };
+                    tx.execute(
+                        "INSERT INTO formats VALUES(?,?,?,?,?)",
+                        params![id, i as i64, j as i64, ty, blob],
+                    )?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })();
+        if result.is_err() && has_images {
+            fs::remove_dir_all(dir)?;
+        }
+        result
+    }
+
+    fn items(&self, id: i64) -> Result<Vec<Item>> {
+        let mut stmt = self.db.prepare(
+            "SELECT item, slot, type, bytes FROM formats
+            WHERE entry=? ORDER BY item, slot",
+        )?;
+        let mut rows = stmt.query([id])?;
+        let mut items = Vec::<Item>::new();
+        while let Some(row) = rows.next()? {
+            let i = usize::try_from(row.get::<_, i64>(0)?)?;
+            let j: i64 = row.get(1)?;
+            let ty: String = row.get(2)?;
+            let bytes = match row.get::<_, Option<Vec<u8>>>(3)? {
+                Some(data) => data,
+                None => {
+                    let ext = image_ext(&ty).ok_or("Unknown stored image type")?;
+                    fs::read(self.images.join(format!("{id}/{i}-{j}.{ext}")))?
+                }
+            };
+            if i == items.len() {
+                items.push(Vec::new());
+            }
+            items
+                .get_mut(i)
+                .ok_or("Missing clipboard item")?
+                .push((ty, bytes));
+        }
+        if items.is_empty() {
+            return Err("Clipboard entry no longer available".into());
+        }
+        Ok(items)
+    }
+
+    pub fn restore(&self, id: i64) -> Result<Vec<Item>> {
+        let files: String =
+            self.db
+                .query_row("SELECT files FROM entries WHERE id=?", [id], |r| r.get(0))?;
+        if serde_json::from_str::<Vec<PathBuf>>(&files)?
+            .iter()
+            .any(|p| !p.exists())
+        {
+            return Err("A copied file was moved, deleted or is inaccessible".into());
+        }
+        self.items(id)
+    }
+
+    /// Only the previewed representation, never a file reference or its thumbnail.
+    pub fn image_path(&self, id: i64) -> Result<PathBuf> {
+        let name: String = self
+            .db
+            .query_row(
+                "SELECT image FROM entries WHERE id=? AND kind='image' AND image IS NOT NULL",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or("No saved image available")?;
+        let dir = self.images.join(id.to_string());
+        let path = dir.join(name);
+        if path.parent() != Some(&dir) || !path.is_file() {
+            return Err("Image moved, deleted or inaccessible".into());
+        }
+        Ok(path)
+    }
+
+    pub fn target(&self, id: i64) -> Result<String> {
+        let (kind, image, files): (String, Option<String>, String) = self.db.query_row(
+            "SELECT kind, image, files FROM entries WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let path = match kind.as_str() {
+            "link" => {
+                let url = self.text(id)?;
+                if text_kind(&url) != "link" {
+                    return Err("Invalid clipboard link".into());
+                }
+                return Ok(url.trim().into());
+            }
+            "image" => self
+                .images
+                .join(id.to_string())
+                .join(image.ok_or("Missing image")?),
+            "files" => {
+                let [file]: [PathBuf; 1] = serde_json::from_str(&files)?;
+                file
+            }
+            _ => return Err("Expected a link, image or single file".into()),
+        };
+        if !path.is_absolute() || !path.exists() {
+            return Err("File moved, deleted or inaccessible".into());
+        }
+        Ok(path.to_str().ok_or("Invalid file name")?.into())
+    }
+
+    pub fn text(&self, id: i64) -> Result<String> {
+        if !self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM entries WHERE id=? AND kind IN ('text','link','email','color')",
+            )?
+            .exists([id])?
+        {
+            return Err("No text entry available".into());
+        }
+        // The preview may be truncated or a format name. Require every item to have real text.
+        let items = self.items(id)?;
+        let parts = items
+            .iter()
+            .map(plain)
+            .collect::<Option<Vec<_>>>()
+            .ok_or("This copy has no plain text representation")?;
+        Ok(parts.join("\n"))
+    }
+
+    pub fn edit(&mut self, id: i64, text: &str) -> Result<()> {
+        if self.text(id)? == text {
+            return Ok(());
+        }
+        let items = [text_item(text.to_owned())];
+        let hash = fingerprint(&items);
+        if self.duplicate(&items, hash)?.is_some() {
+            return Err("That text is already in history".into());
+        }
+        let preview: String = text.chars().take(2048).collect();
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE entries SET fingerprint=?, kind=?, preview=? WHERE id=?",
+            (hash, text_kind(text), preview, id),
+        )?;
+        tx.execute(
+            "UPDATE search SET body=? WHERE rowid=?",
+            (text.to_lowercase(), id),
+        )?;
+        tx.execute("DELETE FROM formats WHERE entry=?", [id])?;
+        let (ty, bytes) = &items[0][0];
+        tx.execute("INSERT INTO formats VALUES(?,0,0,?,?)", (id, ty, bytes))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn rename(&self, id: i64, name: &str) -> Result<()> {
+        if !self
+            .db
+            .prepare_cached("SELECT 1 FROM entries WHERE id=?")?
+            .exists([id])?
+        {
+            return Err("Clipboard entry no longer available".into());
+        }
+        let name = name.trim();
+        if name.is_empty() {
+            self.db.execute("DELETE FROM names WHERE entry=?", [id])?;
+        } else {
+            self.db.execute(
+                "INSERT OR REPLACE INTO names VALUES(?,?,?)",
+                (id, name, name.to_lowercase()),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn search(&self, query: &str, kind: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
+        let query = query.trim().to_lowercase();
+        // Use a quoted literal phrase, not an FTS expression supplied by the user.
+        let (condition, needle) = if query.is_empty() {
+            ("?1=''", query.clone())
+        } else if query.chars().count() < 3 || query.contains('\0') {
+            (
+                "id IN (SELECT rowid FROM search WHERE instr(body,?1)>0)",
+                query.clone(),
+            )
+        } else {
+            (
+                "id IN (SELECT rowid FROM search WHERE search MATCH ?1)",
+                format!("\"{}\"", query.replace('"', "\"\"")),
+            )
+        };
+        let mut stmt = self.db.prepare_cached(&format!(
+            "SELECT id, kind, preview, files, image, copied, pin IS NOT NULL,
+                COALESCE((SELECT name FROM names WHERE entry=id), ''),
+                kind='image' AND NOT EXISTS(SELECT item FROM formats WHERE entry=id GROUP BY item
+                    HAVING MAX(type IN ('public.png','image/png'))=0)
+            FROM entries WHERE ({condition} OR id IN (SELECT entry FROM names WHERE instr(folded,?4)>0))
+            AND (?2 IS NULL OR kind=?2)
+            ORDER BY pin ASC NULLS LAST, position DESC LIMIT ?3"
+        ))?;
+        let mut rows = stmt.query(params![needle, kind, i64::try_from(limit)?, query])?;
+        let mut results = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let files: Vec<PathBuf> = serde_json::from_str(&row.get::<_, String>(3)?)?;
+            let image = row
+                .get::<_, Option<String>>(4)?
+                .map(|name| self.images.join(id.to_string()).join(name));
+            results.push(Entry {
+                id,
+                kind: row.get(1)?,
+                preview: row.get(2)?,
+                missing: files.iter().any(|path| !path.exists())
+                    || image.as_ref().is_some_and(|p| !p.exists()),
+                files,
+                image,
+                copied_at: row.get(5)?,
+                pinned: row.get(6)?,
+                name: row.get(7)?,
+                has_png: row.get(8)?,
+            });
+        }
+        Ok(results)
+    }
+
+    pub fn pin(&self, id: i64, pinned: bool, now: i64) -> Result<()> {
+        let changed = if pinned {
+            self.db.execute("UPDATE entries SET pin=COALESCE(pin,(SELECT COALESCE(MAX(pin),0)+1 FROM entries)) WHERE id=?", [id])?
+        } else {
+            self.db.execute("UPDATE entries SET pin=NULL, copied=?, position=(SELECT MAX(position)+1 FROM entries) WHERE id=?", (now, id))?
+        };
+        if changed == 0 {
+            return Err("Clipboard entry no longer available".into());
+        }
+        Ok(())
+    }
+
+    pub fn delete(&self, id: i64) -> Result<()> {
+        if self.db.execute("DELETE FROM entries WHERE id=?", [id])? == 0 {
+            return Err("Clipboard entry no longer available".into());
+        }
+        self.remove_images(id)
+    }
+
+    fn remove_images(&self, id: i64) -> Result<()> {
+        if let Err(error) = fs::remove_dir_all(self.images.join(id.to_string()))
+            && error.kind() != ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    pub fn delete_range(&self, range: &str, now: i64) -> Result<usize> {
+        let (start, end) = match range {
+            "5m" => (now - 300, now),
+            "15m" => (now - 900, now),
+            "30m" => (now - 1800, now),
+            "1h" => (now - 3600, now),
+            "24h" => (now - 86_400, now),
+            "all" => (i64::MIN, i64::MAX),
+            _ => return Err("Invalid clipboard deletion range".into()),
+        };
+        // Delete the rows, formats, names and index entries atomically before deleting files.
+        let deleted = self.db.prepare(
+            "DELETE FROM entries WHERE pin IS NULL AND copied BETWEEN ? AND ? RETURNING id, image IS NOT NULL",
+        )?.query_map((start, end), |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut result = Ok(deleted.len());
+        for (id, image) in deleted {
+            if image && let Err(error) = self.remove_images(id) {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
+    pub fn expire(&self, days: Option<u32>, now: i64) -> Result<()> {
+        let Some(days) = days else { return Ok(()) };
+        let cutoff = now - i64::from(days) * 86_400;
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT id FROM entries WHERE pin IS NULL AND copied < ?")?;
+        let ids = stmt
+            .query_map([cutoff], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        for id in ids {
+            self.delete(id)?;
+        }
+        Ok(())
+    }
+
+    pub fn disk_usage(&self) -> Result<u64> {
+        let mut size = fs::metadata(self.images.with_file_name("history.sqlite3"))?.len();
+        for dir in fs::read_dir(&self.images)? {
+            let dir = dir?;
+            if dir.file_type()?.is_dir() {
+                for file in fs::read_dir(dir.path())? {
+                    size += file?.metadata()?.len();
+                }
+            }
+        }
+        Ok(size)
+    }
+}
+
+#[test]
+fn short_and_trigram_search_cover_the_entire_history_and_treat_queries_literally() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path())?;
+    // The fixture doesn't need a physical disk sync for each of its 10,000 transactions.
+    store
+        .db
+        .execute_batch("PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY;")?;
+    for n in 0..10_000 {
+        let sample = match n {
+            0 => "Zqv Ёжя \"or\"".to_owned(),
+            1 => "Zqx Ёжэ".to_owned(),
+            2 => "Zbx Ёьх".to_owned(),
+            _ => format!("Example {n}"),
+        };
+        store.capture(
+            &[vec![("public.utf8-plain-text".into(), sample.into_bytes())]],
+            n,
+        )?;
+    }
+    for (query, count) in [
+        ("z", 3),
+        ("ZQ", 2),
+        ("zQV", 1),
+        ("ё", 3),
+        ("Ёж", 2),
+        ("ёЖЯ", 1),
+        ("\"or\"", 1),
+    ] {
+        let rows = store.search(query, Some("text"), 10)?;
+        assert_eq!(rows.len(), count, "{query}");
+        assert!(
+            rows.iter()
+                .all(|r| r.preview.to_lowercase().contains(&query.to_lowercase()))
+        );
+    }
+    assert!(store.search("z", Some("email"), 1)?.is_empty());
+    Ok(())
+}

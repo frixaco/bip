@@ -1,19 +1,18 @@
+pub mod audio;
+pub mod calculator;
 mod catalog;
+pub mod cleaning;
+pub mod clipboard;
+pub mod commands;
+pub mod config;
+pub mod emoji;
 mod files;
 mod history;
+pub mod ipc;
+pub mod island;
+pub mod kernel;
+pub mod links;
+pub mod recovery;
 
 pub use catalog::{Catalog, Row};
 pub use files::FileSource;
-
-use async_channel::{Receiver, Sender};
-use bip_platform::Hotkeys;
-use std::sync::LazyLock;
-
-static TOGGLE: LazyLock<(Sender<()>, Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
-
-pub fn listen(platform: &impl Hotkeys) -> Result<Receiver<()>, String> {
-    platform.register_toggle(|| {
-        let _ = TOGGLE.0.try_send(());
-    })?;
-    Ok(TOGGLE.1.clone())
-}

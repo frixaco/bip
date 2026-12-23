@@ -1,0 +1,9 @@
+# Prototype view extensions
+
+Open **Bip Settings** → **Widgets** and turn on **Tally**. From the first suggestion press ↑, move right to Tally, and press Return. Search for **Open Tally**. Its counter is shared by copies of the view and survives **Reload**, but not a restart. Enable and disable are session controls too.
+
+For an editable copy, copy `tally/` into `~/.config/bip-prototype/extensions/my-tally/` (or `$BIP_CONFIG_DIR/extensions/my-tally/`). Change `name` in `extension.toml` to `my-tally` and change the two titles. `tally` itself is reserved for the embedded example. Refresh the list and open the new command. Save the TSX while it is open: Bip checks for changes every 400 ms. Syntax errors leave the previous view running. Reload replaces the engine, resetting local signals.
+
+This path supports API `"1"`, `mode = "view"`, and a single `.tsx` entry per command or widget. Use `mount` and static imports from `@bip/api` as in [Tally](tally/Tally.tsx). A `[[widget]]` entry declares its surfaces in [the manifest](tally/extension.toml). [The card](tally/Card.tsx) uses `bip.onPress` for the keyboard and `bip.state` to share its value. The host compiles the entry in memory and supplies [the API](../packages/api/index.ts) as a module; it does not resolve files or npm packages on behalf of code being compiled. `[access]` is refused until there is a consent flow.
+
+NSH 0.10.1's macOS `AppView` has no per-view Rust module filter. Its `load` synchronously copies process-wide UI sets, which otherwise include `bip-native` even with an explicit capability policy. [The native component](../ext/bip-native/src/extensions/surface.rs) limits that snapshot to `nsh/base` on the main thread, restores the two shell sets, and skips registration of nested extension surfaces. Revisit the restore list if the shell adds another Rust UI set. This is in-process isolation, not protection against a native crash.

@@ -1,0 +1,393 @@
+use crate::Row;
+use bip_platform::{Mac, rates::Rates};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+    sync::Mutex,
+};
+use time::{Date, OffsetDateTime};
+
+const CACHE: &str = "currency-rates.json";
+const HISTORY: &str = "calculator-history.json";
+const DAY: i64 = 86_400;
+
+// Both feeds mix fiat and digital assets. Use only the dated feed for these
+// coins and never substitute its fiat quotes for Frankfurter's blended rates.
+const COINS: &[&str] = &[
+    "BTC", "ETH", "USDT", "USDC", "BNB", "SOL", "XRP", "ADA", "DOGE", "LTC", "BCH", "DOT", "LINK",
+    "AVAX", "XLM", "AAVE", "ALGO", "APT", "ARB", "ATOM", "AXS", "CHZ", "CRV", "ENA", "ETC", "FIL",
+    "HBAR", "ICP", "MANA", "NEAR", "ONDO", "POL", "SNX", "SUI", "UNI", "XTZ", "ZEC", "TRX", "XMR",
+    "DAI", "SHIB", "TON", "WBTC", "WETH",
+];
+
+type Table = HashMap<String, f64>;
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    fetched_at: i64,
+    rates: Table,
+}
+
+/// Blocking. Call on the refresh worker, never on the keystroke path.
+pub fn rates(data: &Path, force: bool) -> Result<HashMap<String, f64>, String> {
+    static REFRESH: Mutex<()> = Mutex::new(());
+    let _guard = REFRESH.lock().map_err(|_| "Currency refresh interrupted")?;
+    rates_at(data, force, OffsetDateTime::now_utc(), &Mac)
+}
+
+fn rates_at(
+    data: &Path,
+    force: bool,
+    now: OffsetDateTime,
+    source: &impl Rates,
+) -> Result<Table, String> {
+    let fetched_at = now.unix_timestamp();
+    let cached = match read::<Snapshot>(&data.join(CACHE)) {
+        Ok(Some(s)) if s.rates.contains_key("BTC") && valid_table(&s.rates) => {
+            let age = fetched_at.saturating_sub(s.fetched_at);
+            if !force && (0..DAY).contains(&age) {
+                return Ok(s.rates);
+            }
+            Some(s.rates)
+        }
+        _ => None,
+    };
+
+    let mut rates = match source.fiat().and_then(|bytes| fiat(&bytes)) {
+        Ok(table) => table,
+        Err(error) => return cached.ok_or(error),
+    };
+    let Ok(coins) = crypto(source, now.date(), false).or_else(|_| crypto(source, now.date(), true))
+    else {
+        // A partial first download can answer fiat for this session, but must
+        // not displace or renew the last complete offline snapshot.
+        return Ok(cached.unwrap_or(rates));
+    };
+    rates.extend(coins);
+    let snapshot = Snapshot { fetched_at, rates };
+    save(data, CACHE, &snapshot)?;
+    Ok(snapshot.rates)
+}
+
+fn valid_table(rates: &Table) -> bool {
+    rates.get("USD") == Some(&1.)
+        && rates.contains_key("EUR")
+        && rates.iter().all(|(code, n)| {
+            (3..=8).contains(&code.len())
+                && code.bytes().all(|b| b.is_ascii_uppercase())
+                && n.is_finite()
+                && *n > 0.
+        })
+}
+
+fn fiat(bytes: &[u8]) -> Result<Table, String> {
+    #[derive(Deserialize)]
+    struct Quote {
+        base: String,
+        quote: String,
+        rate: f64,
+    }
+    let rows: Vec<Quote> = serde_json::from_slice(bytes).map_err(|_| "Invalid fiat rates")?;
+    let mut table = Table::new();
+    for row in rows {
+        if row.base != "USD" || table.insert(row.quote, row.rate).is_some() {
+            return Err("Invalid USD quotes".into());
+        }
+    }
+    table.entry("USD".into()).or_insert(1.);
+    if !valid_table(&table) {
+        return Err("Incomplete or invalid fiat rates".into());
+    }
+    table.retain(|code, _| !COINS.contains(&code.as_str()));
+    Ok(table)
+}
+
+fn crypto(source: &impl Rates, date: Date, mirror: bool) -> Result<Table, String> {
+    #[derive(Deserialize)]
+    struct Daily {
+        date: String,
+        usd: Table,
+    }
+    let bytes = source.crypto((date.year(), date.month() as u8, date.day()), mirror)?;
+    let daily: Daily = serde_json::from_slice(&bytes).map_err(|_| "Invalid crypto rates")?;
+    if daily.date != date.to_string() || daily.usd.get("usd") != Some(&1.) {
+        return Err("Unexpected crypto snapshot".into());
+    }
+    let mut coins = Table::new();
+    for &code in COINS {
+        if let Some(&rate) = daily.usd.get(&code.to_ascii_lowercase()) {
+            if !rate.is_finite() || rate <= 0. {
+                return Err("Invalid crypto rate".into());
+            }
+            coins.insert(code.to_owned(), rate);
+        }
+    }
+    if !coins.contains_key("BTC") {
+        return Err("Incomplete crypto rates".into());
+    }
+    Ok(coins)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    id: u64,
+    query: String,
+    answer: String,
+}
+
+pub fn record(data: &Path, query: &str, answer: &str) -> Result<(), String> {
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _guard = WRITER
+        .lock()
+        .map_err(|_| "Calculator history interrupted")?;
+    let mut entries: Vec<Entry> = read(&data.join(HISTORY))?.unwrap_or_default();
+    if entries
+        .first()
+        .is_some_and(|e| e.query == query && e.answer == answer)
+    {
+        return Ok(());
+    }
+    let id = entries.first().map_or(1, |e| e.id.wrapping_add(1));
+    entries.insert(
+        0,
+        Entry {
+            id,
+            query: query.into(),
+            answer: answer.into(),
+        },
+    );
+    entries.truncate(200);
+    save(data, HISTORY, &entries)
+}
+
+pub fn history(data: &Path, query: &str) -> Result<Vec<Row>, String> {
+    let entries: Vec<Entry> = read(&data.join(HISTORY))?.unwrap_or_default();
+    let term = query.trim().to_lowercase();
+    Ok(entries
+        .into_iter()
+        .filter_map(|e| {
+            let label = format!("{} = {}", e.query, e.answer);
+            label.to_lowercase().contains(&term).then(|| Row {
+                id: format!("calc.history:{}", e.id),
+                label,
+                kind: "Answer",
+                group: "Calculator History",
+                actions: vec!["copy", "use"],
+                target: e.answer,
+            })
+        })
+        .collect())
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+// Stage beside the destination so readers see either the old or the new JSON.
+fn save(data: &Path, name: &str, value: &impl Serialize) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    fs::create_dir_all(data).map_err(|e| e.to_string())?;
+    let tmp = data.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let result = file
+        .write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&tmp, data.join(name)));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use time::macros::datetime;
+
+    const NOW: OffsetDateTime = datetime!(2024-02-29 12:00 UTC);
+    const FIAT: &str = r#"[
+        {"base":"USD","quote":"EUR","rate":0.9},
+        {"base":"USD","quote":"UZS","rate":12500},
+        {"base":"USD","quote":"BTC","rate":0.001}
+    ]"#;
+    const CRYPTO: &str = r#"{"date":"2024-02-29","usd":{"usd":1,"eur":1.1,"btc":0.00001}}"#;
+
+    #[derive(Default)]
+    struct Feeds {
+        fiat: Option<&'static str>,
+        primary: Option<&'static str>,
+        mirror: Option<&'static str>,
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl Rates for Feeds {
+        fn fiat(&self) -> Result<Vec<u8>, String> {
+            self.calls.borrow_mut().push("fiat");
+            Ok(self.fiat.ok_or("offline")?.into())
+        }
+
+        fn crypto(&self, date: (i32, u8, u8), mirror: bool) -> Result<Vec<u8>, String> {
+            assert_eq!(date, (2024, 2, 29));
+            self.calls
+                .borrow_mut()
+                .push(if mirror { "mirror" } else { "primary" });
+            Ok((if mirror { self.mirror } else { self.primary })
+                .ok_or("offline")?
+                .into())
+        }
+    }
+
+    #[test]
+    fn daily_snapshot_and_forced_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let feeds = Feeds {
+            fiat: Some(FIAT),
+            primary: Some(CRYPTO),
+            ..Feeds::default()
+        };
+        let first = rates_at(data, false, NOW, &feeds).unwrap();
+        assert_eq!(feeds.calls.take(), ["fiat", "primary"]);
+        assert_eq!(
+            (first["EUR"], first["UZS"], first["BTC"]),
+            (0.9, 12500., 0.00001)
+        );
+        let later = NOW + time::Duration::seconds(DAY - 1);
+        assert_eq!(rates_at(data, false, later, &feeds).unwrap(), first);
+        assert!(feeds.calls.take().is_empty());
+        let forced = NOW + time::Duration::seconds(1);
+        rates_at(data, true, forced, &feeds).unwrap();
+        assert_eq!(feeds.calls.take(), ["fiat", "primary"]);
+        let cache = data.join(CACHE);
+        assert_eq!(
+            read::<Snapshot>(&cache).unwrap().unwrap().fetched_at,
+            forced.unix_timestamp()
+        );
+        let before = fs::read(&cache).unwrap();
+        let offline = Feeds::default();
+        assert_eq!(
+            rates_at(data, false, forced + time::Duration::DAY, &offline).unwrap(),
+            first
+        );
+        assert_eq!(offline.calls.take(), ["fiat"]);
+        for bad in [
+            "garbage",
+            "[]",
+            r#"[{"base":"EUR","quote":"EUR","rate":1}]"#,
+            r#"[{"base":"USD","quote":"EUR","rate":-1}]"#,
+        ] {
+            let broken = Feeds {
+                fiat: Some(bad),
+                primary: Some(CRYPTO),
+                ..Feeds::default()
+            };
+            assert_eq!(rates_at(data, true, NOW, &broken).unwrap(), first);
+            assert_eq!(broken.calls.take(), ["fiat"]);
+        }
+        let partial = Feeds {
+            fiat: Some(FIAT),
+            ..Feeds::default()
+        };
+        assert_eq!(rates_at(data, true, NOW, &partial).unwrap(), first);
+        assert_eq!(fs::read(&cache).unwrap(), before);
+    }
+
+    #[test]
+    fn mirror_and_first_launch_without_crypto() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let mut feeds = Feeds::default();
+        assert!(rates_at(data, false, NOW, &feeds).is_err());
+        feeds.fiat = Some(FIAT);
+        let partial = rates_at(data, false, NOW, &feeds).unwrap();
+        assert_eq!(partial["EUR"], 0.9);
+        assert!(!partial.contains_key("BTC"));
+        assert!(!data.join(CACHE).exists());
+        feeds.calls.take();
+        feeds.mirror = Some(CRYPTO);
+        for bad in [
+            None,
+            Some("not JSON"),
+            Some(r#"{"date":"2024-02-28","usd":{"usd":1,"btc":1}}"#),
+            Some(r#"{"date":"2024-02-29","usd":{"usd":1,"btc":0}}"#),
+        ] {
+            feeds.primary = bad;
+            assert_eq!(rates_at(data, true, NOW, &feeds).unwrap()["BTC"], 0.00001);
+            assert_eq!(feeds.calls.take(), ["fiat", "primary", "mirror"]);
+        }
+    }
+
+    #[test]
+    fn history_is_searchable_and_only_skips_adjacent_repeats() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        assert!(history(data, "").unwrap().is_empty());
+        for (query, answer) in [
+            ("1+2", "3"),
+            ("1 USD", "12,500.00 UZS"),
+            ("1+2", "3"),
+            ("1+2", "3"),
+        ] {
+            record(data, query, answer).unwrap();
+        }
+        let rows = history(data, "").unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_ne!(rows[0].id, rows[2].id);
+        assert_eq!(rows[0].label, "1+2 = 3");
+        assert_eq!(rows[0].target, "3");
+        assert_eq!(rows[0].actions, ["copy", "use"]);
+        assert_eq!(history(data, " usd ").unwrap()[0].id, rows[1].id);
+        assert_eq!(history(data, "uzs").unwrap()[0].target, "12,500.00 UZS");
+        assert!(history(data, "missing").unwrap().is_empty());
+        let path = data.join(HISTORY);
+        fs::write(&path, b"damaged").unwrap();
+        assert!(record(data, "2+2", "4").is_err());
+        assert_eq!(fs::read(path).unwrap(), b"damaged");
+    }
+
+    #[test]
+    fn history_evicts_the_oldest_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..=200 {
+            record(dir.path(), &format!("{n} + 1"), &(n + 1).to_string()).unwrap();
+        }
+        let rows = history(dir.path(), "").unwrap();
+        assert_eq!(rows.len(), 200);
+        assert_eq!(rows[0].label, "200 + 1 = 201");
+        assert_eq!(rows[199].label, "1 + 1 = 2");
+    }
+
+    #[test]
+    #[ignore = "downloads today's public Frankfurter and currency-api snapshots"]
+    fn public_rates() {
+        let dir = tempfile::tempdir().unwrap();
+        let table = rates(dir.path(), false).unwrap();
+        for code in ["EUR", "KZT", "RUB", "UZS", "BTC", "ETH"] {
+            assert!(table[code] > 0.);
+        }
+        let mirror = crypto(&Mac, OffsetDateTime::now_utc().date(), true).unwrap();
+        assert_eq!(table["BTC"], mirror["BTC"]);
+        assert!(dir.path().join(CACHE).is_file());
+        println!(
+            "{} USD quotes, {} mirrored coins",
+            table.len(),
+            mirror.len()
+        );
+    }
+}

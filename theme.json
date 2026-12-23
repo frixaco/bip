@@ -2,6 +2,8 @@
   "name": "Bip",
   "cssVars": {
     "light": {
+      "blackout": "#000000",
+      "on-blackout": "#ffffff",
       "background": "#f4f5f8",
       "foreground": "#17191e",
       "muted-foreground": "#555860",
@@ -14,6 +16,8 @@
       "destructive": "#ae2828"
     },
     "dark": {
+      "blackout": "#000000",
+      "on-blackout": "#ffffff",
       "background": "#242529",
       "foreground": "#f6f7fa",
       "muted-foreground": "#b6b9c2",

@@ -1,0 +1,169 @@
+use super::{
+    Process,
+    hal::{DEFAULT, SYSTEM, global, output},
+};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
+use std::{collections::HashMap, mem::MaybeUninit};
+
+fn info(pid: i32) -> Option<libc::proc_bsdinfo> {
+    let mut value = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            value.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    (n == size).then(|| unsafe { value.assume_init() })
+}
+
+pub fn identity(pid: i32) -> Option<String> {
+    let p = info(pid)?;
+    Some(format!(
+        "{pid}:{}:{}",
+        p.pbi_start_tvsec, p.pbi_start_tvusec
+    ))
+}
+
+fn regular(pid: i32) -> Option<Retained<NSRunningApplication>> {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+}
+
+fn owner(mut pid: i32) -> Option<Retained<NSRunningApplication>> {
+    if let Some(app) = regular(pid) {
+        return Some(app);
+    }
+    // XPC helpers may be children of launchd. Fall back to ordinary parentage
+    // when the optional responsibility API is missing or has no regular owner.
+    let symbol = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"responsibility_get_pid_responsible_for_pid".as_ptr(),
+        )
+    };
+    if !symbol.is_null() {
+        let responsible: unsafe extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(symbol) };
+        if let Some(app) = regular(unsafe { responsible(pid) }) {
+            return Some(app);
+        }
+    }
+    for _ in 0..6 {
+        pid = info(pid)?.pbi_ppid as i32;
+        if pid <= 1 {
+            break;
+        }
+        if let Some(app) = regular(pid) {
+            return Some(app);
+        }
+    }
+    None
+}
+
+// Only known players and their own helpers in the prototype. In particular,
+// never intercept a DAW, Zoom, a call app, or an unrelated child of a player.
+fn supported(app: &str, client: &str) -> bool {
+    matches!(
+        app,
+        "com.apple.Music"
+            | "com.apple.QuickTimePlayerX"
+            | "com.apple.TV"
+            | "com.spotify.client"
+            | "org.videolan.vlc"
+            | "com.google.Chrome"
+            | "org.mozilla.firefox"
+            | "com.apple.Safari"
+    ) && (client == app
+        || client
+            .strip_prefix(app)
+            .is_some_and(|suffix| suffix.starts_with('.'))
+        || app == "com.apple.Safari" && client.starts_with("com.apple.WebKit."))
+}
+
+pub fn list() -> Result<Vec<Process>, String> {
+    let mut groups = HashMap::new();
+    let default = DEFAULT.read::<u32>(SYSTEM).ok();
+    for object in global(b"prs#").ids(SYSTEM)? {
+        let Ok(pid) = global(b"ppid").read::<i32>(object) else {
+            continue;
+        };
+        if pid <= 1 || pid as u32 == std::process::id() {
+            continue;
+        }
+        let playing = global(b"piro").read::<u32>(object).unwrap_or(0) != 0;
+        let outputs = output(b"pdv#").ids(object).unwrap_or_default();
+        let app = owner(pid);
+        let owner_pid = app.as_ref().map_or(0, |a| a.processIdentifier());
+        let row = groups.entry(owner_pid).or_insert_with(|| Process {
+            id: identity(owner_pid).unwrap_or_else(|| format!("readonly:{owner_pid}")),
+            pid: owner_pid,
+            name: app
+                .as_ref()
+                .and_then(|a| a.localizedName())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "Other audio".into()),
+            bundle: app
+                .as_ref()
+                .and_then(|a| a.bundleIdentifier())
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+            playing: false,
+            objects: Vec::new(),
+            mixable: app.is_some(),
+        });
+        // The HAL process list itself establishes a connection. Keep idle
+        // owners visible, but never add input-only helpers to a player's tap.
+        if !playing && outputs.is_empty() {
+            continue;
+        }
+        let client = global(b"pbid").string(object).unwrap_or_default();
+        row.mixable &= !row.id.starts_with("readonly:")
+            && supported(&row.bundle, &client)
+            && outputs.len() == 1
+            && default == Some(outputs[0]);
+        row.playing |= playing;
+        row.objects.push(object);
+    }
+    let mut rows: Vec<_> = groups.into_values().collect();
+    for row in &mut rows {
+        row.mixable &= !row.objects.is_empty();
+        row.objects.sort_unstable();
+    }
+    rows.sort_by(|a, b| {
+        b.playing
+            .cmp(&a.playing)
+            .then(a.name.cmp(&b.name))
+            .then(a.pid.cmp(&b.pid))
+    });
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_taps_for_calls_daws_or_unrelated_helpers() {
+        for id in [
+            "com.apple.logic10",
+            "com.ableton.live",
+            "us.zoom.xos",
+            "com.hnc.Discord",
+            "com.microsoft.teams2",
+            "",
+        ] {
+            assert!(!supported(id, id));
+            assert!(!supported("com.apple.Music", id));
+        }
+        assert!(!supported("com.apple.Music", "com.apple.MusicSomething"));
+        assert!(supported(
+            "com.apple.QuickTimePlayerX",
+            "com.apple.QuickTimePlayerX"
+        ));
+        assert!(supported("com.google.Chrome", "com.google.Chrome.helper"));
+    }
+}

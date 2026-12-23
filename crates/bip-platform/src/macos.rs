@@ -1,21 +1,62 @@
-use super::{Bundle, Desktop, Hotkeys};
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use super::{Bundle, Desktop};
 use objc2::{AnyThread, rc::autoreleasepool};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
 use objc2_foundation::{
-    NSBundle, NSDataBase64EncodingOptions, NSDictionary, NSPoint, NSRect, NSSize, NSString,
-    ns_string,
+    NSArray, NSBundle, NSDataBase64EncodingOptions, NSDictionary, NSLocale, NSPoint, NSRect,
+    NSSize, NSString, ns_string,
 };
 use std::{
-    cell::OnceCell,
     collections::HashSet,
     fs,
+    os::macos::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
 };
 
 pub struct Mac;
+
+pub(super) const PANES: &str = "/System/Library/ExtensionKit/Extensions";
+pub(super) const FINDER: &str = "/System/Library/CoreServices/Finder.app";
+
+pub(super) fn app_roots() -> impl Iterator<Item = PathBuf> {
+    // The two cryptex paths can name the same location. Keep the stable path for rows.
+    let mut seen = HashSet::new();
+    [
+        "/Applications",
+        "/System/Applications",
+        "/System/Library/CoreServices/Applications",
+        "/System/Cryptexes/App/System/Applications",
+        "/System/Volumes/Preboot/Cryptexes/App/System/Applications",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .chain(std::env::home_dir().map(|home| home.join("Applications")))
+    .filter(move |dir| {
+        dir.is_dir() && seen.insert(dir.canonicalize().unwrap_or_else(|_| dir.clone()))
+    })
+}
+
+fn pane_name(name: &str) -> String {
+    // Only split internal identifiers, never a translated display title.
+    let name = name.trim();
+    let stem = name
+        .trim_end_matches("Extension")
+        .trim_end_matches("Settings")
+        .trim();
+    if stem.is_empty() || stem.contains(' ') {
+        return if stem.is_empty() { name } else { stem }.to_owned();
+    }
+    let mut title = String::new();
+    let mut lower = false;
+    for c in stem.chars() {
+        if lower && c.is_ascii_uppercase() {
+            title.push(' ');
+        }
+        title.push(c);
+        lower = c.is_ascii_lowercase();
+    }
+    title
+}
 
 fn bundle(path: PathBuf, settings: bool) -> Option<Bundle> {
     let info = NSBundle::bundleWithPath(&NSString::from_str(path.to_str()?))?;
@@ -29,73 +70,132 @@ fn bundle(path: PathBuf, settings: bool) -> Option<Bundle> {
             return None;
         }
     }
-    let name = info
-        .objectForInfoDictionaryKey(ns_string!("CFBundleDisplayName"))
-        .and_then(|v| v.downcast_ref::<NSString>().map(ToString::to_string))
-        .unwrap_or_else(|| path.file_stem().unwrap().to_string_lossy().into_owned());
-    let name = if settings {
-        name.trim_end_matches("Extension")
-            .trim_end_matches("Settings")
-            .trim()
-            .to_string()
+    // Use the user's languages, not just the ones Bip itself ships with.
+    let keys = [
+        ns_string!("CFBundleDisplayName"),
+        ns_string!("CFBundleName"),
+    ];
+    let languages = NSLocale::preferredLanguages();
+    let localized = keys.into_iter().find_map(|key| {
+        let value = info.localizedStringForKey_value_table_localizations(
+            key,
+            None,
+            Some(ns_string!("InfoPlist")),
+            &languages,
+        );
+        (&*value != key && !value.is_empty()).then(|| value.to_string())
+    });
+    let name = if let Some(title) = localized {
+        title
     } else {
-        name
+        let raw = keys
+            .into_iter()
+            .find_map(|key| {
+                let value = info.objectForInfoDictionaryKey(key)?;
+                let title = value.downcast_ref::<NSString>()?;
+                (!title.is_empty()).then(|| title.to_string())
+            })
+            .unwrap_or(path.file_stem()?.to_string_lossy().into_owned());
+        if settings { pane_name(&raw) } else { raw }
     };
-    (!name.is_empty()).then_some(Bundle {
+    let mut alternates = vec![];
+    let mut add = |s: String| {
+        let s = if settings { pane_name(&s) } else { s };
+        if !s.is_empty() && s != name && !alternates.contains(&s) {
+            alternates.push(s);
+        }
+    };
+    if !settings {
+        add(path.file_stem()?.to_string_lossy().into_owned());
+    }
+    for key in keys {
+        if let Some(value) = info.infoDictionary().and_then(|d| d.objectForKey(key))
+            && let Some(value) = value.downcast_ref::<NSString>()
+        {
+            add(value.to_string());
+        }
+        let english = info.localizedStringForKey_value_table_localizations(
+            key,
+            None,
+            Some(ns_string!("InfoPlist")),
+            &NSArray::from_slice(&[ns_string!("en")]),
+        );
+        if &*english != key {
+            add(english.to_string());
+        }
+    }
+    if let Some(names) = info.objectForInfoDictionaryKey(ns_string!("CFBundleAlternateNames"))
+        && let Some(names) = names.downcast_ref::<NSArray>()
+    {
+        for item in names.to_vec() {
+            if let Some(s) = item.downcast_ref::<NSString>() {
+                add(s.to_string());
+            }
+        }
+    }
+    (!id.is_empty() && !name.is_empty()).then_some(Bundle {
         id,
         name,
+        alternates,
         path,
         settings,
     })
 }
 
-fn scan(dir: &Path, settings: bool, nested: bool, bundles: &mut Vec<Bundle>) {
+fn scan(dir: &Path, settings: bool, depth: u8, bundles: &mut Vec<Bundle>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path
-            .file_name()
-            .is_some_and(|s| s.as_encoded_bytes().starts_with(b"."))
+        if entry.file_name().as_encoded_bytes().starts_with(b".")
+            || entry
+                .metadata()
+                .is_ok_and(|m| m.st_flags() & libc::UF_HIDDEN != 0)
         {
             continue;
         }
         if path
             .extension()
-            .is_some_and(|s| s == if settings { "appex" } else { "app" })
+            .is_some_and(|s| s.eq_ignore_ascii_case(if settings { "appex" } else { "app" }))
         {
+            // Developer tools are separate launchable apps, unlike arbitrary nested helpers.
+            if !settings && depth < 2 {
+                for subdir in ["Contents/Applications", "Contents/Developer/Applications"] {
+                    scan(&path.join(subdir), false, 2, bundles);
+                }
+            }
             bundles.extend(bundle(path, settings));
-        } else if nested && entry.file_type().is_ok_and(|f| f.is_dir()) {
-            scan(&path, settings, false, bundles);
+        } else if !settings && depth == 0 && entry.file_type().is_ok_and(|f| f.is_dir()) {
+            scan(&path, false, 1, bundles);
         }
     }
 }
 
 impl Desktop for Mac {
+    fn hostname(&self) -> String {
+        // NSProcessInfo.hostName waits for reverse DNS on every interface.
+        // The hosts/ layer uses the kernel's local name, just like `hostname`.
+        let mut bytes = [0u8; 256];
+        // SAFETY: gethostname writes at most the supplied buffer length.
+        if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+            return String::new();
+        }
+        std::ffi::CStr::from_bytes_until_nul(&bytes)
+            .ok()
+            .and_then(|s| s.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     fn bundles(&self) -> Vec<Bundle> {
         autoreleasepool(|_| {
             let mut entries = Vec::new();
-            for dir in [
-                "/System/Applications",
-                "/Applications",
-                "/System/Cryptexes/App/System/Applications",
-            ] {
-                scan(Path::new(dir), false, true, &mut entries);
+            for dir in app_roots() {
+                scan(&dir, false, 0, &mut entries);
             }
-            if let Some(home) = std::env::home_dir() {
-                scan(&home.join("Applications"), false, true, &mut entries);
-            }
-            entries.extend(bundle(
-                "/System/Library/CoreServices/Finder.app".into(),
-                false,
-            ));
-            scan(
-                Path::new("/System/Library/ExtensionKit/Extensions"),
-                true,
-                false,
-                &mut entries,
-            );
+            entries.extend(bundle(FINDER.into(), false));
+            scan(Path::new(PANES), true, 0, &mut entries);
             entries.sort_by(|a, b| a.path.cmp(&b.path));
             let mut seen = HashSet::new();
             entries.retain(|b| seen.insert(b.id.clone()));
@@ -138,23 +238,15 @@ impl Desktop for Mac {
     }
 }
 
-impl Hotkeys for Mac {
-    fn register_toggle(&self, notify: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
-        thread_local! { static MANAGER: OnceCell<GlobalHotKeyManager> = const { OnceCell::new() }; }
-        MANAGER.with(|slot| {
-            if slot.get().is_some() {
-                return Ok(());
-            }
-            let manager = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
-            let key = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-            manager.register(key).map_err(|e| e.to_string())?;
-            GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-                if event.id == key.id() && event.state == HotKeyState::Pressed {
-                    notify();
-                }
-            }));
-            slot.set(manager).ok();
-            Ok(())
-        })
+#[cfg(test)]
+mod tests {
+    use super::pane_name;
+
+    #[test]
+    fn pane_fallback_separates_internal_words_and_preserves_titles() {
+        assert_eq!(pane_name("LockScreenSettingsExtension"), "Lock Screen");
+        assert_eq!(pane_name("AppleIDSettings"), "Apple ID");
+        assert_eq!(pane_name("Privacy & Security"), "Privacy & Security");
+        assert_eq!(pane_name("Settings"), "Settings");
     }
 }

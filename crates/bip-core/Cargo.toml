@@ -8,13 +8,22 @@ publish = false
 bip-platform = { path = "../bip-platform" }
 bip-calc = { path = "../bip-calc" }
 neo_frizbee = "0.13.3"
-rusqlite = "0.41"
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+emojis = "0.9"
+time = { version = "0.3", features = ["formatting", "macros"] }
 async-channel = "2.5"
 url = "2.5"
-toml_edit = "0.25"
-fff-search = "=0.12.0"
+toml_edit = { version = "0.25", features = ["serde"] }
 # fff's debouncer uses the prerelease API. NSH resolves a separate host lockfile.
 notify = "=9.0.0-rc.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fff-search = { version = "=0.12.0", default-features = false, features = ["libgit2", "zlob"] }
+# Metadata-only walks feed fff's validated FFFRKYV4 snapshot reader.
+rkyv = "=0.8.18"
+zlob = "=1.8.4"
 
 [dev-dependencies]
 tempfile = "3"

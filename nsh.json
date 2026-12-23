@@ -3,7 +3,20 @@
   "id": "com.frixaco.bip.prototype",
   "version": "0.1.0",
   "build": 1,
-  "macos": { "activationPolicy": "accessory" },
+  "schemes": ["bip"],
+  "capabilities": {
+    "application": true,
+    "statusBar": true,
+    "windows": { "levels": ["normal", "floating", "aboveDock", "screenSaver"], "overlay": true }
+  },
+  "macos": {
+    "activationPolicy": "accessory",
+    "infoPlist": {
+      "LSMinimumSystemVersion": "26.0",
+      "NSAudioCaptureUsageDescription": "Bip adjusts the volume of the selected app by processing its audio locally.",
+      "NSAppleEventsUsageDescription": "Bip uses Apple Events to carry out the system action you selected."
+    }
+  },
   "theme": "theme.json",
   "dependencies": { "bip-native": { "path": "ext/bip-native" } }
 }

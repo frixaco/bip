@@ -46,6 +46,17 @@ impl History {
         Ok(())
     }
 
+    pub fn forget(&mut self, path: &Path, id: &str) -> rusqlite::Result<()> {
+        let mut db = Connection::open(path)?;
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM usage WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM picks WHERE id = ?1", [id])?;
+        tx.commit()?;
+        self.usage.remove(id);
+        self.last_pick.retain(|_, value| value != id);
+        Ok(())
+    }
+
     pub fn score(&self, id: &str, query: &str, now: i64) -> i64 {
         let Some(&(count, last)) = self.usage.get(id) else {
             return 0;

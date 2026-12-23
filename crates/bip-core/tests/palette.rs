@@ -18,6 +18,7 @@ impl Desktop for Fixture {
         .map(|name| Bundle {
             id: format!("app.{name}"),
             name: name.into(),
+            alternates: vec![],
             path: format!("/{name}.app").into(),
             settings: false,
         })
@@ -49,6 +50,46 @@ fn ranks_exact_prefix_word_and_interior_before_fuzzy_hits() {
 }
 
 #[test]
+fn live_sources_share_aliases_ranking_and_hidden_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = load(dir.path());
+    let pane = Bundle {
+        id: "settings.calendar".into(),
+        name: "Calendar Settings".into(),
+        alternates: vec!["Календарь".into(), "Календари".into()],
+        path: "/Calendar.appex".into(),
+        settings: true,
+    };
+    let running = Fixture.bundles().pop().unwrap();
+    let installed = || {
+        Fixture
+            .bundles()
+            .into_iter()
+            .chain([pane.clone()])
+            .collect()
+    };
+    catalog.replace_apps(installed(), vec![running]);
+    let localized = catalog.search("календарь");
+    assert_eq!(localized.len(), 1);
+    assert_eq!(localized[0].label, pane.name);
+    let safari = catalog.search_both("ыфафкш", Some("safari"));
+    assert_eq!(safari[0].id, "app.Safari");
+    assert!(safari[0].actions.contains(&"hide"));
+    assert_eq!(safari.iter().filter(|r| r.id == "app.Safari").count(), 1);
+    catalog.edit("aliases", &pane.id, "cal".into()).unwrap();
+    let first = &catalog.search("cal")[0];
+    assert_eq!(first.kind, "System Settings");
+    assert_eq!(first.target, "x-apple.systempreferences:settings.calendar");
+    assert!(!first.actions.contains(&"uninstall"));
+    catalog.edit("hidden", &pane.id, true.into()).unwrap();
+    catalog.replace_apps(installed(), vec![]);
+    assert!(!catalog.search("safari")[0].actions.contains(&"hide"));
+    assert!(!catalog.search("cal").iter().any(|r| r.id == pane.id));
+    catalog.edit("hidden", &pane.id, false.into()).unwrap();
+    assert_eq!(catalog.search("cal")[0].id, pane.id);
+}
+
+#[test]
 fn remembers_picks_and_favorites_without_duplicate_suggestions() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
@@ -66,6 +107,12 @@ fn remembers_picks_and_favorites_without_duplicate_suggestions() {
     assert_eq!(home.iter().filter(|r| r.id == "app.Safari").count(), 1);
     assert_eq!(restored.search("cal")[0].id, second);
     assert_eq!(restored.search("calendar")[0].label, "Calendar");
+    restored.set_favorite(&second, true).unwrap();
+    restored.move_favorite(&second, -1).unwrap();
+    let moved = load(dir.path()).search("");
+    assert_eq!(moved[0].id, second);
+    assert_eq!(moved[1].id, "app.Safari");
+    restored.set_favorite(&second, false).unwrap();
     restored.set_favorite("app.Safari", false).unwrap();
     // An action from a stale palette must not undo a newer config edit.
     c.set_favorite("app.Safari", false).unwrap();
@@ -88,8 +135,34 @@ fn site_queries_are_explicit_and_encode_untrusted_terms() {
         row.target,
         "https://github.com/search?q=C%2B%2B+%26+Rust+%231"
     );
-    assert_eq!(row.actions, ["open", "link"]);
+    assert_eq!(row.actions, ["open", "link", "open-with"]);
     assert!(c.search("1kg + 2m")[0].actions.is_empty());
+}
+
+#[test]
+fn custom_links_resolve_arguments_but_never_read_the_clipboard_while_typing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = load(dir.path());
+    let template = "https://example.com/{date}?q={argument}&also={clipboard}";
+    c.edit("quicklinks", "lookup", template.into()).unwrap();
+    let hit = c.search("lookup Ч & {clipboard}").remove(0);
+    assert!(
+        hit.target
+            .ends_with("?q=%D0%A7+%26+%7Bclipboard%7D&also={clipboard}")
+    );
+    assert!(!hit.target.contains("{date}"));
+    assert_eq!(c.find("link:lookup").unwrap().actions[0], "fill");
+    for target in [
+        "https://{clipboard}.example.com/",
+        "http://example.com/?q={clipboard}",
+        "javascript:alert(1)",
+    ] {
+        assert!(c.edit("quicklinks", "lookup", target.into()).is_err());
+    }
+    assert_eq!(
+        load(dir.path()).search("lookup Ч & {clipboard}")[0].target,
+        hit.target
+    );
 }
 
 #[test]

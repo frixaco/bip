@@ -1,0 +1,179 @@
+import { Image, Text, View, computed, effect, keymap, resource, signal, untracked } from "nsh";
+import { Bip, type ResultRow } from "bip-native";
+import { cardActions } from "../state/cards";
+import { actions } from "../state/commands";
+import { fileRevision, message, profile, widgets } from "../state/profile";
+import { ActionPanel, Footer, Results, type CommandRef } from "../ui";
+import { Control } from "../ui/Controls";
+import { Widgets } from "../ui/Widgets";
+
+type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
+
+function Preview(p: { row: ResultRow; query: string; hidden: boolean }) {
+  const info = resource(() => ({ id: p.row.id, query: p.query, hidden: p.hidden }),
+    async key => await Bip.preview(key.id, key.query, key.hidden) as Details);
+  const data = () => info.state() === "ready" ? info() : undefined;
+  return <View class="absolute top-[60px] right-0 bottom-0 w-[292px] px-5 py-4 border-l border-border gap-2">
+    <View class="h-14 items-center justify-center">
+      <If when={data()?.icon}>{src => <Image src={src()} class="size-14" />}</If>
+    </View>
+    <Text class="text-[15px] text-foreground font-semibold line-clamp-1">{p.row.label}</Text>
+    <Text style={{ userSelect: "text" }} class="text-[12px] text-muted-foreground line-clamp-2">{p.row.target}</Text>
+    <If when={info.error()}><Text class="text-[12px] text-destructive">{String(info.error())}</Text></If>
+    <Each of={[["Kind", data()?.kind], ["Size", data()?.size != null ? `${data()?.size} bytes` : null],
+      ["Created", data()?.created], ["Modified", data()?.modified]]}>{pair => <If when={pair()[1]}>
+      <View class="flex-row justify-between">
+        <Text class="text-[12px] text-muted-foreground">{pair()[0]}</Text>
+        <Text class="text-[12px] text-foreground">{pair()[1]}</Text>
+      </View>
+    </If>}</Each>
+  </View>;
+}
+
+export function Search(p: {
+  page: string; query: string; revision: number; hidden: boolean; visible: boolean; error: string;
+  toggleHidden: () => void;
+  set: (s: string) => void; fail: (s: string) => void; back: () => void; hide: () => void;
+  settings: (section: string) => void; run: (item?: ResultRow, action?: string, args?: string[]) => void;
+}) {
+  let field: CommandRef | undefined;
+  const highlight = signal<string | null>(null);
+  const panel = signal(false);
+  const handlers = signal<{ row: ResultRow; apps: { id: string; label: string }[] }>();
+  const card = signal(-1);
+  const browse = () => p.page === "files.search";
+  const history = () => p.page === "calc.history";
+  const web = () => p.page === "web.search";
+  const cards = computed(() => !p.page && !p.query ? widgets() : []);
+  const active = computed(() => p.visible && !panel() && cards().length > 0);
+  const rateVersion = signal(0);
+  const matches = computed(() => {
+    p.revision;
+    rateVersion();
+    if (!profile() || browse() || history()) return [];
+    return Bip.search(web() ? `web ${p.query}` : p.query);
+  });
+  const needsRates = computed(() => matches()[0]?.label === "Exchange rate unavailable");
+  const rates = resource(needsRates, async () => { await Bip.rates(false); rateVersion.update(n => n + 1); });
+  const request = computed(() => {
+    const state = profile();
+    if (!state) return null;
+    const text = p.query.trim();
+    const group = matches()[0]?.group;
+    if (!history() && !(state.files && (browse() || (!web() && Array.from(text).length >= 3 && (!group || group === "Results"))))) return null;
+    return { text, history: history(), browse: browse(), hidden: p.hidden, revision: p.revision, files: JSON.stringify(state.values.files) };
+  }, { equals: (a, b) => a === b || (!!a && !!b && a.text === b.text && a.history === b.history &&
+    a.browse === b.browse && a.hidden === b.hidden && a.revision === b.revision && a.files === b.files) });
+  const response = resource(request, async key => ({ key, hits: key.history ? await Bip.calculations(key.text)
+    : await Bip.files(key.text, key.browse, key.hidden) }));
+  effect(() => {
+    const version = fileRevision();
+    if (p.visible && version) untracked(() => {
+      const key = request();
+      if (key && !key.history) response.refetch();
+    });
+  });
+  const rows = computed(() => {
+    const result = response();
+    return result && result.key === request() ? matches().concat(result.hits) : matches();
+  });
+  const selected = computed(() => rows().find(r => r.id === highlight()) ?? rows()[0]);
+  let press: (id: string) => void;
+  const widget = computed(() => cards().flat()[card()] ? cardActions(cards(), card(), card.set,
+    id => press(id), () => p.settings("widgets")) : undefined);
+  const choices = computed(() => widget() ?? actions(selected()?.actions ?? []).map(a => {
+    if (a.id === "hidden" && p.hidden) return { ...a, label: "Hide Hidden Files" };
+    if (selected()?.kind === "Quicklink" && (a.id === "favorite" || a.id === "unfavorite")) {
+      return { ...a, label: a.id === "favorite" ? "Pin to Favorites" : "Unpin from Favorites", shortcut: "mod+." };
+    }
+    return a;
+  }));
+  function close() { handlers.set(undefined); panel.set(false); field?.focus(); }
+  async function run(row?: ResultRow, action?: string) {
+    const items = widget();
+    if (items) {
+      close();
+      return items.find(a => a.id === (action ?? "open"))?.run();
+    }
+    if (row && action === "open-with") {
+      panel.set(true);
+      try {
+        const input = web() ? `web ${p.query}` : p.query;
+        const list = await Bip.perform(row.id, input, action, browse(), p.hidden, []) as { apps: {id: string; name: string}[] };
+        if (!panel() || selected()?.id !== row.id) return;
+        if (!list.apps.length) { close(); return p.fail("No application can open this item."); }
+        handlers.set({ row, apps: list.apps.map(app => ({ id: app.id, label: app.name })) });
+      } catch (e) { close(); p.fail(String(e)); }
+    } else {
+      close();
+      p.run(row, action);
+    }
+  }
+  function toggle() {
+    if (panel()) close();
+    else if (choices().length) panel.set(true);
+  }
+  effect(() => {
+    p.page; p.revision;
+    card.set(-1);
+    highlight.set(null);
+    untracked(() => {
+      const first = rows()[0];
+      if (first) field?.highlight(first.id);
+      close();
+    });
+  });
+  keymap.bind("mod+k", toggle, { when: "always" });
+  effect(() => {
+    if (browse() && !panel() && !selected() && profile()?.files) {
+      keymap.bind("shift+mod+.", p.toggleHidden, { when: "always" });
+    }
+    if (active() && card() < 0 && selected() === rows()[0]) {
+      keymap.bind("up", () => card.set(0), { when: "always", overFocused: true });
+    }
+    for (const choice of choices().slice(1)) {
+      if (choice.shortcut) keymap.bind(choice.shortcut, () => run(selected(), choice.id), { when: "always" });
+      if (choice.shortcut === "mod+." && selected()?.kind === "Quicklink") {
+        keymap.bind("mod+f", () => run(selected(), choice.id), { when: "always" });
+      }
+    }
+  });
+  const loading = () => !!request() && response.loading();
+  const emptyFiles = () => browse() && !profile()?.files;
+  const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : undefined;
+  return <>
+    <View class="flex-1">
+      <Results ref={ref => field = ref} query={p.query} placeholder={placeholder()}
+        searchPrefix={p.page ? <Control id="back" label="‹ Back" press={p.back} /> : undefined}
+        listStyle={{ marginTop: cards().length * 72, marginRight: browse() && rows().length ? 292 : 0 }}
+        loading={!profile() || (!matches().length && loading())}
+        items={rows().map(r => ({ id: r.id, label: r.label, group: r.group,
+          keywords: r.group === "Files" ? [r.kind, browse() ? "preview" : r.target.split("/").at(-2) ?? ""] : [r.kind],
+          checked: r.actions.includes("unfavorite"), disabled: !r.actions.length }))}
+        empty={emptyFiles() ? <View class="absolute inset-x-0 top-[135px] items-center gap-3">
+          <Text class="text-[15px] text-muted-foreground">Choose which folders to search</Text>
+          <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
+        </View> : undefined}
+        onQueryChange={e => { p.set(e.query); highlight.set(null); card.set(-1); p.fail(""); }}
+        onHighlightChange={e => highlight.set(e.highlighted)} onCancel={p.back}
+        onSelect={e => { card.set(-1); run(rows().find(r => r.id === e.id)); }} />
+      <If when={browse() ? selected() : undefined}>{row => <Preview row={row()} query={p.query} hidden={p.hidden} />}</If>
+      <View class="absolute inset-x-0 top-[60px]">
+        <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()} connect={!!profile()?.values.launcher?.usage}
+          hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={open => press = open} />
+      </View>
+    </View>
+    <Footer primary={choices()[0]?.label} onRun={() => run(selected())} onActions={toggle}
+      message={String(p.error || message() || (request() && response.error()) || (needsRates() && rates.error()) ||
+        (profile()?.shortcutError ? "⌃⌥Space unavailable" : !profile() ? "Loading apps…" : loading() ? "Searching…" :
+          rates.loading() ? "Updating rates…" : p.hidden && request() && !history() ? "Hidden files included" : ""))} />
+    <If when={panel() && !handlers()}><ActionPanel items={choices()} close={close} run={id => run(selected(), id)} /></If>
+    <If when={handlers()}>{menu =>
+      <ActionPanel items={menu().apps} close={() => handlers.set(undefined)} run={id => {
+        const row = menu().row;
+        close();
+        p.run(row, "open-with", [id]);
+      }} />}
+    </If>
+  </>;
+}

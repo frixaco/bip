@@ -1,0 +1,59 @@
+import { signal } from "nsh";
+import { Application } from "nsh/desktop";
+import { Bip, type ResultRow } from "bip-native";
+
+type Profile = {
+  files: boolean;
+  sites: Record<string, string>;
+  currency: string;
+  shortcutError?: string;
+  warning?: string;
+  headphones?: { enabled: boolean; pending: boolean; warning?: string };
+  bindings: string[];
+  sources: Record<string, string>;
+  values: {
+    launcher?: { reopen_within?: string; widgets?: string[][]; usage?: boolean };
+    files?: { roots?: string[]; hidden?: boolean; enter?: string };
+    clipboard?: { keep?: string };
+    island?: { enabled?: boolean; open_on?: string; agents?: boolean; haptics?: boolean; full_screen?: string; widgets?: string[] };
+    sounds?: { agents?: boolean };
+    calculator?: { currency?: string };
+    aliases?: Record<string, string>;
+    hotkeys?: Record<string, string>;
+    quicklinks?: Record<string, string>;
+    hidden?: Record<string, boolean>;
+    web_search?: { with?: string };
+  };
+};
+
+export const profile = signal<Profile>();
+export const fileRevision = signal(0);
+export const message = signal("");
+export const assignment = signal<ResultRow>();
+export const section = signal("");
+export const widgets = () => profile()?.values.launcher?.widgets ?? [["ai-usage/limits:6", "now-playing:6"]];
+
+export function quit() {
+  try {
+    Bip.prepareQuit();
+    Application.quit();
+  } catch (e) { message.set(String(e)); }
+}
+
+// Order file saves with watcher events, including rapid successive changes to one setting.
+let pending = Promise.resolve();
+function update(load: () => Promise<unknown>) {
+  pending = pending.then(async () => {
+    try {
+      const next = await load() as Profile;
+      profile.set(next);
+      message.set(next.warning || next.bindings[0] || next.headphones?.warning ||
+        (next.headphones?.pending ? "Speakers muted. Restore in Settings → General." : ""));
+    } catch (error) { message.set(String(error)); }
+  });
+  return pending;
+}
+
+export const refresh = (reason: string) => update(() => reason === "start" ? Bip.start() : Bip.refresh(reason));
+export const save = (group: string, key: string, value: string | boolean | string[] | string[][] | null) =>
+  update(() => Bip.edit(group, key, value));

@@ -9,6 +9,17 @@ const paths: Record<string, string> = {
   search: "M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0",
   open: "M7 17 18 6M8 6h10v10",
   reveal: "M3 19V5h7l2 3h9v11z",
+  "open-with": "M14 3h7v7m0-7-10 10m-1-8H4v15h15v-6",
+  "quick-look": "M2 12Q12-3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 8v.1M11 12h1v5h1",
+  name: "M3 8V5h18v3M12 5v14M9 19h6",
+  path: "M3 5h5v5H3zM16 14h5v5h-5zM8 7h4v10h4",
+  share: "M5 10H3v11h18V10h-2M12 15V2M7 7l5-5 5 5",
+  trash: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7",
+  larger: "M12 4v16M4 12h16",
+  smaller: "M4 12h16",
+  left: "M21 12H3m8-8-8 8 8 8",
+  right: "M3 12h18m-8-8 8 8-8 8",
   favorite: "M12 2l3 6.5 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z",
   unfavorite: "M5 12h14",
   copy: "M8 8h12v13H8zM4 16V3h11",
@@ -17,6 +28,9 @@ const paths: Record<string, string> = {
   calc: "M5 9h14M5 15h14",
   error: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 7v6M12 17v.1",
   quit: "M12 2v8M6 5a9 9 0 1 0 12 0",
+  command: "M8 8H5a3 3 0 1 1 3-3v14a3 3 0 1 1-3-3h14a3 3 0 1 1-3 3V5a3 3 0 1 1 3 3H8",
+  script: "M3 6l6 6-6 6m9 0h9",
+  settings: "M3 7h6m4 0h8M3 17h11m4 0h3M13 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m5 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
   file: "M6 2h8l5 5v15H6zM14 2v6h5",
 };
 
@@ -28,7 +42,9 @@ function Icon(p: { name: string; size: number; accent?: boolean }) {
 
 function ItemIcon(p: { id: string; kind: string }) {
   const image = resource(() => p.kind === "Application" || p.kind === "System Settings" ? p.id : null, id => Bip.icon(id));
-  const fallback = () => p.kind === "Quicklink" ? "globe" : p.id in paths ? p.id : "file";
+  const fallback = () => p.kind === "Quicklink" ? "globe" : p.id in paths ? p.id :
+    p.kind === "File" ? "file" : p.kind === "Folder" ? "reveal" : p.kind === "Script" ? "script" :
+    p.kind === "System Action" || p.id === "bip.settings" ? "settings" : "command";
   return (
     <View class="size-[30px] items-center justify-center">
       <If when={image.state() === "ready" ? image() : null} else={<Icon name={fallback()} size={22} accent />}>
@@ -51,12 +67,12 @@ export function Surface(p: { children: JSX.Element }) {
 export function Results(p: CommandProps) {
   return <Command {...p} autoFocus filterable={false} separator={false}
     testID="palette" accessibilityLabel="Bip results" searchAccessibilityLabel="Search Bip"
-    placeholder="Search or calculate…" class="flex-1"
-    searchPrefix={<Icon name="search" size={21} />}
+    placeholder={p.placeholder ?? "Search or calculate…"} class="flex-1"
+    searchPrefix={p.searchPrefix ?? <Icon name="search" size={21} />}
     searchBarClass={searchBar} searchClass={searchText}
-    listClass="flex-1 px-[9px] pb-2" itemClass={p.items?.[0]?.group === "Favorites" ? compactRow : row}
+    listClass="flex-1 px-[9px] pb-2" itemClass={!p.query ? compactRow : row}
     groupClass="h-[32px] justify-center px-3 text-[12px] font-medium text-muted-foreground"
-    empty={<View class="absolute inset-x-0 top-[160px] items-center gap-3">
+    empty={p.empty ?? <View class="absolute inset-x-0 top-[136px] items-center gap-3">
       <Icon name="search" size={26} /><Text class="text-[15px] text-muted-foreground">No results</Text>
     </View>}
     renderItem={entry => (
@@ -64,7 +80,7 @@ export function Results(p: CommandProps) {
         <ItemIcon id={entry.id} kind={entry.keywords[0]} />
         <Text style={{ numberOfLines: 1 }} class={entry.id === "calc" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
         <If when={entry.checked}><Icon name="favorite" size={14} /></If>
-        <If when={entry.group !== "Suggestions" && entry.group !== "Favorites"}>
+        <If when={entry.group !== "Suggestions" && entry.group !== "Favorites" && entry.keywords[1] !== "preview"}>
           <Text class="max-w-[200px] line-clamp-1 text-[13px] text-muted-foreground">{entry.keywords[1] || entry.keywords[0]}</Text>
         </If>
       </View>

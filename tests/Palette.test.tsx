@@ -49,3 +49,50 @@ test("explicit site search and math errors replace the previous actions", async 
   expect(app.texts()).not.toContain("Copy Link");
   expect(app.texts()).not.toContain("Actions");
 });
+
+test("Bip settings opens over a search and returns to that search", async () => {
+  const app = await open("../App.tsx", { platform: "macos" });
+  await app.waitFor("Suggestions");
+  await app.type("id:palette", "bluetooth");
+  await app.waitFor("System Settings");
+  await app.keyboard.press("mod+,");
+  expect(app.windowIds()).toContain("settings");
+  await app.press("id:settings-close");
+  expect(app.windowIds()).not.toContain("settings");
+  await app.waitFor("System Settings");
+  expect(app.texts()).not.toContain("Suggestions");
+});
+
+test("the widget and search action menus follow keyboard focus", async () => {
+  const app = await open("../App.tsx", { platform: "macos" });
+  await app.waitFor("Suggestions");
+  await app.waitFor("id:widget-now-playing");
+  await app.keyboard.press("up");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("Make Larger");
+  expect(app.texts()).not.toContain("Show in Finder");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("down");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("Show in Finder");
+  expect(app.texts()).not.toContain("Make Larger");
+  await app.keyboard.press("escape");
+  await app.type("id:palette", "safari");
+  await app.waitFor("Safari");
+  expect(app.texts()).not.toContain("Now Playing");
+});
+
+test("Search Files has its own field and Escape restores the main query", async () => {
+  const app = await open("../App.tsx", { platform: "macos" });
+  await app.waitFor("Suggestions");
+  await app.type("id:palette", "search files");
+  await app.waitFor("Search Files");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:back");
+  await app.type("id:palette", "blue");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:back");
+  await app.keyboard.press("escape");
+  await app.waitFor("Search Files");
+  expect(app.texts()).not.toContain("Suggestions");
+});
