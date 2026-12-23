@@ -1,7 +1,7 @@
 import { Image, Text, View, keymap, resource, token, type JSX } from "nsh";
 import { Button, Command, type CommandProps, type CommandRef } from "nsh/base";
 import { Bip } from "bip-native";
-import { actionRow, glass, row, searchBar, searchText } from "./tokens";
+import { actionRow, compactRow, glass, row, searchBar, searchText } from "./tokens";
 
 export type { CommandRef };
 
@@ -52,7 +52,7 @@ export function Results(p: CommandProps) {
     placeholder="Search or calculate…" class="flex-1"
     searchPrefix={<Icon name="search" size={21} />}
     searchBarClass={searchBar} searchClass={searchText}
-    listClass="flex-1 px-[9px] pb-2" itemClass={row}
+    listClass="flex-1 px-[9px] pb-2" itemClass={p.items?.[0]?.group === "Favorites" ? compactRow : row}
     groupClass="h-[32px] justify-center px-3 text-[12px] font-medium text-muted-foreground"
     empty={<View class="absolute inset-x-0 top-[160px] items-center gap-3">
       <Icon name="search" size={26} /><Text class="text-[15px] text-muted-foreground">No results</Text>

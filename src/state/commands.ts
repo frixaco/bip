@@ -7,7 +7,7 @@ export const commands: Record<string, { label: string; mac?: string }> = {
   favorite: { label: "Add to Favorites", mac: "mod+f" },
   unfavorite: { label: "Remove from Favorites", mac: "mod+f" },
   copy: { label: "Copy Answer" },
-  equation: { label: "Copy Question and Answer", mac: "alt+shift+mod+c" },
+  equation: { label: "Copy Equation", mac: "alt+shift+mod+c" },
   use: { label: "Use Answer in Search" },
   link: { label: "Copy Link" },
   quit: { label: "Quit Bip" },
