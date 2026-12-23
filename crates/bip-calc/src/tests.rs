@@ -43,6 +43,9 @@ fn quantities() {
     // SI Brochure (BIPM), NIST SP 811 Appendix B conversion factors.
     check("10kg + 500g", "10.5 kg");
     check("1kg + 500g in g", "1,500 g");
+    check("10kg * 2 in g", "20,000 g");
+    check("10kg / 2 in g", "5,000 g");
+    check("12 in in ft", "1 ft");
     check("2 hours - 30 min", "1.5 h");
     check("convert 1 mile into meters", "1,609.344 m");
     check("12 in to ft", "1 ft");

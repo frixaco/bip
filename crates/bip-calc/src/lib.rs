@@ -113,6 +113,10 @@ impl Parser<'_> {
     }
 
     fn suffix(&mut self) -> Option<Unit> {
+        // In `10kg * 2 in g`, `in` introduces the target, not an inch suffix.
+        if self.rest.strip_prefix("in ").and_then(unit).is_some() {
+            return None;
+        }
         let mut words = self
             .rest
             .split(|c: char| !c.is_ascii_alphabetic() && c != '°');
