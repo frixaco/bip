@@ -12,6 +12,15 @@ fn catalog() -> Result<&'static RwLock<Catalog>, String> {
     CATALOG.get().ok_or_else(|| "Catalog not ready".to_string())
 }
 
+fn file_rows(query: &str) -> Result<Vec<bip_core::Row>, String> {
+    // Don't hold the catalog lock during indexing or ranking.
+    let files = catalog()?.read().unwrap().files.clone();
+    match files {
+        Some(source) => source.search(query),
+        None => Ok(Vec::new()),
+    }
+}
+
 #[derive(Clone, Debug, JsObject)]
 pub struct ResultRow {
     /// Stable result key.
@@ -46,29 +55,40 @@ fn native(registry: &mut Registry) {
     registry.module::<Bip>();
 }
 
+#[derive(Clone, Debug, JsObject)]
+pub struct CatalogStatus {
+    /// Is a file root configured?
+    pub files: bool,
+    /// An optional provider could not start.
+    pub warning: Option<String>,
+}
+
 /// Local launcher kernel.
 #[module]
 pub struct Bip;
 
 #[module]
 impl Bip {
-    /// Scan bundles outside the engine thread. Retain the catalog across UI reloads.
-    pub async fn start() -> Result<(), String> {
-        if CATALOG.get().is_some() {
-            return Ok(());
+    /// Scan bundles once across UI reloads.
+    pub async fn start() -> Result<CatalogStatus, String> {
+        if CATALOG.get().is_none() {
+            let loaded = blocking(|| {
+                let home = std::env::home_dir().ok_or("Home folder unavailable")?;
+                let config = std::env::var_os("BIP_CONFIG_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".config/bip-prototype"));
+                let data = home.join("Library/Application Support/com.frixaco.bip.prototype");
+                Catalog::load(&Mac, data, config.join("config.toml"))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            let _ = CATALOG.set(RwLock::new(loaded));
         }
-        blocking(|| {
-            let home = std::env::home_dir().ok_or("Home folder unavailable")?;
-            let config = std::env::var_os("BIP_CONFIG_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".config/bip-prototype"));
-            let data = home.join("Library/Application Support/com.frixaco.bip.prototype");
-            let catalog = Catalog::load(&Mac, data, config.join("config.toml"))?;
-            let _ = CATALOG.set(RwLock::new(catalog));
-            Ok(())
+        let catalog = catalog()?.read().unwrap();
+        Ok(CatalogStatus {
+            files: catalog.files.is_some(),
+            warning: catalog.warning.clone(),
         })
-        .await
-        .map_err(|e| e.to_string())?
     }
 
     /// Rank catalog results synchronously.
@@ -80,6 +100,14 @@ impl Bip {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    /// Append the best files without blocking catalog search.
+    pub async fn files(query: String) -> Result<Vec<ResultRow>, String> {
+        let rows = blocking(move || file_rows(&query))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 
     /// Fetch the system icon for a visible row.
@@ -96,18 +124,23 @@ impl Bip {
     pub async fn perform(id: String, query: String, action: String) -> Result<(), String> {
         blocking(move || {
             let catalog = catalog()?;
-            let row = catalog
-                .read()
-                .unwrap()
-                .search(&query)
+            let rows = if id.starts_with("file:") {
+                file_rows(&query)?
+            } else {
+                catalog.read().unwrap().search(&query)
+            };
+            let row = rows
                 .into_iter()
                 .find(|row| row.id == id && row.actions.contains(&action.as_str()))
                 .ok_or("Result no longer available")?;
             match action.as_str() {
-                "favorite" | "unfavorite" => catalog.write().unwrap().toggle(&id),
+                "favorite" | "unfavorite" => catalog
+                    .write()
+                    .unwrap()
+                    .set_favorite(&id, action == "favorite"),
                 "open" | "reveal" => {
                     Mac.open(&row.target, action == "reveal")?;
-                    if row.kind == "Quicklink" {
+                    if matches!(row.kind, "Quicklink" | "File") {
                         return Ok(());
                     }
                     catalog.write().unwrap().picked(&id, &query)

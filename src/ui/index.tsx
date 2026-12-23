@@ -15,6 +15,7 @@ const paths: Record<string, string> = {
   use: "M4 12h15m-6-6 6 6-6 6",
   globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2C6 7 6 17 12 22 18 17 18 7 12 2",
   calc: "M5 9h14M5 15h14",
+  error: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 7v6M12 17v.1",
   quit: "M12 2v8M6 5a9 9 0 1 0 12 0",
   file: "M6 2h8l5 5v15H6zM14 2v6h5",
 };
@@ -26,10 +27,11 @@ function Icon(p: { name: string; size: number; accent?: boolean }) {
 }
 
 function ItemIcon(p: { id: string; kind: string }) {
-  const image = resource(() => p.id, id => Bip.icon(id));
+  const image = resource(() => p.kind === "Application" || p.kind === "System Settings" ? p.id : null, id => Bip.icon(id));
+  const fallback = () => p.kind === "Quicklink" ? "globe" : p.id in paths ? p.id : "file";
   return (
     <View class="size-[30px] items-center justify-center">
-      <If when={image()} else={<Icon name={p.kind === "Quicklink" ? "globe" : p.kind === "Command" ? "quit" : p.id === "calc" ? "calc" : "file"} size={22} accent />}>
+      <If when={image.state() === "ready" ? image() : null} else={<Icon name={fallback()} size={22} accent />}>
         {src => <Image src={src()} class="size-[30px]" />}
       </If>
     </View>
@@ -63,7 +65,7 @@ export function Results(p: CommandProps) {
         <Text style={{ numberOfLines: 1 }} class={entry.id === "calc" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
         <If when={entry.checked}><Icon name="favorite" size={14} /></If>
         <If when={entry.group !== "Suggestions" && entry.group !== "Favorites"}>
-          <Text class="text-[13px] text-muted-foreground">{entry.keywords[0]}</Text>
+          <Text class="max-w-[200px] line-clamp-1 text-[13px] text-muted-foreground">{entry.keywords[1] || entry.keywords[0]}</Text>
         </If>
       </View>
     )} />;

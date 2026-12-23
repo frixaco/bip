@@ -1,7 +1,9 @@
 mod catalog;
+mod files;
 mod history;
 
 pub use catalog::{Catalog, Row};
+pub use files::FileSource;
 
 use async_channel::{Receiver, Sender};
 use bip_platform::Hotkeys;

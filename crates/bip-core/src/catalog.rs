@@ -1,10 +1,11 @@
-use crate::history::History;
+use crate::{FileSource, history::History};
 use bip_platform::{Bundle, Desktop};
 use neo_frizbee::{CaseMatching, Config, Matcher};
 use std::{
     cmp::Reverse,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 use toml_edit::{DocumentMut, value};
@@ -24,6 +25,12 @@ pub struct Catalog {
     history: History,
     database: PathBuf,
     favorites: Vec<String>,
+    pub files: Option<Arc<FileSource>>,
+    pub warning: Option<String>,
+}
+
+pub(crate) fn typo_budget(query: &str) -> usize {
+    (query.chars().count() / 5).min(2)
 }
 
 fn now() -> i64 {
@@ -60,20 +67,31 @@ impl Catalog {
         fs::create_dir_all(&data).map_err(|e| e.to_string())?;
         let database = data.join("usage.sqlite");
         let history = History::load(&database).map_err(|e| e.to_string())?;
-        let favorites = favorites(&self::config(&config)?)?;
+        let doc = self::config(&config)?;
+        let (files, warning) = match FileSource::configured(&doc) {
+            Ok(source) => (source.map(Arc::new), None),
+            Err(message) => (None, Some(message)),
+        };
         Ok(Self {
             entries: platform.bundles(),
             config,
             database,
             history,
-            favorites,
+            favorites: favorites(&doc)?,
+            files,
+            warning,
         })
     }
 
-    pub fn toggle(&mut self, id: &str) -> Result<(), String> {
+    pub fn set_favorite(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         let mut doc = config(&self.config)?;
         let mut list = favorites(&doc)?;
-        if let Some(index) = list.iter().position(|v| v == id) {
+        let index = list.iter().position(|v| v == id);
+        if index.is_some() == enabled {
+            self.favorites = list;
+            return Ok(());
+        }
+        if let Some(index) = index {
             list.remove(index);
             doc["favorites"].as_table_like_mut().unwrap().remove(id);
         } else {
@@ -140,7 +158,7 @@ impl Catalog {
         let mut matches = Matcher::new(
             &query,
             &Config {
-                max_typos: Some((query.chars().count() / 5).min(2) as u16),
+                max_typos: Some(typo_budget(&query) as u16),
                 casing: CaseMatching::Ignore,
                 ..Config::default()
             },

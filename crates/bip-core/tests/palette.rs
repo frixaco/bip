@@ -57,7 +57,7 @@ fn remembers_picks_and_favorites_without_duplicate_suggestions() {
     assert_eq!(c.search("").len(), 5);
     let second = c.search("cal")[1].id.clone();
     c.picked(&second, "cal").unwrap();
-    c.toggle("app.Safari").unwrap();
+    c.set_favorite("app.Safari", true).unwrap();
     let mut restored = load(dir.path());
     let home = restored.search("");
     assert_eq!(home[0].id, "app.Safari");
@@ -66,7 +66,10 @@ fn remembers_picks_and_favorites_without_duplicate_suggestions() {
     assert_eq!(home.iter().filter(|r| r.id == "app.Safari").count(), 1);
     assert_eq!(restored.search("cal")[0].id, second);
     assert_eq!(restored.search("calendar")[0].label, "Calendar");
-    restored.toggle("app.Safari").unwrap();
+    restored.set_favorite("app.Safari", false).unwrap();
+    // An action from a stale palette must not undo a newer config edit.
+    c.set_favorite("app.Safari", false).unwrap();
+    assert_eq!(c.search("")[0].group, "Suggestions");
     assert_eq!(load(dir.path()).search("")[0].group, "Suggestions");
     assert!(
         fs::read_to_string(config)
@@ -87,4 +90,49 @@ fn site_queries_are_explicit_and_encode_untrusted_terms() {
     );
     assert_eq!(row.actions, ["open", "link"]);
     assert!(c.search("1kg + 2m")[0].actions.is_empty());
+}
+
+#[test]
+fn files_need_a_root_and_three_characters_and_never_displace_app_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    assert!(load(path).files.is_none());
+    let root = path.join("documents");
+    fs::create_dir(&root).unwrap();
+    for n in 0..7 {
+        fs::write(root.join(format!("calendar-{n}.pdf")), "").unwrap();
+    }
+    let config = format!("[files]\nroots = ['{}']\n", root.display());
+    fs::write(path.join("config.toml"), &config).unwrap();
+    let catalog = load(path);
+    let files = catalog.files.as_ref().unwrap();
+    assert!(files.search(" ca ").unwrap().is_empty());
+    let hits = files.search("cal").unwrap();
+    assert_eq!(hits.len(), 5);
+    assert_eq!(hits[0].actions, ["reveal", "open", "path", "name"]);
+    assert_eq!(catalog.search("calendar")[0].label, "Calendar");
+    fs::write(path.join("config.toml"), config + "enter = 'open'\n").unwrap();
+    let swapped = load(path).files.unwrap().search("calendar").unwrap();
+    assert_eq!(swapped[0].actions, ["open", "reveal", "path", "name"]);
+}
+
+#[test]
+fn invalid_file_settings_disable_only_files() {
+    let dir = tempfile::tempdir().unwrap();
+    for entry in [
+        "roots = ['~//Library']",
+        "roots = ['~//']",
+        "roots = ['~/Projects']\nenter = 'finder'",
+    ] {
+        fs::write(
+            dir.path().join("config.toml"),
+            format!("[files]\n{entry}\n"),
+        )
+        .unwrap();
+        let c = load(dir.path());
+        assert!(c.files.is_none(), "Unexpected scan for {entry}");
+        assert!(c.warning.is_some());
+        assert_eq!(c.search("safari")[0].label, "Safari");
+        assert_eq!(c.search("quit bip")[0].actions, ["quit"]);
+    }
 }

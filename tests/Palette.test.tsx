@@ -32,3 +32,20 @@ test("a calculator answer can become the next query", async () => {
   await app.waitFor("No results");
   expect(app.texts()).not.toContain("Actions");
 });
+
+test("explicit site search and math errors replace the previous actions", async () => {
+  const app = await open("../App.tsx", { platform: "macos" });
+  await app.waitFor("Suggestions");
+  await app.type("id:palette", "gh liquid glass");
+  await app.waitFor("GitHub: liquid glass");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("Copy Link");
+  expect(app.texts()).not.toContain("Copy Bundle ID");
+  await app.keyboard.press("mod+k");
+  await app.clear("id:palette");
+  await app.type("id:palette", "1kg + 2m");
+  await app.waitFor("Incompatible units");
+  await app.keyboard.press("mod+k");
+  expect(app.texts()).not.toContain("Copy Link");
+  expect(app.texts()).not.toContain("Actions");
+});
