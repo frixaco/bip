@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.frixaco.bip.prototype.audioprobe</string>
+    <key>CFBundleExecutable</key><string>bip-audio-probe</string>
+    <key>CFBundleName</key><string>Bip Audio Probe</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSUIElement</key><true/>
+    <key>LSMinimumSystemVersion</key><string>14.4</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Replay a quiet QuickTime Player test track at the chosen level for a short mixer trial.</string>
+</dict>
+</plist>
