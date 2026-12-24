@@ -3,7 +3,7 @@
 ## Sources of truth
 
 - `docs/DESIGN.md` decides what bip does. Read the section for the feature you are changing before you write code. When a spike or a decision proves it wrong, fix that section in the same commit, and remove the point from "What is not verified" once a run has settled it.
-- `TODO.md` breaks the design into tasks, each with the proof that closes it. Do one task per pull request, except that small steps of one spike may share one, and tick its box only when that proof exists. Read "How a task is closed" there first.
+- `TODO.md` tracks the UI-first roadmap, open gaps, and verified baseline. Tick a task box only when its behavior is implemented and verified (automated tests or live hardware/VM proof where headless tests cannot cover it).
 - When the design changes a feature, a platform or a milestone, update `README.md` in the same commit.
 - `docs/reference/` records how Tinycast, Vorssaint and Raycast behave. Use it for where windows sit, which keys do what, and edge cases. `docs/DESIGN.md` wins where they differ. Bip has its own visual design, so do not copy their look.
 - "Decisions you made" in `docs/DESIGN.md` holds the owner's choices. Ask before you change one.

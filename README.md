@@ -4,7 +4,7 @@ Bip is a personal tool. I build it for my own daily use first and publish it so 
 
 It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You open it with a hotkey and type a few letters to launch an app, find a file, do some math, paste from clipboard history or run one of your scripts. Around the launcher it brings the small tools people (mostly, devs) usually install one by one: keep awake, a per-app volume mixer, cleaning mode, an app switcher and a dynamic island. You extend it with widgets written in TSX that change on screen as you save the file.
 
-`main` builds and runs Bip on Apple silicon macOS. The roadmap below tracks the full cross-platform plan.
+`main` has the macOS Apple silicon kernel (M1–M4 core functionality) behind a minimal flat wireframe UI, ready for visual design and final polish. See [TODO.md](TODO.md) for the UI-first roadmap and remaining gaps.
 
 ## Build and run on macOS
 
@@ -127,7 +127,7 @@ Snippet expansion and window management are possible later, after M4.
 
 ## Roadmap
 
-Six throwaway experiments come first, and each can still change one part of the design. After them, M1 to M4 are built on macOS, M5 is the Windows port and M6 is Linux. The [plan](docs/DESIGN.md#plan-six-spikes-then-six-milestones) lists what each experiment tests and what each milestone must do before it counts as done.
+Core macOS kernel features (M1–M4) are implemented on `main` behind a minimal wireframe UI. Next up is designing Bip's visual system (`UI-01`–`UI-08`), closing remaining macOS gaps (extension `[access]` + full `@bip/api`, auto-updates, hardware/VM benchmarks), then porting to Windows (`M5`) and Linux (`M6`). See [TODO.md](TODO.md) for the full task list.
 
 Once the whole design is built, I plan to keep extending bip into a broader all-in-one tool.
 

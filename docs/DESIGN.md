@@ -828,7 +828,7 @@ Materials differ per OS, and bip accepts the difference. Until bip's own design 
 
 Bip is light or dark as the system is, and changes with it. Your `theme.toml` overrides tokens. NSH's `setTheme` replaces the whole theme, so bip merges your overrides over a copy of the built-in one and applies the result on reload. Extensions get the same controls through `ui` in `@bip/api`, and the API's runtime applies the same merged theme inside each extension engine, so a card you write matches the shell.
 
-The palette keeps a fixed size. Drag the left side of its footer to move it until the next time it opens. Bip Settings is an ordinary window so System Settings can come to the front. Drag its header or the empty space in the sidebar to move it. It remembers its position when reopened.
+The UI on `main` is currently a flat monochrome wireframe while Bip's own visual language (`UI-01` / `M1-16`) is being designed. The palette keeps a fixed size. Drag the left side of its footer to move it until the next time it opens. Bip Settings is an ordinary window so System Settings can come to the front. Drag its header or the empty space in the sidebar to move it. It remembers its position when reopened.
 
 Typing replaces cards with rows immediately, and arrow keys move selection without waiting on animation. Hover and selection change the background of a control in place. Files and history keep their list and preview side by side. Only the island grows and contracts; Reduce Motion skips that transition.
 
@@ -965,7 +965,7 @@ The packaged Mac prototype opened Calculator, hid and reopened with ⌃⌥Space 
 - That the island passes clicks through its empty area and gets hover without activating comes from NSH's documentation and source, not from a run.
 - Trackpad ticks from an app that is not in front. Two projects report opposite results, and I tried nothing.
 - Pausing the app that plays. Reading what plays worked once on this Mac; I sent no pause.
-- Whether the display's idle timer works with the lid open and `pmset disablesleep 1`, and whether the brightness fallback works with an external display. The closed-lid test used only the built-in display.
+- Whether the brightness fallback works with an external display (the closed-lid test used only the built-in display). On AC with no external monitor and `display_may_sleep = true`, macOS's idle display timer slept the panel while Bip held `PreventUserIdleSystemSleep` and `SleepDisabled = 1` with zero system sleeps.
 - Dragging a file out of the shelf, for which NSH has no call that I found.
 - The keyboard-layout test used a Russian key table I wrote by hand, not the layouts macOS reports.
 - The list of dev servers comes from one `lsof` run on this Mac.
