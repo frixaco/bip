@@ -395,7 +395,8 @@ fn retention_respects_exact_boundaries_and_removes_images_but_not_pins() {
         let doc = format!("[clipboard]\nkeep='{keep}'\nmax_item='2KB'")
             .parse()
             .unwrap();
-        let filters = Filters::from_config(&doc).unwrap();
+        let settings = crate::config::Settings::from_doc(&doc).unwrap();
+        let filters = Filters::from_settings(&settings.clipboard).unwrap();
         assert_eq!(filters.max_item, 2000);
         let dir = tempdir().unwrap();
         let mut store = Store::open(dir.path()).unwrap();

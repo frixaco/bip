@@ -16,7 +16,11 @@ use std::{
 
 pub trait Agents {
     /// `None` means a connection ended, not that any thread finished.
-    fn watch_amp(&self, enabled: bool, update: fn(Option<&[u8]>)) -> Result<(), String>;
+    fn watch_amp(
+        &self,
+        enabled: bool,
+        update: impl Fn(Option<&[u8]>) + Send + Sync + 'static,
+    ) -> Result<(), String>;
     fn agent_sound(&self, waiting: bool);
 }
 
@@ -32,7 +36,11 @@ extern "C" fn stop() {
 }
 
 impl Agents for Mac {
-    fn watch_amp(&self, enabled: bool, update: fn(Option<&[u8]>)) -> Result<(), String> {
+    fn watch_amp(
+        &self,
+        enabled: bool,
+        update: impl Fn(Option<&[u8]>) + Send + Sync + 'static,
+    ) -> Result<(), String> {
         if !enabled {
             stop();
             return Ok(());

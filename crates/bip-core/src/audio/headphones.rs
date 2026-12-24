@@ -3,7 +3,6 @@ use bip_platform::audio::{Endpoint, HeadphoneAudio, Speakers};
 use serde::Serialize;
 use std::{
     fs::{self, File},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, mpsc},
     thread,
@@ -145,11 +144,7 @@ impl State {
         }
         // Exclusive creation makes a previous crash a hard stop. Keep the lock
         // across pause and readback so a second process cannot recover mid-mute.
-        let file = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&self.path)
+        let file = crate::store::create_private_new(&self.path)
             .map_err(|e| format!("Cannot save speaker state: {e}"))?;
         file.try_lock().map_err(|e| e.to_string())?;
         serde_json::to_writer(

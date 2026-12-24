@@ -1,25 +1,27 @@
-import { Image, Scroll, Text, View, cleanup, computed, effect, keymap, reduceMotion, resource, signal, type Resource, type ViewRef } from "nsh";
+import { Image, Scroll, Text, View, cleanup, computed, keymap, resource, signal } from "nsh";
 import { Button, Slider, Tooltip } from "nsh/base";
-import { Menu, Window, displays, revealPath, type Display } from "nsh/desktop";
+import { Menu, revealPath } from "nsh/desktop";
 import { Bip, ExtensionSurface } from "bip-native";
+import type { AudioApp, AudioSnapshot } from "../state/audio";
+import { resetTime, type Limit } from "../state/limits";
+import { poll, type SharedFeed, type Track } from "../state/media";
 import { power, runPower } from "../state/power";
 import { profile } from "../state/profile";
-import { resetTime, usageProviders, type Limit } from "../state/limits";
 
-type Context = { hidden: boolean; playerFront: boolean; haptics: boolean; limitWarning: number };
-type Track = { title: string; artist: string; app: string; playing: boolean; artwork?: string };
-type Provider = { id: string; name: string; limits: Resource<Limit[]>; reset: () => boolean };
-type AudioApp = { id: string; name: string; volume: number; playing: boolean; muted: boolean; tapped: boolean; can_mix: boolean; warning?: string };
-type Snapshot = { apps: AudioApp[]; warning?: string };
-type Activity = {
-  id: string; title: string; progress: number | null; when: string | null; finished: boolean;
+export type Provider = { id: string; name: string; limits: SharedFeed<Limit[]>; reset: () => boolean };
+export type Activity = {
+  id: string;
+  title: string;
+  progress: number | null;
+  when: string | null;
+  finished: boolean;
   agent?: "working" | "waiting" | "finished";
 };
 type Server = { id: string; name: string; pid: number; port: number | null; url: string | null };
 type FileRef = { id: number; name: string; path: string; available: boolean };
-const frame = { width: 432, height: 320 };
-const feedback = "rounded-lg hover:bg-on-blackout/15 focus-visible:bg-on-blackout/25 active:opacity-70";
-const label = "text-on-blackout text-[13px] font-medium line-clamp-1";
+
+export const feedback = "rounded-lg hover:bg-on-blackout/15 focus-visible:bg-on-blackout/25 active:opacity-70";
+export const label = "text-on-blackout text-[13px] font-medium line-clamp-1";
 const note = "text-on-blackout text-[12px] opacity-70 line-clamp-1";
 const warning = "text-on-blackout/85 text-[12px] py-1";
 
@@ -29,54 +31,11 @@ function Hint(p: { text: string }) {
   </Tooltip>;
 }
 
-function status(item: Activity) {
+export function activityStatus(item: Activity) {
   if (item.agent === "waiting") return "Needs approval";
   if (item.agent === "working") return "Working";
   if (item.finished) return "Done";
   return item.progress === null ? "Active" : `${Math.round(100 * item.progress)}%`;
-}
-
-function poll<T>(value: Resource<T>, period: number, enabled = () => true) {
-  effect(() => {
-    if (!enabled()) return;
-    const timer = setInterval(() => { if (enabled() && !value.loading()) value.refetch(); }, period);
-    return () => clearInterval(timer);
-  });
-}
-
-const usageEnabled = () => profile()?.values.launcher?.usage === true;
-
-const notice = signal<string[]>();
-let clearNotice: number | undefined;
-export function announce(event: string) {
-  if (!profile()?.values.island?.enabled) return;
-  const [, kind, percent, muted] = event.split(":");
-  notice.set(event === "copied" ? ["Copied", "✓"] : [kind === "volume" ? "Volume" : "Brightness", muted === "true" ? "Muted" : `${percent}%`]);
-  clearTimeout(clearNotice);
-  clearNotice = setTimeout(() => notice.set(undefined), 1400);
-}
-
-function provider(id: string, name: string): Provider {
-  const enabled = computed(usageEnabled);
-  const limits = resource<boolean, Limit[]>(enabled, () => Bip.widget(id) as Promise<Limit[]>);
-  poll(limits, 180000, enabled);
-  const reset = signal(false);
-  let previous: Limit[] = [];
-  effect(() => {
-    reset.set(false);
-    if (!enabled()) { previous = []; return; }
-    if (limits.state() !== "ready") return;
-    const current = limits() ?? [];
-    // Don't announce a reset from a clock alone: wait for a new window from the provider.
-    const changed = previous.some(({ name, reset }) => reset !== null && reset * 1000 <= Date.now() &&
-      current.some(next => next.name === name && (next.reset === null || next.reset > reset)));
-    previous = current;
-    if (!changed) return;
-    reset.set(true);
-    const timer = setTimeout(() => reset.set(false), 5000);
-    return () => clearTimeout(timer);
-  });
-  return { id, name, limits, reset };
 }
 
 function AudioLevels() {
@@ -86,7 +45,7 @@ function AudioLevels() {
   const idle = computed(() => !busy() && !draft());
   // A drag is local until release. Suspend snapshots so an earlier read
   // cannot replace the user's final level or retarget a recycled row.
-  const state = resource<boolean, Snapshot>(idle, () => Bip.audio("snapshot", "", 0) as Promise<Snapshot>);
+  const state = resource<boolean, AudioSnapshot>(idle, () => Bip.audio("snapshot", "", 0) as Promise<AudioSnapshot>);
   poll(state, 1500, idle);
   let disposed = false;
   cleanup(() => { disposed = true; });
@@ -95,7 +54,7 @@ function AudioLevels() {
     busy.set(true);
     error.set("");
     try {
-      const next = await Bip.audio(action, id, value) as Snapshot;
+      const next = await Bip.audio(action, id, value) as AudioSnapshot;
       if (!disposed) state.mutate(next);
     } catch (e) {
       if (!disposed) error.set(String(e));
@@ -176,9 +135,16 @@ function PowerControls(p: { perform: (action: Promise<unknown>) => void }) {
 }
 
 // This subtree (and in particular the process scan) only lives while expanded.
-function Expanded(p: {
-  revision: number; items: Activity[]; message: string; close: () => void; settings: () => void;
-  track?: Track; media: (action: string) => void; providers: Provider[];
+export function Expanded(p: {
+  revision: number;
+  items: Activity[];
+  message: string;
+  usageEnabled: () => boolean;
+  close: () => void;
+  settings: () => void;
+  track?: Track;
+  media: (action: string) => void;
+  providers: Provider[];
   perform: (action: Promise<unknown>) => void;
 }) {
   const servers = resource(() => Bip.request({ method: "servers.list" }) as Promise<Server[]>);
@@ -216,7 +182,7 @@ function Expanded(p: {
   return <View class="flex-1 pb-3">
     <Scroll class="flex-1" contentClass="gap-1 px-3" fadingEdgeLength={16} testID="island-content" accessibilityLabel="Activity, Keep Awake, playback, volume, servers and files">
       <Each of={p.items} key={item => item.id}>{item => (
-        <Button testID={`island-activity-${item().id}`} accessibilityLabel={`${item().title}, ${status(item())}`}
+        <Button testID={`island-activity-${item().id}`} accessibilityLabel={`${item().title}, ${activityStatus(item())}`}
           role={item().agent ? "link" : "button"} accessibilityHint={item().agent ? "Open Amp thread" : null}
           disabled={!item().agent && (!item().when || Bip.find(item().when!)?.kind !== "Application")}
           tooltip={<Hint text={item().title} />} onPress={() => openActivity(item())}
@@ -228,7 +194,7 @@ function Expanded(p: {
             </View>
           </If>
           <Text class={note} classList={{ "w-10 text-right tabular-nums": item().progress !== null }}>
-            {item().agent ? `Amp · ${status(item())}` : status(item())}
+            {item().agent ? `Amp · ${activityStatus(item())}` : activityStatus(item())}
           </Text>
         </Button>
       )}</Each>
@@ -250,7 +216,7 @@ function Expanded(p: {
       </View>}</If>
       <Each of={p.providers} key={entry => entry.id}>{entry => <Button testID={`island-${entry().id}`}
         accessibilityLabel={`Open ${entry().name} usage`} class={`p-2 gap-1 ${feedback}`}
-        onPress={() => { if (usageEnabled()) p.perform(Bip.provider(entry().id)); }}>
+        onPress={() => { if (p.usageEnabled()) p.perform(Bip.provider(entry().id)); }}>
         <If when={entry().limits.error() || !entry().limits()?.length} else={
           <Each of={entry().limits()} key={limit => limit.name}>{limit => <View class="flex-row items-center gap-2">
             <Text class={`flex-1 ${label}`}>{`${entry().name} · ${limit().name}`}</Text>
@@ -315,157 +281,4 @@ function Expanded(p: {
       </Button>
     </View>
   </View>;
-}
-
-export function Island(p: { revision: number; openOn: string; settings: () => void }) {
-  const screen = computed(() => displays().find(d => d.cutouts.length) ?? displays().find(d => d.primary) ?? displays()[0]);
-  const context = resource(screen, async display => {
-    const { origin, size } = display.bounds;
-    const bounds = [origin.x, origin.y, size.width, size.height];
-    const state = await Bip.request({ method: "island.context", bounds }) as Context | null;
-    return state && { ...state, display: display.id };
-  });
-  // A null response means there is no interactive session. Never mount the
-  // live providers or request haptics in a headless host. While a game covers
-  // this display only the coverage check remains active.
-  poll(context, 1000, () => !!screen() && context() !== null);
-  const show = computed(() => !context.error() && context()?.display === screen()?.id && context()?.hidden === false);
-  return <If when={show()}>
-    <Surface screen={screen()} context={context()!} revision={p.revision} openOn={p.openOn} settings={p.settings} />
-  </If>;
-}
-
-function Surface(p: { screen: Display; context: Context; revision: number; openOn: string; settings: () => void }) {
-  const notch = computed(() => p.screen.cutouts[0]);
-  const origin = computed(() => {
-    const anchor = notch() ?? p.screen.bounds;
-    return { x: anchor.origin.x + (anchor.size.width - frame.width) / 2, y: anchor.origin.y };
-  });
-  effect(() => { Window.get("island")?.setBounds({ origin: origin() }); });
-
-  const expanded = signal(false);
-  const message = signal("");
-  const items = resource(() => p.revision, () => Bip.request({ method: "island.list" }) as Promise<Activity[]>);
-  poll(items, 500, () => !!items()?.some(item => item.finished || item.when));
-  const media = resource(async () => {
-    try { return await Bip.widget("media") as Track; }
-    catch (e) {
-      if (String(e).includes("No current player")) return null;
-      throw e;
-    }
-  });
-  poll(media, 3000);
-  const track = () => media.error() ? undefined : media() ?? undefined;
-  const sources = usageProviders.map(({ id, name }) => provider(id, name));
-  const providers = computed(() => usageEnabled() ? sources : []);
-  const summary = computed(() => {
-    if (notice()) return notice();
-    const rows = items() ?? [];
-    const working = rows.filter(item => item.agent === "working");
-    const slots = rows.filter(item => item.agent !== "working" || item === working[0]).slice(0, 2).map(item => {
-      if (item.agent === "working") {
-        const count = `${working.length} working`;
-        return { title: "Amp", detail: count, brief: count };
-      }
-      const detail = item.agent === "waiting" ? "Approval" : status(item);
-      const brief = item.agent || item.progress !== null ? `${detail}: ${item.title}` : item.title;
-      return { title: item.title, detail, brief };
-    });
-    if (slots.length < 2 && power().active) {
-      const { lid, label, remaining, paused } = power();
-      const title = lid ? "Awake · Lid OK" : "Keep Awake";
-      const brief = paused ? "Paused" : remaining === null ? title : `${lid ? "Lid OK" : "Awake"} ${label}`;
-      slots.push({ title, detail: label, brief });
-    }
-    for (const entry of providers()) {
-      if (entry.limits.error()) continue;
-      const used = Math.max(...(entry.limits() ?? []).filter(l => l.reset && l.reset * 1000 > Date.now()).map(l => l.used));
-      if (entry.reset() || used >= p.context.limitWarning) {
-        const detail = entry.reset() ? "Reset" : `${used}%`;
-        slots.push({ title: entry.name, detail, brief: `${entry.name} ${detail}` });
-      }
-    }
-    const song = track();
-    if (song && (song.playing || p.context.playerFront)) {
-      const title = song.title || song.app;
-      const slot = { title, detail: song.playing ? song.artist || song.app : "Paused", brief: title };
-      if (p.context.playerFront) slots.splice(rows.filter(item => item.agent === "waiting").length, 0, slot);
-      else slots.push(slot);
-    }
-    const [first, second] = slots;
-    return first && (second ? [first.brief, second.brief] : [first.title, first.detail]);
-  });
-  const visible = () => !!notch() || expanded() || !!summary();
-
-  let shape: ViewRef | undefined;
-  const delays: number[] = [];
-  let disposed = false;
-  function cancel() { delays.splice(0).forEach(clearTimeout); }
-  cleanup(() => { disposed = true; cancel(); });
-  function tick(opening: boolean) {
-    if (p.context.haptics && visible() && (opening || p.openOn !== "click")) {
-      void Bip.request({ method: "island.haptic", opening }).catch(e => { if (!disposed) message.set(String(e)); });
-    }
-  }
-  function resize(open: boolean) {
-    cancel();
-    if (expanded() === open) return;
-    if (open) tick(true);
-    if (!reduceMotion()) shape?.animateLayout({ type: "bezier", bezier: [0.2, 0, 0, 1], duration: 200 });
-    expanded.set(open);
-    message.set("");
-  }
-  function hover(inside: boolean) {
-    cancel();
-    if (p.openOn !== "click" && inside !== expanded()) {
-      if (inside && p.context.haptics) {
-        for (const ms of [80, 150, 205]) delays.push(setTimeout(() => tick(false), ms));
-      }
-      delays.push(setTimeout(() => {
-        if (p.openOn !== "click" && visible()) resize(inside);
-      }, inside ? 250 : 200));
-    }
-  }
-  function open() {
-    resize(true);
-    Window.get("island")?.focus();
-  }
-  function perform(action: Promise<unknown>) {
-    message.set("");
-    action.catch(e => { if (!disposed) message.set(String(e)); });
-  }
-  function control(action: string) {
-    perform(Bip.media(action).then(() => {
-      if (!disposed && action !== "open") media.refetch();
-    }));
-  }
-
-  return <Window id="island" title="Dynamic Island" kind="popup" transparent shadow={false} activate={false} focusable
-    level="aboveDock" workspaces="all" pointerEvents="box-none" defaultSize={frame} defaultPosition={origin()}
-    open={visible()} closeOnBlur={false} closeOnEscape={false} closeOnPress={false}
-    onClosePress={() => resize(false)} onFocusChange={({ focused }) => { if (!focused) resize(false); }}>
-    <View class="flex-1 items-center" style={{ pointerEvents: "box-none" }}>
-      <View ref={ref => shape = ref} testID="island-surface" accessibilityLabel="Dynamic Island, drop files here"
-        class={expanded() || !notch() ? `overflow-hidden bg-blackout ${notch() ? "rounded-b-[20px]" : "rounded-[20px]"}` : ""}
-        style={expanded() ? frame : notch()?.size ?? { width: 48, height: 8 }}
-        onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)}
-        onFileDrop={({ uris }) => { open(); perform(Bip.request({ method: "shelf.add", uris })); }}>
-        <If when={expanded()} else={
-          <Button testID="island-open" accessibilityLabel="Open Dynamic Island" accessibilityHint={summary()?.join(", ")}
-            class="flex-1" onPress={open} />
-        }>
-          <View class="flex-row items-center justify-center" style={{ height: notch()?.size.height ?? 28 }}>
-            <If when={notice()}>{slots => <>
-              <Text class={`flex-1 text-center ${label}`}>{slots()[0]}</Text>
-              <View style={{ width: notch()?.size.width ?? 0 }} />
-              <Text class={`flex-1 text-center ${label}`}>{slots()[1]}</Text>
-            </>}</If>
-          </View>
-          <Expanded revision={p.revision} items={items() ?? []} message={String(message() || items.error() || media.error() || "")}
-            track={track()} media={control} providers={providers()}
-            close={() => resize(false)} settings={p.settings} perform={perform} />
-        </If>
-      </View>
-    </View>
-  </Window>;
 }

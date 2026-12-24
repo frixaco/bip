@@ -1,4 +1,5 @@
 use super::Hit;
+use crate::api::Event;
 use fff_search::{
     Constraint, FilePicker, FilePickerOptions, FuzzySearchOptions, LayerSnapshot, PaginationArgs,
     QueryParser,
@@ -107,10 +108,13 @@ const NON_GIT_EXCLUDES: &[&str] = &[
 ];
 
 fn excluded(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
     EXCLUDES.iter().any(|rule| match rule.strip_prefix('*') {
-        Some(suffix) => name.ends_with(suffix),
-        None => name == *rule,
+        Some(suffix) => {
+            name.len() >= suffix.len()
+                && name.is_char_boundary(name.len() - suffix.len())
+                && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        }
+        None => name.eq_ignore_ascii_case(rule),
     })
 }
 
@@ -153,7 +157,7 @@ impl Root {
     pub(super) fn open(
         root: PathBuf,
         data: &Path,
-        updates: Option<async_channel::Sender<String>>,
+        updates: Option<async_channel::Sender<Event>>,
     ) -> Result<Self, String> {
         if !root.is_dir() || root.parent().is_none() || root.starts_with(data) {
             return Err("File search needs a directory".into());
@@ -220,7 +224,7 @@ impl Root {
                     {
                         *current.write().unwrap() = Arc::new(next);
                         if let Some(tx) = &updates {
-                            let _ = tx.try_send("files".into());
+                            let _ = tx.try_send(Event::Files);
                         }
                     }
                 }
@@ -406,7 +410,27 @@ mod metadata {
     use super::{LayerSnapshot, WalkBuilder};
     use fff_search::constants::{MAX_INDEXABLE_FILE_SIZE, PATH_BUF_SIZE};
     use rkyv::{Archive, Serialize};
-    use std::collections::HashMap;
+    use std::{
+        collections::HashMap,
+        hash::{BuildHasherDefault, Hasher},
+    };
+
+    #[derive(Default)]
+    struct BlockHasher(u64);
+
+    impl Hasher for BlockHasher {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            let mut h = self.0;
+            for chunk in bytes.chunks_exact(8) {
+                let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+                h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+            }
+            self.0 = h;
+        }
+    }
 
     #[derive(Archive, Serialize)]
     struct Layer {
@@ -439,7 +463,7 @@ mod metadata {
     pub(super) fn scan(walker: &WalkBuilder) -> Result<LayerSnapshot, String> {
         let entries = walker.collect().map_err(|e| e.to_string())?;
         let mut dirs = vec![String::new()];
-        let mut paths = Vec::new();
+        let mut paths = Vec::with_capacity(entries.len());
         for item in entries.iter() {
             let Some(path) = item.relative_path().to_str() else {
                 continue;
@@ -465,9 +489,12 @@ mod metadata {
         let split = paths.partition_point(|p| !p.0);
 
         // Each path is a run of references to shared, zero-padded 16-byte blocks.
-        let mut blocks = Vec::new();
-        let mut offsets = Vec::new();
-        let mut seen = HashMap::new();
+        let mut blocks = Vec::with_capacity(paths.len());
+        let mut offsets = Vec::with_capacity(paths.len() * 2);
+        let mut seen = HashMap::<[u8; 16], u32, BuildHasherDefault<BlockHasher>>::with_capacity_and_hasher(
+            paths.len(),
+            Default::default(),
+        );
         let mut store = |path: &str| {
             let first = offsets.len() as u32;
             for part in path.as_bytes().chunks(16) {

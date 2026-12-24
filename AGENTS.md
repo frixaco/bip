@@ -46,6 +46,6 @@ The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab
 
 On the local prototype branch, `scripts/nsh` fetches the pinned Apple silicon SDK into `target/`. Use it in place of the global `nsh`.
 
-- `scripts/nsh run` opens the prototype. Its development shortcut is ⌃⌥Space.
+- `scripts/nsh run` opens the prototype. Its toggle shortcut is configured in `[hotkeys]` (`bip.toggle`).
 - `cargo test --workspace` runs the Rust tests. `scripts/nsh check` checks the bridge and TSX, and `scripts/nsh build` bundles the UI.
 - `scripts/nsh test tests/Palette.test.tsx` runs the UI tests. Add `--target macos --headless` for AppKit rendering.

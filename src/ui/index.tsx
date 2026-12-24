@@ -1,6 +1,5 @@
 import { Image, Text, View, keymap, resource, signal, token, type JSX } from "nsh";
 import { Button, Command, Tooltip, type Align, type CommandProps, type CommandRef, type Placement } from "nsh/base";
-import { Bip } from "bip-native";
 import { actionRow, compactRow, glass, row, searchBar, searchText } from "./tokens";
 
 export type { CommandRef };
@@ -57,6 +56,29 @@ const paths: Record<string, string> = {
   file: "M6 2h8l5 5v15H6zM14 2v6h5",
 };
 
+const filledPaths: Record<string, string> = {
+  limits: "M3 12h4v9H3zM10 3h4v18h-4zM17 8h4v13h-4z",
+  music: "M8 5l12-3v14a4 3 0 1 1-2-2.6V7l-8 2v10a4 3 0 1 1-2-2.6z",
+  previous: "M4 4h3v16H4zM20 4v16L7 12z",
+  play: "M6 3v18l15-9z",
+  pause: "M5 4h5v16H5zM14 4h5v16h-5z",
+  next: "M17 4h3v16h-3zM4 4v16l13-8z",
+};
+
+const svgCache = new Map<string, string>();
+function iconUri(name: string, filled: boolean) {
+  const key = filled ? `f:${name}` : name;
+  let uri = svgCache.get(key);
+  if (!uri) {
+    const svg = filled
+      ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${filledPaths[name] ?? paths[name] ?? paths.command}"/></svg>`
+      : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="${paths[name] ?? paths.command}"/></svg>`;
+    uri = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    svgCache.set(key, uri);
+  }
+  return uri;
+}
+
 const actionIcons: Record<string,string> = {
   "quit-app": "quit", "force-quit": "quit", "restart-app": "refresh", "delete-link": "trash",
   "edit-link": "edit", "duplicate-link": "copy", "save-link": "link", deeplink: "link", uninstall: "trash",
@@ -65,14 +87,23 @@ const actionIcons: Record<string,string> = {
 };
 const destructive = new Set(["trash", "uninstall", "force-quit", "delete-link", "delete", "delete-all"]);
 
-function Icon(p: { name: string; size: number; accent?: boolean }) {
-  const svg = () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="${paths[p.name] ?? paths.command}"/></svg>`;
-  return <Image src={`data:image/svg+xml,${encodeURIComponent(svg())}`}
-    style={{ width: p.size, height: p.size, tintColor: token(p.accent ? "primary" : "muted-foreground") }} />;
+export function Icon(p: { name: string; size: number; accent?: boolean; filled?: boolean }) {
+  return <Image src={iconUri(p.name, !!p.filled)}
+    style={{ width: p.size, height: p.size, tintColor: token(p.accent ? "primary" : p.filled ? "foreground" : "muted-foreground") }} />;
 }
 
-function ItemIcon(p: { id: string; kind: string }) {
-  const image = resource(() => p.kind === "Application" || p.kind === "System Settings" ? p.id : null, id => Bip.icon(id));
+export function BackButton(p: { id: string; back: () => void }) {
+  return <Button testID={p.id} accessibilityLabel="Back" onPress={p.back}
+    class="size-8 items-center justify-center rounded-lg hover:bg-keycap focus-visible:bg-accent">
+    <Text class="text-xl text-muted-foreground">←</Text>
+  </Button>;
+}
+
+function ItemIcon(p: { id: string; kind: string; loadIcon?: (id: string) => Promise<string | null> }) {
+  const image = resource(
+    () => (p.loadIcon && (p.kind === "Application" || p.kind === "System Settings") ? p.id : null),
+    id => p.loadIcon!(id),
+  );
   const fallback = () => p.kind === "Quicklink" ? "globe" : p.id in paths ? p.id :
     p.kind === "File" ? "file" : p.kind === "Folder" ? "reveal" : p.kind === "Script" ? "script" :
     p.kind === "System Action" || p.id === "bip.settings" ? "settings" : "command";
@@ -95,7 +126,7 @@ export function Surface(p: { children: JSX.Element }) {
   return <View class="flex-1 overflow-hidden bg-veil" style={glass}>{p.children}</View>;
 }
 
-export function Results(p: CommandProps) {
+export function Results(p: CommandProps & { loadIcon?: (id: string) => Promise<string | null> }) {
   return <Command {...p} autoFocus filterable={false} separator={false}
     testID="palette" accessibilityLabel="Bip results" searchAccessibilityLabel={p.placeholder} class="flex-1"
     searchPrefix={p.searchPrefix ?? <Icon name="search" size={21} />}
@@ -107,7 +138,7 @@ export function Results(p: CommandProps) {
     </View>}
     renderItem={entry => (
       <View class="flex-1 flex-row items-center gap-3">
-        <ItemIcon id={entry.id === "translating" ? "translate" : entry.id} kind={entry.keywords[0]} />
+        <ItemIcon id={entry.id === "translating" ? "translate" : entry.id} kind={entry.keywords[0]} loadIcon={p.loadIcon} />
         <If when={entry.group === "Files"} else={
           <Text tooltip={<Hint text={entry.label} />} style={{ numberOfLines: 1 }} class={entry.id === "calc" || entry.id === "translate" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
         }>

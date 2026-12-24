@@ -1,9 +1,9 @@
 import { List, Text, View, batch, cleanup, computed, effect, keymap, resource, signal, type InputRef, type ListRef } from "nsh";
 import { Button, Dialog, Input, type CommandItem } from "nsh/base";
 import { Bip } from "bip-native";
-import { ActionPanel, ClearSearch, Footer } from "./index";
-import { Control } from "./Controls";
-import { searchBar, searchText } from "./tokens";
+import { ActionPanel, BackButton, ClearSearch, Footer } from "../../ui";
+import { Control } from "../../ui/Controls";
+import { searchBar, searchText } from "../../ui/tokens";
 
 const columns = 10;
 const toneNames = ["Light", "Medium-light", "Medium", "Medium-dark", "Dark"];
@@ -185,10 +185,7 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
 
   return <View class="flex-1">
     <View class={searchBar}>
-      <Button testID="emoji-back" accessibilityLabel="Back" onPress={p.back}
-        class="size-8 items-center justify-center rounded-lg hover:bg-keycap focus-visible:bg-accent">
-        <Text class="text-xl text-muted-foreground">←</Text>
-      </Button>
+      <BackButton id="emoji-back" back={p.back} />
       <Input ref={ref => field = ref} testID="emoji" accessibilityLabel="Search emoji" autoFocus
         value={query()} onChange={({ value }) => change(value)} placeholder="Search emoji…" class={searchText} />
       <If when={query() && !panel()}><ClearSearch clear={clear} /></If>

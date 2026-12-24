@@ -49,6 +49,7 @@ struct State {
     audio: Box<dyn Audio>,
     routes: HashMap<String, Route>,
     watching: bool,
+    on_change: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 struct Route {
@@ -187,10 +188,18 @@ impl State {
 
 impl Mixer {
     pub fn new(audio: impl Audio) -> Self {
+        Self::with_notify(audio, || {})
+    }
+
+    pub fn with_notify(
+        audio: impl Audio,
+        on_change: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         Self(Arc::new(Mutex::new(State {
             audio: Box::new(audio),
             routes: HashMap::new(),
             watching: false,
+            on_change: Some(Arc::new(on_change)),
         })))
     }
 
@@ -315,11 +324,23 @@ impl Mixer {
                         let Some(shared) = weak.upgrade() else { break };
                         let mixer = Mixer(shared);
                         let Ok(mut state) = mixer.lock() else { break };
+                        let was_adjusted = state.routes.values().any(|r| r.volume != 100 || r.muted);
                         if state.tick().is_err() {
                             state.routes.clear();
                         }
-                        if state.routes.is_empty() {
+                        let is_adjusted = state.routes.values().any(|r| r.volume != 100 || r.muted);
+                        let notify = (was_adjusted != is_adjusted)
+                            .then(|| state.on_change.clone())
+                            .flatten();
+                        let done = state.routes.is_empty();
+                        if done {
                             state.watching = false;
+                        }
+                        drop(state);
+                        if let Some(notify) = notify {
+                            notify();
+                        }
+                        if done {
                             break;
                         }
                     }

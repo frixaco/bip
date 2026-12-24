@@ -1,15 +1,15 @@
 //! The merged document contains only explicit settings. Defaults belong to the
 //! consumers; in particular, an empty prototype profile must not index `~`.
 mod schema;
+mod settings;
 mod watch;
 
-pub use schema::schema;
+pub use schema::{parse_bytes, parse_duration_ms, schema};
+pub use settings::*;
 
 use std::{
     collections::HashMap,
-    fs,
-    io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
+    fs, io,
     path::{Path, PathBuf},
 };
 use toml_edit::{Document, DocumentMut, Item, Table, Value};
@@ -19,7 +19,7 @@ pub struct Config {
     pub doc: DocumentMut,
     path: PathBuf,
     host: String,
-    sources: HashMap<(String, String), PathBuf>,
+    pub(crate) sources: HashMap<(String, String), PathBuf>,
 }
 
 pub fn check(path: &Path, host: &str) -> Result<(), String> {
@@ -87,33 +87,20 @@ impl Layer {
     }
 
     fn replace(&self, contents: &str) -> io::Result<()> {
-        let parent = self.target.parent().unwrap();
-        fs::create_dir_all(parent)?;
-        // Create next to the resolved file so rename is atomic and never
-        // replaces the stow link. Never truncate a pre-existing staging file.
-        let tmp = parent.join(format!(".bip-{}.tmp", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let result = (|| {
-            file.write_all(contents.as_bytes())?;
-            if self.text.is_some() {
-                file.set_permissions(fs::metadata(&self.target)?.permissions())?;
-            }
-            file.sync_all()?;
-            if Self::read(self.path.clone()).as_ref() != Ok(self) {
-                return Err(io::Error::other(
-                    "Configuration changed while saving; try again",
-                ));
-            }
-            fs::rename(&tmp, &self.target)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
-        }
-        result
+        // Write beside the resolved target so rename is atomic and never replaces a stow symlink.
+        crate::store::write_atomic_checked(
+            &self.target,
+            contents.as_bytes(),
+            self.text.is_some(),
+            || {
+                if Self::read(self.path.clone()).as_ref() != Ok(self) {
+                    return Err(io::Error::other(
+                        "Configuration changed while saving; try again",
+                    ));
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -149,6 +136,10 @@ impl Config {
         })
     }
 
+    pub fn settings(&self) -> Result<Settings, String> {
+        Settings::from_doc(&self.doc)
+    }
+
     pub fn source(&self, section: &str, key: &str) -> PathBuf {
         self.sources
             .get(&(section.to_owned(), key.to_owned()))
@@ -158,16 +149,21 @@ impl Config {
 
     /// Removing an override reveals the previous layer. Re-read before editing
     /// so a stale palette never writes its own snapshot over an editor's save.
-    pub fn set(&mut self, section: &str, key: &str, value: Option<Value>) -> Result<(), String> {
-        let mut files = layers(&self.path, &self.host)?;
-        let current = Self::merge(&files, &self.host)?;
+    pub fn set_at(
+        config_path: &Path,
+        host: &str,
+        section: &str,
+        key: &str,
+        value: Option<Value>,
+    ) -> Result<Self, String> {
+        let mut files = layers(config_path, host)?;
+        let current = Self::merge(&files, host)?;
         let path = current.source(section, key);
         let original = files.iter().find(|file| file.path == path).unwrap().clone();
         let text = original.text.as_deref().unwrap_or_default();
         let edited = edit(text, section, key, value)?;
         if edited == text {
-            *self = current;
-            return Ok(());
+            return Ok(current);
         }
         // Two symlinks can point to the same file. Validate the exact state
         // a fresh load will see before replacing that file.
@@ -176,11 +172,15 @@ impl Config {
                 file.text = Some(edited.clone());
             }
         }
-        let updated = Self::merge(&files, &self.host)?;
+        let updated = Self::merge(&files, host)?;
         original
             .replace(&edited)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        *self = updated;
+        Ok(updated)
+    }
+
+    pub fn set(&mut self, section: &str, key: &str, value: Option<Value>) -> Result<(), String> {
+        *self = Self::set_at(&self.path, &self.host, section, key, value)?;
         Ok(())
     }
 }

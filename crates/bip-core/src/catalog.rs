@@ -1,11 +1,15 @@
-use crate::{FileSource, commands, config::Config, history::History};
+use crate::{
+    FileSource, commands,
+    config::{Config, Settings},
+    history::History,
+    store::StateDb,
+};
 use bip_platform::{Bundle, Desktop};
 use neo_frizbee::{CaseMatching, Matcher};
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
-    fs,
     path::PathBuf,
     sync::Arc,
     time::SystemTime,
@@ -23,6 +27,10 @@ pub struct Row {
 
 pub struct Catalog {
     entries: Vec<Row>,
+    entry_index: HashMap<String, usize>,
+    search_names: Vec<String>,
+    search_lower: Vec<String>,
+    search_meta: Vec<(usize, bool)>,
     alternates: Vec<(usize, String)>,
     controls: Vec<(usize, String)>,
     commands: Vec<Row>,
@@ -30,10 +38,14 @@ pub struct Catalog {
     bundles: HashMap<String, PathBuf>,
     config: PathBuf,
     host: String,
+    pub(crate) state_db: StateDb,
     history: History,
-    database: PathBuf,
+    data: PathBuf,
     favorites: Vec<String>,
-    pub preferences: Value,
+    favorites_set: HashSet<String>,
+    calc_currency: Option<String>,
+    pub(crate) sources: HashMap<(String, String), PathBuf>,
+    pub settings: Settings,
     pub files: Option<Arc<FileSource>>,
     pub warning: Option<String>,
     pub calc: bip_calc::Context,
@@ -103,11 +115,15 @@ fn search_terms(text: &str) -> impl Iterator<Item = (&str, bool)> {
 
 impl Catalog {
     pub fn load(platform: &impl Desktop, data: PathBuf, config: PathBuf) -> Result<Self, String> {
-        fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-        let database = data.join("usage.sqlite");
-        let history = History::load(&database).map_err(|e| e.to_string())?;
+        crate::store::create_private_dir(&data).map_err(|e| e.to_string())?;
+        let state_db = StateDb::open(&data).map_err(|e| e.to_string())?;
+        let history = History::load(state_db.clone()).map_err(|e| e.to_string())?;
         let mut this = Self {
             entries: vec![],
+            entry_index: HashMap::new(),
+            search_names: vec![],
+            search_lower: vec![],
+            search_meta: vec![],
             alternates: vec![],
             controls: vec![],
             commands: vec![],
@@ -115,10 +131,14 @@ impl Catalog {
             bundles: HashMap::new(),
             config,
             host: platform.hostname(),
-            database,
+            state_db,
             history,
+            data,
             favorites: vec![],
-            preferences: json!({}),
+            favorites_set: HashSet::new(),
+            calc_currency: None,
+            sources: HashMap::new(),
+            settings: Settings::default(),
             files: None,
             warning: None,
             calc: bip_calc::Context {
@@ -225,9 +245,7 @@ impl Catalog {
         self.entries.extend_from_slice(&self.commands);
         self.entries.extend_from_slice(&self.extensions);
         let mut names = SITES.iter().map(|(key, _, _)| *key).collect::<Vec<_>>();
-        if let Some(links) = self.preferences["quicklinks"].as_object() {
-            names.extend(links.keys().map(String::as_str));
-        }
+        names.extend(self.settings.quicklinks.keys().map(String::as_str));
         names.sort_unstable();
         names.dedup();
         for name in names {
@@ -237,7 +255,7 @@ impl Catalog {
             entry.id = format!("link:{name}");
             entry.label = entry.label.trim_end_matches(": ").to_owned();
             entry.group = "Results";
-            let template = self.preferences["quicklinks"][name].as_str();
+            let template = self.settings.quicklinks.get(name).map(String::as_str);
             if template.is_none_or(|v| v.contains("{query}") || v.contains("{argument}")) {
                 entry.actions = vec!["fill"];
             }
@@ -245,6 +263,35 @@ impl Catalog {
                 .actions
                 .extend(["edit-link", "duplicate-link", "delete-link"]);
             self.entries.push(entry);
+        }
+        self.rebuild_search_index();
+    }
+
+    fn rebuild_search_index(&mut self) {
+        self.entry_index.clear();
+        self.entry_index.reserve(self.entries.len());
+        let total = self.entries.len() + self.alternates.len() + self.controls.len();
+        self.search_names.clear();
+        self.search_lower.clear();
+        self.search_meta.clear();
+        self.search_names.reserve(total);
+        self.search_lower.reserve(total);
+        self.search_meta.reserve(total);
+        for (i, entry) in self.entries.iter().enumerate() {
+            self.entry_index.entry(entry.id.clone()).or_insert(i);
+            self.search_names.push(entry.label.clone());
+            self.search_lower.push(entry.label.to_lowercase());
+            self.search_meta.push((i, false));
+        }
+        for &(i, ref name) in &self.alternates {
+            self.search_names.push(name.clone());
+            self.search_lower.push(name.to_lowercase());
+            self.search_meta.push((i, false));
+        }
+        for &(i, ref title) in &self.controls {
+            self.search_names.push(title.clone());
+            self.search_lower.push(title.to_lowercase());
+            self.search_meta.push((i, true));
         }
     }
 
@@ -267,31 +314,24 @@ impl Catalog {
         Config::load(&self.config, &self.host)
     }
 
-    pub fn reload(&mut self) -> Result<(), String> {
-        let config = self.config()?;
-        let commands = commands::rows(self.config.parent().unwrap());
-        self.apply(&config.doc, commands)
-    }
-
     pub(crate) fn apply(
         &mut self,
-        doc: &toml_edit::DocumentMut,
+        config: &Config,
         commands: Vec<Row>,
-    ) -> Result<(), String> {
-        let values: Value = toml_edit::de::from_document(doc.clone()).map_err(|e| e.to_string())?;
-        if self.preferences["files"] != values["files"] {
-            self.files = FileSource::configured(doc)?
-                .map(|source| Arc::new(source.with_data(self.database.parent().unwrap())));
+    ) -> Result<Settings, String> {
+        let next = Settings::from_doc(&config.doc)?;
+        if self.settings.files != next.files {
+            self.files = FileSource::from_settings(&next.files)?
+                .map(|source| Arc::new(source.with_data(&self.data)));
         }
-        self.favorites = doc
-            .get("favorites")
-            .and_then(|t| t.as_table_like())
-            .into_iter()
-            .flat_map(|t| t.iter())
-            .filter(|(_, v)| v.as_bool() == Some(true))
-            .map(|(k, _)| k.into())
+        self.favorites = next
+            .favorites
+            .iter()
+            .filter(|&(_, &enabled)| enabled)
+            .map(|(k, _)| k.clone())
             .collect();
-        if let Some(order) = values["launcher"]["favorite_order"].as_array() {
+        if !next.launcher.favorite_order.is_empty() {
+            let order = &next.launcher.favorite_order;
             self.favorites.sort_by_cached_key(|id| {
                 order
                     .iter()
@@ -299,14 +339,40 @@ impl Catalog {
                     .unwrap_or(usize::MAX)
             });
         }
-        self.preferences = values;
+        self.favorites_set = self.favorites.iter().cloned().collect();
+        self.calc_currency = next
+            .calculator
+            .currency
+            .as_deref()
+            .map(str::to_uppercase);
+        self.sources = config.sources.clone();
+        self.settings = next.clone();
         self.commands = commands;
         self.warning = None;
         self.refresh_commands();
-        Ok(())
+        Ok(next)
     }
 
-    pub fn edit(&mut self, section: &str, key: &str, value: Value) -> Result<(), String> {
+    pub(crate) fn apply_config(&mut self, config: &Config) -> Result<Settings, String> {
+        let commands = if self.commands.is_empty() {
+            commands::system_rows()
+        } else {
+            self.commands.clone()
+        };
+        self.apply(config, commands)
+    }
+
+    pub fn reload(&mut self) -> Result<(), String> {
+        let config = self.config()?;
+        self.apply_config(&config).map(|_| ())
+    }
+
+    pub(crate) fn write_setting(
+        &self,
+        section: &str,
+        key: &str,
+        value: Value,
+    ) -> Result<Config, String> {
         let value = if value.is_null() {
             None
         } else {
@@ -317,8 +383,12 @@ impl Catalog {
                     .clone(),
             )
         };
-        self.config()?.set(section, key, value)?;
-        self.reload()
+        Config::set_at(&self.config, &self.host, section, key, value)
+    }
+
+    pub fn edit(&mut self, section: &str, key: &str, value: Value) -> Result<(), String> {
+        let config = self.write_setting(section, key, value)?;
+        self.apply_config(&config).map(|_| ())
     }
 
     pub fn set_favorite(&mut self, id: &str, enabled: bool) -> Result<(), String> {
@@ -347,27 +417,24 @@ impl Catalog {
     }
 
     pub fn bindings(&self) -> BTreeMap<String, String> {
-        self.preferences["hotkeys"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+        self.settings
+            .hotkeys
+            .iter()
             .filter(|(_, id)| {
-                !id.starts_with("ext:") || self.extensions.iter().any(|row| row.id == *id)
+                !id.starts_with("ext:") || self.extensions.iter().any(|row| row.id == **id)
             })
+            .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     }
 
     pub fn picked(&mut self, id: &str, query: &str) -> Result<(), String> {
         self.history
-            .record(&self.database, id, &query.trim().to_lowercase(), now())
+            .record(id, &query.trim().to_lowercase(), now())
             .map_err(|e| e.to_string())
     }
 
     pub fn forget(&mut self, id: &str) -> Result<(), String> {
-        self.history
-            .forget(&self.database, id)
-            .map_err(|e| e.to_string())
+        self.history.forget(id).map_err(|e| e.to_string())
     }
 
     pub fn icon_path(&self, id: &str) -> Option<PathBuf> {
@@ -384,7 +451,7 @@ impl Catalog {
             }
         }
         if entry.id != "quit" {
-            if self.favorites.contains(&row.id) {
+            if self.favorites_set.contains(&row.id) {
                 row.actions.extend(["unfavorite", "move-up", "move-down"]);
             } else {
                 row.actions.push("favorite");
@@ -396,10 +463,9 @@ impl Catalog {
     }
 
     pub fn find(&self, id: &str) -> Option<Row> {
-        self.entries
-            .iter()
-            .find(|r| r.id == id)
-            .map(|r| self.decorate(r, "Results"))
+        self.entry_index
+            .get(id)
+            .map(|&i| self.decorate(&self.entries[i], "Results"))
     }
 
     fn power_command(&self, args: &str) -> Option<Row> {
@@ -414,7 +480,7 @@ impl Catalog {
                 None => ("keep-awake", Some(args)),
             },
         };
-        if self.preferences["hidden"][id] == true {
+        if self.settings.is_hidden(id) {
             return None;
         }
         let mut row = self.find(id)?;
@@ -435,15 +501,6 @@ impl Catalog {
         self.search_both(input, None)
     }
 
-    fn calculation_context(&self) -> bip_calc::Context {
-        let mut context = self.calc.clone();
-        context.unix_seconds = now();
-        if let Some(currency) = self.preferences["calculator"]["currency"].as_str() {
-            context.currency = currency.to_uppercase();
-        }
-        context
-    }
-
     pub fn calculation_text(
         &self,
         query: &str,
@@ -452,8 +509,13 @@ impl Catalog {
     ) -> Result<String, String> {
         match action {
             "unformatted" => Ok(bip_calc::unformatted(answer)),
-            "swap" => bip_calc::swap_units(query, &self.calculation_context())
-                .ok_or_else(|| "This conversion cannot be reversed".into()),
+            "swap" => bip_calc::swap_units_at(
+                query,
+                &self.calc,
+                now(),
+                self.calc_currency.as_deref(),
+            )
+            .ok_or_else(|| "This conversion cannot be reversed".into()),
             _ => Err("Unknown calculator action".into()),
         }
     }
@@ -484,57 +546,46 @@ impl Catalog {
         {
             return self.power_command(args).into_iter().collect();
         }
-        let context = self.calculation_context();
-        let enabled = self.preferences["calculator"]["enabled"] != false;
-        let answer = if !enabled {
-            Ok(None)
-        } else {
-            bip_calc::answer_with(input, &context)
-        };
-        match answer {
-            Ok(Some(answer)) => {
-                let mut actions = vec!["copy", "paste", "use", "unformatted", "equation"];
-                if bip_calc::swap_units(input, &context).is_some() {
-                    actions.push("swap");
+        let now = now();
+        let enabled = self.settings.calculator_enabled();
+        if enabled {
+            let currency = self.calc_currency.as_deref();
+            match bip_calc::answer_at(input, &self.calc, now, currency) {
+                Ok(Some(answer)) => {
+                    let mut actions = vec!["copy", "paste", "use", "unformatted", "equation"];
+                    if bip_calc::swap_units_at(input, &self.calc, now, currency).is_some() {
+                        actions.push("swap");
+                    }
+                    actions.extend(["history", "rates"]);
+                    return vec![Row {
+                        id: "calc".into(),
+                        label: answer.clone(),
+                        kind: "Answer",
+                        group: "Calculator",
+                        actions,
+                        target: answer,
+                    }];
                 }
-                actions.extend(["history", "rates"]);
-                return vec![Row {
-                    id: "calc".into(),
-                    label: answer.clone(),
-                    kind: "Answer",
-                    group: "Calculator",
-                    actions,
-                    target: answer,
-                }];
+                Err(message) => {
+                    return vec![Row {
+                        id: "error".into(),
+                        label: message,
+                        kind: "Error",
+                        group: "Calculator",
+                        actions: vec![],
+                        target: String::new(),
+                    }];
+                }
+                Ok(None) => {}
             }
-            Err(message) => {
-                return vec![Row {
-                    id: "error".into(),
-                    label: message,
-                    kind: "Error",
-                    group: "Calculator",
-                    actions: vec![],
-                    target: String::new(),
-                }];
+            if let Some(row) = crate::translation::pending(input) {
+                return vec![row];
             }
-            Ok(None) => {}
-        }
-        if enabled && let Some(row) = crate::translation::pending(input) {
-            return vec![row];
         }
         if query.len() > 256 {
             return vec![];
         }
-        let names: Vec<_> = self
-            .entries
-            .iter()
-            .map(|e| e.label.as_str())
-            .chain(self.alternates.iter().map(|(_, name)| name.as_str()))
-            .chain(self.controls.iter().map(|(_, title)| title.as_str()))
-            .collect();
-        let controls_start = self.entries.len() + self.alternates.len();
         let mut scores = vec![None; self.entries.len()];
-        let now = now();
         let alternate = latin.map(|s| s.trim().to_lowercase());
         for (term, pane_only) in [Some(query.as_str()), alternate.as_deref()]
             .into_iter()
@@ -550,23 +601,16 @@ impl Catalog {
                     ..Default::default()
                 },
             )
-            .match_list(&names);
+            .match_list(&self.search_names);
             let short = term.chars().count() < 3;
             for m in matches {
                 let matched = m.index as usize;
-                let control = matched >= controls_start;
-                let i = if control {
-                    self.controls[matched - controls_start].0
-                } else if matched < self.entries.len() {
-                    matched
-                } else {
-                    self.alternates[matched - self.entries.len()].0
-                };
+                let (i, control) = self.search_meta[matched];
                 let entry = &self.entries[i];
                 if pane_only && entry.kind != "System Settings" {
                     continue;
                 }
-                let name = names[matched].to_lowercase();
+                let name = &self.search_lower[matched];
                 let quality = if name == term {
                     4
                 } else if name.starts_with(term) {
@@ -588,14 +632,17 @@ impl Catalog {
                 let score = i64::from(m.score) + self.history.score(&entry.id, &query, now)
                     - i64::from(entry.kind == "System Settings") * 10;
                 let rank = (quality, !control, score);
-                scores[i] = scores[i].max(Some((rank, control.then_some(names[matched]))));
+                scores[i] = scores[i].max(Some((
+                    rank,
+                    control.then_some(self.search_names[matched].as_str()),
+                )));
             }
-            if !pane_only && let Some(aliases) = self.preferences["aliases"].as_object() {
-                for (id, alias) in aliases {
-                    if alias.as_str().is_some_and(|s| s.to_lowercase() == term)
-                        && let Some(i) = self.entries.iter().position(|r| r.id == *id)
-                    {
-                        scores[i] = Some(((5, true, 0), None));
+            if !pane_only {
+                for (id, alias) in &self.settings.aliases {
+                    if alias.eq_ignore_ascii_case(term) || alias.to_lowercase() == term {
+                        if let Some(&i) = self.entry_index.get(id) {
+                            scores[i] = Some(((5, true, 0), None));
+                        }
                     }
                 }
             }
@@ -605,7 +652,7 @@ impl Catalog {
             .zip(&self.entries)
             .filter_map(|(score, row)| {
                 let (rank, title) = score?;
-                (self.preferences["hidden"][&row.id] != true).then_some((Reverse(rank), row, title))
+                (!self.settings.is_hidden(&row.id)).then_some((Reverse(rank), row, title))
             })
             .collect();
         ranked.sort_by_key(|(score, _, _)| *score);
@@ -627,11 +674,8 @@ impl Catalog {
         let mut rows: Vec<_> = self
             .favorites
             .iter()
-            .filter_map(|id| {
-                self.entries
-                    .iter()
-                    .find(|e| e.id == *id && self.preferences["hidden"][id] != true)
-            })
+            .filter(|id| !self.settings.is_hidden(id))
+            .filter_map(|id| self.entry_index.get(id).map(|&i| &self.entries[i]))
             .map(|e| self.decorate(e, "Favorites"))
             .collect();
         let first = [
@@ -645,8 +689,8 @@ impl Catalog {
             .entries
             .iter()
             .filter(|e| {
-                !self.favorites.contains(&e.id)
-                    && self.preferences["hidden"][&e.id] != true
+                !self.favorites_set.contains(&e.id)
+                    && !self.settings.is_hidden(&e.id)
                     && (e.kind == "Application" || self.history.score(&e.id, "", now) > 0)
             })
             .collect();
@@ -672,10 +716,7 @@ impl Catalog {
         let (site, base) = match alias {
             "web" => (
                 "Search the Web",
-                match self.preferences["web_search"]["with"]
-                    .as_str()
-                    .unwrap_or("google")
-                {
+                match self.settings.web_search_with() {
                     "chatgpt" => "https://chatgpt.com/?q={query}",
                     "claude" => "claude://claude.ai/new?q={query}",
                     "google" => "https://www.google.com/search?q={query}",
@@ -688,8 +729,11 @@ impl Catalog {
                 .map(|(_, site, url)| (*site, *url))
                 .unwrap_or((alias, "")),
         };
-        let template = self.preferences["quicklinks"][alias]
-            .as_str()
+        let template = self
+            .settings
+            .quicklinks
+            .get(alias)
+            .map(String::as_str)
             .unwrap_or(base);
         if template.is_empty() {
             return None;

@@ -1,12 +1,9 @@
 //! Shared entry point for catalog selections and hotkeys. Never take a script
 //! path from a view: resolve a fresh catalog row first and pass its target here.
-use crate::Row;
-use bip_platform::{
-    Mac,
-    commands::{Commands, OpenWith, SYSTEM_ACTIONS, Script},
-};
-use rusqlite::{Connection, OptionalExtension};
-use serde_json::Value;
+use crate::{Row, config::Settings, store::StateDb};
+use bip_platform::commands::{Commands, OpenWith, SYSTEM_ACTIONS, Script};
+use rusqlite::OptionalExtension;
+use serde_json::json;
 use std::{
     fs,
     io::Read,
@@ -77,8 +74,8 @@ fn header(bytes: &[u8]) -> Option<Header> {
     (!h.title.is_empty()).then_some(h)
 }
 
-pub fn rows(config_dir: &Path) -> Vec<Row> {
-    let mut rows: Vec<_> = SYSTEM_ACTIONS
+pub fn system_rows() -> Vec<Row> {
+    SYSTEM_ACTIONS
         .iter()
         .map(|&(id, label)| Row {
             id: format!("system:{id}"),
@@ -88,7 +85,11 @@ pub fn rows(config_dir: &Path) -> Vec<Row> {
             actions: vec!["run"],
             target: id.into(),
         })
-        .collect();
+        .collect()
+}
+
+pub fn rows(platform: &impl Commands, config_dir: &Path) -> Vec<Row> {
+    let mut rows = system_rows();
     let Ok(entries) = std::path::absolute(config_dir.join("commands")).and_then(fs::read_dir)
     else {
         return rows;
@@ -102,7 +103,8 @@ pub fn rows(config_dir: &Path) -> Vec<Row> {
                 return None;
             }
             let mut bytes = vec![];
-            Mac.executable(&path)
+            platform
+                .executable(&path)
                 .ok()?
                 .take(16384)
                 .read_to_end(&mut bytes)
@@ -125,9 +127,10 @@ pub fn rows(config_dir: &Path) -> Vec<Row> {
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub config_dir: &'a Path,
-    pub data_dir: &'a Path,
-    pub preferences: &'a Value,
+    pub state_db: &'a StateDb,
+    pub settings: &'a Settings,
     pub started: &'a dyn Fn(),
+    pub confirmations: &'a Confirmations,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -158,57 +161,79 @@ struct Pending {
     issued: Instant,
 }
 
-// Only one dialog can be visible. Its token is single-use, including when a
-// different command, file version, or set of argument values comes back.
-static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+/// Per-kernel single-use confirmation token guard (120s TTL, bound to a SHA-256 request digest).
+#[derive(Default)]
+pub struct Confirmations(Mutex<Option<Pending>>);
 
-pub fn cancel(token: &str) {
-    PENDING.lock().unwrap().take_if(|p| p.token == token);
-}
+impl Confirmations {
+    pub fn cancel(&self, token: &str) {
+        self.0.lock().unwrap().take_if(|p| p.token == token);
+    }
 
-pub(crate) fn confirm(
-    platform: &impl Commands,
-    token: Option<&str>,
-    request: impl serde::Serialize,
-    message: String,
-) -> Result<Option<Outcome>, String> {
-    let request = platform.digest(&serde_json::to_vec(&request).map_err(|e| e.to_string())?);
-    let mut pending = PENDING.lock().unwrap();
-    if let Some(token) = token {
-        let accepted = pending
-            .take_if(|p| p.token == token)
-            .is_some_and(|p| p.request == request && p.issued.elapsed() < Duration::from_secs(120));
-        if !accepted {
-            return Err("Confirmation expired or the command changed; try again".into());
+    pub(crate) fn clear(&self) {
+        if let Ok(mut pending) = self.0.lock() {
+            *pending = None;
         }
-        return Ok(None);
     }
-    let token = platform.confirmation_token();
-    *pending = Some(Pending {
-        token: token.clone(),
-        request,
-        issued: Instant::now(),
-    });
-    Ok(Some(Outcome::Confirm { message, token }))
+
+    pub(crate) fn issue(&self, platform: &impl Commands, request: [u8; 32]) -> String {
+        let token = platform.confirmation_token();
+        if let Ok(mut pending) = self.0.lock() {
+            *pending = Some(Pending {
+                token: token.clone(),
+                request,
+                issued: Instant::now(),
+            });
+        }
+        token
+    }
+
+    pub(crate) fn take_token(&self, token: &str) -> Option<([u8; 32], bool)> {
+        let p = self.0.lock().ok()?.take_if(|p| p.token == token)?;
+        Some((p.request, p.issued.elapsed() < Duration::from_secs(120)))
+    }
+
+    pub(crate) fn confirm(
+        &self,
+        platform: &impl Commands,
+        token: Option<&str>,
+        request: impl serde::Serialize,
+        message: String,
+    ) -> Result<Option<Outcome>, String> {
+        let request = platform.digest(&serde_json::to_vec(&request).map_err(|e| e.to_string())?);
+        if let Some(token) = token {
+            let accepted = self
+                .take_token(token)
+                .is_some_and(|(digest, fresh)| fresh && digest == request);
+            if !accepted {
+                return Err("Confirmation expired or the command changed; try again".into());
+            }
+            return Ok(None);
+        }
+        let token = self.issue(platform, request);
+        Ok(Some(Outcome::Confirm { message, token }))
+    }
 }
 
-fn grant(data: &Path, target: &str, hash: &[u8], record: bool) -> rusqlite::Result<bool> {
-    let db = Connection::open(data.join("script-grants.sqlite"))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS grants(path TEXT PRIMARY KEY, hash BLOB NOT NULL); PRAGMA user_version=1;")?;
-    if record {
-        db.execute(
-            "INSERT OR REPLACE INTO grants VALUES (?1, ?2)",
-            rusqlite::params![target, hash],
-        )?;
-        return Ok(true);
-    }
-    Ok(db
-        .query_row("SELECT hash FROM grants WHERE path=?1", [target], |r| {
-            r.get::<_, Vec<u8>>(0)
-        })
-        .optional()?
-        .as_deref()
-        == Some(hash))
+fn grant(db: &StateDb, target: &str, hash: &[u8], record: bool) -> rusqlite::Result<bool> {
+    db.with(|conn| {
+        if record {
+            conn.execute(
+                "INSERT OR REPLACE INTO script_grants VALUES (?1, ?2)",
+                rusqlite::params![target, hash],
+            )?;
+            return Ok(true);
+        }
+        Ok(conn
+            .query_row(
+                "SELECT hash FROM script_grants WHERE path=?1",
+                [target],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?
+            .as_deref()
+            == Some(hash))
+    })
 }
 
 /// Pass `None` on the first call. On explicit acceptance only, repeat with
@@ -234,14 +259,16 @@ pub fn run(
             "quit-all" => Some("Quit all applications except Finder and bip?"),
             _ => None,
         };
-        let ask = context.preferences["actions"]["confirm"]
-            .as_array()
-            .map_or(default_prompt.is_some(), |list| {
-                list.iter().any(|v| v == target)
-            });
+        let ask = context
+            .settings
+            .should_confirm_action(target, default_prompt.is_some());
         if ask || confirmation.is_some() {
             let message = default_prompt.map_or_else(|| format!("{label}?"), String::from);
-            if let Some(question) = confirm(platform, confirmation, ("system", target), message)? {
+            if let Some(question) =
+                context
+                    .confirmations
+                    .confirm(platform, confirmation, ("system", target), message)?
+            {
                 return Ok(question);
             }
         }
@@ -289,7 +316,7 @@ pub fn run(
     if h.inherit || fallback {
         let hash = platform.digest(&bytes);
         let approved = h.inherit
-            && grant(context.data_dir, target, &hash, false).map_err(|e| e.to_string())?;
+            && grant(context.state_db, target, &hash, false).map_err(|e| e.to_string())?;
         if !approved || confirmation.is_some() {
             let message = if fallback {
                 format!(
@@ -300,7 +327,7 @@ pub fn run(
                     "Allow {target} to use bip's permissions, including any Full Disk Access, until the script changes?"
                 )
             };
-            if let Some(question) = confirm(
+            if let Some(question) = context.confirmations.confirm(
                 platform,
                 confirmation,
                 ("script", target, hash, args, fallback),
@@ -309,16 +336,17 @@ pub fn run(
                 return Ok(question);
             }
             if h.inherit {
-                grant(context.data_dir, target, &hash, true).map_err(|e| e.to_string())?;
+                grant(context.state_db, target, &hash, true).map_err(|e| e.to_string())?;
             }
         }
     } else if confirmation.is_some() {
         return Err("Script changed; try again".into());
     }
+    let env = json!(context.settings.env);
     let script = Script {
         path,
         args,
-        env: &context.preferences["env"],
+        env: &env,
         approved: (h.inherit || fallback).then_some(&bytes),
         timeout: h.timeout,
     };
@@ -345,6 +373,7 @@ pub fn run(
 /// Resolve the row in the catalog before dispatch, just as for `run`.
 pub fn file_action(
     platform: &impl Commands,
+    confirmations: &Confirmations,
     action: &str,
     target: &str,
     confirmation: Option<&str>,
@@ -361,16 +390,16 @@ pub fn file_action(
         }
         .inspect_err(|_| {
             if let Some(token) = confirmation {
-                cancel(token);
+                confirmations.cancel(token);
             }
         })?;
         let request = ("file", action, target, identity);
-        if let Some(question) = confirm(platform, confirmation, request, message)? {
+        if let Some(question) = confirmations.confirm(platform, confirmation, request, message)? {
             return Ok(question);
         }
         platform.trash(path, identity)?;
     } else if let Some(token) = confirmation {
-        cancel(token);
+        confirmations.cancel(token);
         return Err("File action changed; try again".into());
     } else {
         platform.file_action(action, path)?;

@@ -2,6 +2,7 @@ use bip_platform::power::Conditions;
 use chrono::{DateTime, NaiveTime, TimeZone};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -12,6 +13,12 @@ pub(super) struct Rules {
     pub apps: Vec<String>,
     all: bool,
     grace: i64,
+}
+
+impl Rules {
+    pub fn has_auto(&self) -> bool {
+        self.power || self.external || !self.apps.is_empty()
+    }
 }
 
 pub(super) struct Options {
@@ -27,30 +34,33 @@ pub(super) struct Options {
 }
 
 impl Options {
-    pub fn read(v: &Value) -> Self {
-        let seconds = |s: &str, default| v[s].as_str().and_then(duration).unwrap_or(default);
+    pub fn from_settings(s: &crate::config::KeepAwakeSettings) -> Self {
+        let seconds = |v: Option<&str>, default| v.and_then(duration).unwrap_or(default);
         Self {
             rules: Rules {
-                power: v["start_on_power"] != false,
-                external: v["start_on_external_display"] != false,
-                apps: v["start_with_apps"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| id.as_str().map(String::from))
-                    .collect(),
-                all: v["match"] == "all",
-                grace: seconds("unplug_delay", 0),
+                power: s.start_on_power != Some(false),
+                external: s.start_on_external_display != Some(false),
+                apps: s.start_with_apps.clone().unwrap_or_default(),
+                all: s.r#match.as_deref() == Some("all"),
+                grace: seconds(s.unplug_delay.as_deref(), 0),
             },
-            lid: v["lid_closed"] != false,
-            darken: v["display_off_when_lid_closed"] != false,
-            display: v["display_may_sleep"] == false,
-            pointer: (v["move_pointer"] == true).then(|| seconds("pointer_interval", 300)),
-            pause: v["pause_while_locked"] == true,
-            launch: v["start_at_launch"] == true,
-            battery: v["stop_at_battery"].as_u64().unwrap_or(20) as u8,
-            heat: v["stop_when_hot"] != false,
+            lid: s.lid_closed != Some(false),
+            darken: s.display_off_when_lid_closed != Some(false),
+            display: s.display_may_sleep == Some(false),
+            pointer: (s.move_pointer == Some(true))
+                .then(|| seconds(s.pointer_interval.as_deref(), 300)),
+            pause: s.pause_while_locked == Some(true),
+            launch: s.start_at_launch == Some(true),
+            battery: s.stop_at_battery.unwrap_or(20),
+            heat: s.stop_when_hot != Some(false),
         }
+    }
+
+    #[cfg(test)]
+    pub fn read(v: &Value) -> Self {
+        let s: crate::config::KeepAwakeSettings =
+            serde_json::from_value(v.clone()).unwrap_or_default();
+        Self::from_settings(&s)
     }
 }
 

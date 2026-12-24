@@ -13,6 +13,7 @@ use std::{
     process::Command,
 };
 
+#[derive(Clone, Copy, Default)]
 pub struct Mac;
 
 pub(super) const PANES: &str = "/System/Library/ExtensionKit/Extensions";

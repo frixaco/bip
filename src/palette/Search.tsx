@@ -7,7 +7,7 @@ import { fileRevision, message, profile, save, widgets } from "../state/profile"
 import { ActionPanel, ClearSearch, Footer, Hint, Results, type CommandRef } from "../ui";
 import { Control } from "../ui/Controls";
 import { unfocusedRow } from "../ui/tokens";
-import { Widgets } from "../ui/Widgets";
+import { Widgets } from "./Widgets";
 
 type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
 
@@ -235,7 +235,7 @@ export function Search(p: {
   }
   return <>
     <View class="flex-1" onTouchStartCapture={e => pointAt(e.pageY)}>
-      <Results ref={ref => field = ref} query={p.query} placeholder={placeholder()}
+      <Results ref={ref => field = ref} query={p.query} placeholder={placeholder()} loadIcon={Bip.icon}
         onMouseMove={widget() ? e => pointAt(e.pagePosition.y) : undefined}
         itemClass={widget() ? unfocusedRow : undefined}
         searchPrefix={p.page ? <Control id="back" label="‹ Back" press={p.back} /> : undefined}
@@ -269,7 +269,7 @@ export function Search(p: {
     <Footer primary={panel() ? undefined : choices()[0]?.label} onRun={() => run(selected())} onActions={toggle}
       message={panel() ? widget() ? "Widget actions" : `${handlers() ? "Open With" : "Actions"} · ${selected()?.label}` :
         String(p.error || message() || (request() && response.error()) || rateError() ||
-        (profile()?.shortcutError ? "⌃⌥Space unavailable" : !profile() ? "Loading apps…" : loading() ? "Searching…" :
+        (profile()?.shortcutError ? `${profile()?.shortcutError}` : !profile() ? "Loading apps…" : loading() ? "Searching…" :
           p.hidden && request() && !history() ? "Hidden files included" : browse() && rows().length ?
           `⌘↵ ${choices()[1]?.label}` : ""))} />
     <If when={panel() && !handlers()}><ActionPanel items={choices()} close={close} run={id => run(selected(), id)} /></If>

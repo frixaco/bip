@@ -34,9 +34,38 @@ pub fn local_date(seconds: i64, zone: &str) -> Option<String> {
     Some(utc.with_timezone(&zone).date_naive().to_string())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct EvalContext<'a> {
+    pub unix_seconds: i64,
+    pub time_zone: &'a str,
+    pub currency: &'a str,
+    pub rates: &'a HashMap<String, f64>,
+}
+
+impl Context {
+    fn as_eval<'a>(&'a self, unix_seconds: i64, currency: Option<&'a str>) -> EvalContext<'a> {
+        EvalContext {
+            unix_seconds,
+            time_zone: &self.time_zone,
+            currency: currency.unwrap_or(&self.currency),
+            rates: &self.rates,
+        }
+    }
+}
+
 /// Adds date, time zone and currency answers using only the supplied snapshot.
 pub fn answer_with(input: &str, context: &Context) -> Result<Option<String>, String> {
-    solve(input, Some(context))
+    solve(input, Some(context.as_eval(context.unix_seconds, None)))
+}
+
+/// Evaluate with overridden timestamp and preferred currency without cloning `Context::rates`.
+pub fn answer_at(
+    input: &str,
+    context: &Context,
+    unix_seconds: i64,
+    currency: Option<&str>,
+) -> Result<Option<String>, String> {
+    solve(input, Some(context.as_eval(unix_seconds, currency)))
 }
 
 /// Returns no card for searches, incomplete expressions and overflow.
@@ -72,6 +101,20 @@ pub fn unformatted(answer: &str) -> String {
 /// Reverse a single quantity's conversion, including implicit counterparts.
 /// Retain the input amount, not the rounded answer. Never rewrite arithmetic.
 pub fn swap_units(input: &str, context: &Context) -> Option<String> {
+    swap_units_eval(input, context.as_eval(context.unix_seconds, None))
+}
+
+/// Reverse a single quantity's conversion without cloning `Context::rates`.
+pub fn swap_units_at(
+    input: &str,
+    context: &Context,
+    unix_seconds: i64,
+    currency: Option<&str>,
+) -> Option<String> {
+    swap_units_eval(input, context.as_eval(unix_seconds, currency))
+}
+
+fn swap_units_eval(input: &str, context: EvalContext<'_>) -> Option<String> {
     let text = conversion_text(input, context)?;
     let mut p = Parser {
         rest: &text,
@@ -109,7 +152,7 @@ pub fn swap_units(input: &str, context: &Context) -> Option<String> {
     Some(swapped)
 }
 
-fn conversion_text(input: &str, context: &Context) -> Option<String> {
+fn conversion_text(input: &str, context: EvalContext<'_>) -> Option<String> {
     let text = normalized(input)?;
     // Even if the rate table contains e.g. HEX, other grammars take priority.
     if calendar::answer(&text, context).is_some() || bases::answer(&text).is_some() {
@@ -153,7 +196,7 @@ fn worded_conversion(text: &str) -> Option<String> {
     )
 }
 
-fn solve(query: &str, context: Option<&Context>) -> Result<Option<String>, String> {
+fn solve(query: &str, context: Option<EvalContext<'_>>) -> Result<Option<String>, String> {
     let Some(text) = normalized(query) else {
         return Ok(None);
     };
@@ -200,7 +243,7 @@ fn solve(query: &str, context: Option<&Context>) -> Result<Option<String>, Strin
     Ok(Some(result))
 }
 
-fn evaluate<'a>(input: &'a str, context: Option<&'a Context>) -> Option<Value<'a>> {
+fn evaluate<'a>(input: &'a str, context: Option<EvalContext<'a>>) -> Option<Value<'a>> {
     let mut p = Parser {
         rest: input,
         operation: false,
@@ -245,7 +288,7 @@ fn evaluate<'a>(input: &'a str, context: Option<&'a Context>) -> Option<Value<'a
 struct Parser<'a> {
     rest: &'a str,
     operation: bool,
-    context: Option<&'a Context>,
+    context: Option<EvalContext<'a>>,
 }
 
 impl<'a> Parser<'a> {
@@ -284,7 +327,7 @@ impl<'a> Parser<'a> {
         let target = if u.kind == Currency {
             let ctx = self.context?;
             let code = if !ctx.currency.eq_ignore_ascii_case(u.symbol) {
-                ctx.currency.as_str()
+                ctx.currency
             } else if u.symbol.eq_ignore_ascii_case("USD") {
                 "EUR"
             } else {

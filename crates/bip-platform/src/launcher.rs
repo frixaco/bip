@@ -1,5 +1,5 @@
 use crate::{
-    Bundle, Hotkeys, Mac,
+    Bundle, Mac,
     macos::{FINDER, PANES, app_roots},
 };
 use block2::RcBlock;
@@ -19,8 +19,8 @@ use objc2_app_kit::{
     NSWorkspaceDidTerminateApplicationNotification,
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
-    ns_string,
+    NSArray, NSCharacterSet, NSDictionary, NSNotification, NSNotificationCenter, NSOperationQueue,
+    NSString, ns_string,
 };
 use std::{
     cell::{OnceCell, RefCell},
@@ -28,7 +28,7 @@ use std::{
     ffi::c_void,
     path::{Path, PathBuf},
     ptr::NonNull,
-    sync::{Arc, RwLock, mpsc},
+    sync::{Arc, OnceLock, RwLock, mpsc},
     time::{Duration, Instant},
 };
 
@@ -57,12 +57,23 @@ fn regular(app: &NSRunningApplication) -> bool {
     app.activationPolicy() == NSApplicationActivationPolicy::Regular && !app.isTerminated()
 }
 
+struct EmojiCharset(Option<Retained<NSCharacterSet>>);
+// SAFETY: NSCharacterSet is an immutable Foundation value object and thread-safe to read.
+unsafe impl Send for EmojiCharset {}
+unsafe impl Sync for EmojiCharset {}
+
 impl Launcher for Mac {
     fn emoji_coverage(&self) -> impl Fn(&str) -> bool {
-        let chars = NSFont::fontWithName_size(ns_string!("Apple Color Emoji"), 30.0)
-            .map(|font| font.coveredCharacterSet());
+        static CHARS: OnceLock<EmojiCharset> = OnceLock::new();
+        let chars = CHARS.get_or_init(|| {
+            EmojiCharset(autoreleasepool(|_| {
+                NSFont::fontWithName_size(ns_string!("Apple Color Emoji"), 30.0)
+                    .map(|font| font.coveredCharacterSet())
+            }))
+        });
         move |symbol| {
             chars
+                .0
                 .as_ref()
                 .is_none_or(|set| symbol.chars().all(|c| set.longCharacterIsMember(c as u32)))
         }
@@ -321,23 +332,6 @@ fn with_keys(
     })
 }
 
-fn development_key() -> HotKey {
-    HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space)
-}
-
-impl Hotkeys for Mac {
-    fn register_toggle(&self, notify: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
-        with_keys(|manager, active| {
-            let key = development_key();
-            if let std::collections::btree_map::Entry::Vacant(slot) = active.entry(key.id()) {
-                manager.register(key).map_err(|e| e.to_string())?;
-                slot.insert((key, Arc::new(notify)));
-            }
-            Ok(())
-        })
-    }
-}
-
 fn chord(text: &str) -> Result<HotKey, &'static str> {
     // The config schema accepts two Mac spellings that global-hotkey does not.
     let normalized = text
@@ -352,15 +346,8 @@ fn chord(text: &str) -> Result<HotKey, &'static str> {
         .join("+");
     let key = normalized.parse::<HotKey>().map_err(|_| "invalid chord")?;
     let cmd = Modifiers::META;
-    if key == development_key()
-        || key.matches(cmd, Code::Space)
-        || key.matches(cmd | Modifiers::SHIFT, Code::KeyC)
-        || key.matches(Modifiers::ALT, Code::Digit1)
-        || key.matches(Modifiers::ALT, Code::Digit2)
-        || key.matches(cmd, Code::Tab)
-        || key.matches(cmd | Modifiers::SHIFT, Code::Tab)
-    {
-        return Err("reserved in the prototype");
+    if key.matches(cmd, Code::Tab) || key.matches(cmd | Modifiers::SHIFT, Code::Tab) {
+        return Err("reserved for the app switcher");
     }
     // global-hotkey uses a permission-gated event tap for media keys. Only use Carbon.
     let name = key.key.to_string();
@@ -386,7 +373,7 @@ fn chord(text: &str) -> Result<HotKey, &'static str> {
 
 fn parse_bindings(
     bindings: BTreeMap<String, String>,
-) -> (BTreeMap<u32, (HotKey, String)>, Vec<String>) {
+) -> (BTreeMap<u32, (HotKey, String, String)>, Vec<String>) {
     let mut wanted = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut errors = Vec::new();
@@ -399,7 +386,7 @@ fn parse_bindings(
             }
             Ok(_) if command.trim().is_empty() => errors.push(format!("{text}: missing command")),
             Ok(key) => {
-                wanted.insert(key.id(), (key, command));
+                wanted.insert(key.id(), (key, text, command));
             }
         }
     }
@@ -416,7 +403,7 @@ fn apply_bindings(
     let (wanted, mut errors) = parse_bindings(bindings);
     let notify = Arc::new(notify);
     active.retain(|id, (key, _)| {
-        if *key == development_key() || wanted.contains_key(id) {
+        if wanted.contains_key(id) {
             return true;
         }
         if let Err(e) = unregister(*key) {
@@ -424,11 +411,11 @@ fn apply_bindings(
         }
         false
     });
-    for (id, (key, command)) in wanted {
+    for (id, (key, text, command)) in wanted {
         if !active.contains_key(&id)
             && let Err(e) = register(key)
         {
-            errors.push(format!("{key}: {e}"));
+            errors.push(format!("{text}: {e}"));
             continue;
         }
         let notify = notify.clone();
@@ -576,18 +563,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_reserved_chords_even_under_aliases() {
+    fn accepts_custom_chords_and_rejects_switcher_or_invalid_chords() {
         for key in [
             "Command+Space",
+            "cmd+space",
             "shift+meta+KeyC",
+            "cmd+shift+c",
             "option+Digit1",
+            "alt+1",
+            "Opt+1",
             "alt+2",
             "Opt+2",
-            "cmd+tab",
-            "shift+cmd+tab",
             "option+control+space",
+            "F13",
         ] {
-            assert_eq!(chord(key), Err("reserved in the prototype"), "{key}");
+            assert!(chord(key).is_ok(), "{key}");
+        }
+        for key in ["cmd+tab", "shift+cmd+tab"] {
+            assert_eq!(chord(key), Err("reserved for the app switcher"), "{key}");
         }
         for key in [
             "a",
@@ -599,7 +592,6 @@ mod tests {
         ] {
             assert!(chord(key).is_err(), "{key}");
         }
-        assert!(chord("F13").is_ok());
         assert_eq!(chord("ctrl+alt+s"), chord("Option + Control + KeyS"));
         assert_eq!(chord("Opt + Return"), chord("alt+enter"));
     }
@@ -611,19 +603,21 @@ mod tests {
             ("control+command+r".into(), "two".into()),
             ("option+3".into(), "app:example".into()),
             ("cmd+space".into(), "bip.toggle".into()),
+            ("cmd+tab".into(), "reserved".into()),
         ]));
         assert_eq!(errors.len(), 2);
-        assert_eq!(keys.len(), 1);
-        assert_eq!(keys[&chord("alt+3").unwrap().id()].1, "app:example");
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[&chord("alt+3").unwrap().id()].2, "app:example");
+        assert_eq!(keys[&chord("cmd+space").unwrap().id()].2, "bip.toggle");
     }
 
     #[test]
-    fn rebind_preserves_toggle_and_active_keys_and_never_routes_failed_registrations() {
+    fn rebind_unregisters_removed_keys_and_never_routes_failed_registrations() {
         let mut active = Handlers::new();
-        let toggle = development_key();
-        let keep = chord("opt+3").unwrap();
+        let old_toggle = chord("ctrl+alt+space").unwrap();
+        let keep = chord("opt+1").unwrap();
         let remove = chord("opt+4").unwrap();
-        for key in [toggle, keep, remove] {
+        for key in [old_toggle, keep, remove] {
             active.insert(key.id(), (key, Arc::new(|| panic!("stale handler"))));
         }
         let (tx, rx) = mpsc::channel();
@@ -632,26 +626,37 @@ mod tests {
         let errors = apply_bindings(
             &mut active,
             BTreeMap::from([
-                ("alt+3".into(), "new".into()),
+                ("cmd+space".into(), "bip.toggle".into()),
+                ("alt+1".into(), "app:com.superlogical.rex".into()),
                 ("alt+5".into(), "unavailable".into()),
             ]),
             move |id| tx.send(id).unwrap(),
             |key| {
                 added.push(key);
-                Err(global_hotkey::Error::AlreadyRegistered(key))
+                if key == chord("alt+5").unwrap() {
+                    Err(global_hotkey::Error::AlreadyRegistered(key))
+                } else {
+                    Ok(())
+                }
             },
             |key| {
                 removed.push(key);
                 Ok(())
             },
         );
-        assert_eq!(added, [chord("alt+5").unwrap()]);
-        assert_eq!(removed, [remove]);
+        assert_eq!(added.len(), 2);
+        assert!(added.contains(&chord("cmd+space").unwrap()));
+        assert!(added.contains(&chord("alt+5").unwrap()));
+        assert!(removed.contains(&old_toggle));
+        assert!(removed.contains(&remove));
         assert_eq!(errors.len(), 1);
+        assert!(errors[0].starts_with("alt+5: "));
         assert_eq!(active.len(), 2);
-        assert!(active.contains_key(&toggle.id()));
+        assert!(!active.contains_key(&old_toggle.id()));
         active[&keep.id()].1();
-        assert_eq!(rx.try_recv().unwrap(), "new");
+        assert_eq!(rx.try_recv().unwrap(), "app:com.superlogical.rex");
+        active[&chord("cmd+space").unwrap().id()].1();
+        assert_eq!(rx.try_recv().unwrap(), "bip.toggle");
     }
 
     #[test]

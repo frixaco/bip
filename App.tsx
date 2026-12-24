@@ -8,9 +8,16 @@ import { ScriptHud, hud } from "./src/palette/Prompt";
 import { power, runPower } from "./src/state/power";
 import { assignment, fileRevision, message, profile, quit, refresh, section } from "./src/state/profile";
 import { SettingsWindow } from "./src/settings/Settings";
-import { Cleaning } from "./src/ui/Cleaning";
-import { Island, announce } from "./src/ui/Island";
+import { Cleaning } from "./src/features/cleaning";
+import { Island, announce } from "./src/island";
 import { size } from "./src/ui/tokens";
+
+type KernelEvent =
+  | { kind: "apps" | "config" | "headphones" | "media-keys" | "power" | "island" | "files" | "audio" | "copied" }
+  | { kind: "level"; channel: string; percent: number; muted: boolean }
+  | { kind: "reload"; name: string }
+  | { kind: "hotkey"; id: string }
+  | { kind: "run"; id: string; args: string[] };
 
 function position() {
   const area = displays()[0]?.visibleBounds;
@@ -29,8 +36,9 @@ function App(p: { interactive: boolean }) {
   const cleaning = signal(false);
   const revision = signal(0);
   const reset = signal(0);
-  let execute: (row: ResultRow, args: string[]) => void;
+  let execute: (row: ResultRow, args: string[], background?: boolean) => void;
   let search: (text: string) => void;
+  let currentPage: () => string;
   let hiddenAt = 0;
 
   function hide(clean = false) {
@@ -82,41 +90,56 @@ function App(p: { interactive: boolean }) {
       ],
     });
   });
-  effect(() => {
-    if (!adjusted()) return;
-    const timer = setInterval(() => checkMixer().catch(fail), 1000);
-    return () => clearInterval(timer);
-  });
-  async function event(value: string) {
-    if (value === "copied" || value.startsWith("level:")) return announce(value);
-    if (value === "power") return runPower("status");
-    if (value === "island") return revision.update(n => n + 1);
-    if (value === "files") return fileRevision.update(n => n + 1);
-    if (value === "audio") return checkMixer();
-    if (value.startsWith("reload:")) {
-      const name = value.slice(7);
-      if (!(await Extensions.list()).some(e => e.name === name && e.enabled)) return message.set("Extension unavailable");
-      Extensions.reload(name);
-      return refresh("extensions");
+  async function event(ev: KernelEvent) {
+    switch (ev.kind) {
+      case "copied":
+        return announce("Copied", "✓");
+      case "level":
+        return announce(ev.channel === "volume" ? "Volume" : "Brightness", ev.muted ? "Muted" : `${ev.percent}%`);
+      case "power":
+        return runPower("status");
+      case "island":
+        return revision.update(n => n + 1);
+      case "files":
+        return fileRevision.update(n => n + 1);
+      case "audio":
+        return checkMixer();
+      case "reload":
+        if (!(await Extensions.list()).some(e => e.name === ev.name && e.enabled)) return message.set("Extension unavailable");
+        Extensions.reload(ev.name);
+        return refresh("extensions");
+      case "apps":
+      case "config":
+      case "headphones":
+      case "media-keys":
+        return refresh(ev.kind);
+      case "hotkey":
+      case "run": {
+        if (cleaning()) return;
+        const id = ev.id;
+        const args = ev.kind === "run" ? ev.args : [];
+        if (id === "bip.toggle") {
+          if (section()) return section.set("");
+          return visible() ? hide() : show();
+        }
+        if (id.startsWith("app:")) return Bip.toggleApp(id.slice(4));
+        const row = Bip.find(id);
+        if (!row) {
+          section.set("");
+          if (!visible()) show(true);
+          return message.set("Command unavailable");
+        }
+        if (visible() && currentPage() === row.id && row.actions[0] === "view") {
+          return hide();
+        }
+        execute(row, args, true);
+      }
     }
-    if (value === "apps" || value === "config" || value === "headphones" || value === "media-keys") return refresh(value);
-    if (cleaning()) return;
-    const { id, args } = value.startsWith("run:") ? JSON.parse(value.slice(4)) : { id: value.slice(4), args: [] };
-    if (id === "bip.toggle") {
-      if (section()) return section.set("");
-      return visible() ? hide() : show();
-    }
-    if (id.startsWith("app:")) return Bip.toggleApp(id.slice(4));
-    const row = Bip.find(id);
-    section.set("");
-    if (!visible()) show();
-    if (!row) return message.set("Command unavailable");
-    execute(row, args);
   }
 
   const fail = (e: unknown) => message.set(String(e));
   cleanup(Application.on("reopen", () => section() ? Window.get("settings")?.focus() : show()));
-  const stop = Bip.onEvent(value => event(value).catch(fail));
+  const stop = Bip.onEvent(value => event(value as KernelEvent).catch(fail));
   cleanup(() => { void stop.then(unsubscribe => unsubscribe()); });
   const ready = refresh("start");
   ready.then(checkMixer).catch(fail);
@@ -138,8 +161,10 @@ function App(p: { interactive: boolean }) {
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
       onFocusChange={({ focused }) => { if (!focused && visible()) hide(); }}>
-      <Palette hide={hide} reset={reset()} visible={visible()} settings={settings}
-        connect={(run, find) => { execute = run; search = find; }} clean={() => { cleaning.set(true); hide(true); }} />
+      <Palette hide={hide} show={() => { section.set(""); if (!visible()) show(true); }}
+        reset={reset()} visible={visible()} settings={settings}
+        connect={(run, find, page) => { execute = run; search = find; currentPage = page; }}
+        clean={() => { cleaning.set(true); hide(true); }} />
     </Window>
     <SettingsWindow close={() => section.set("")} />
     <If when={hud()}><ScriptHud /></If>

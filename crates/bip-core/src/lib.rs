@@ -1,3 +1,4 @@
+pub mod api;
 pub mod audio;
 pub mod calculator;
 mod catalog;
@@ -15,6 +16,7 @@ pub mod kernel;
 pub mod links;
 pub mod power;
 pub mod recovery;
+pub mod store;
 mod translation;
 
 pub use catalog::{Catalog, Row};

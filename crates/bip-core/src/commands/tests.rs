@@ -1,6 +1,6 @@
 use super::*;
-use bip_platform::Bundle;
-use serde_json::json;
+use bip_platform::{Bundle, Mac};
+use serde_json::{Value, json};
 use std::{cell::RefCell, io, os::unix::fs::PermissionsExt};
 
 fn script(root: &Path, name: &str, body: &str) -> String {
@@ -16,12 +16,18 @@ fn script(root: &Path, name: &str, body: &str) -> String {
     path.to_str().unwrap().to_owned()
 }
 
-fn context(root: &Path) -> Context<'_> {
+fn context<'a>(
+    root: &'a Path,
+    db: &'a StateDb,
+    settings: &'a Settings,
+    confirmations: &'a Confirmations,
+) -> Context<'a> {
     Context {
         config_dir: root,
-        data_dir: root,
-        preferences: &Value::Null,
+        state_db: db,
+        settings,
         started: &|| {},
+        confirmations,
     }
 }
 
@@ -43,7 +49,7 @@ fn discovers_only_executable_commands_with_valid_headers() {
     let no_header = script(root, "late", ":");
     fs::write(no_header, "#!/bin/sh\n:\n# bip.title = too late").unwrap();
 
-    let all = rows(root);
+    let all = rows(&Mac, root);
     assert!(all.iter().all(|r| r.actions[0] == "run"));
     let scripts: Vec<_> = all.iter().filter(|r| r.kind == "Script").collect();
     assert_eq!(scripts.len(), 1);
@@ -56,7 +62,7 @@ fn discovers_only_executable_commands_with_valid_headers() {
 #[test]
 fn system_actions_include_mac_session_commands() {
     let dir = tempfile::tempdir().unwrap();
-    let catalog = rows(dir.path());
+    let catalog = rows(&Mac, dir.path());
     for (target, label) in [
         ("restart", "Restart"),
         ("shut-down", "Shut Down"),
@@ -74,7 +80,10 @@ fn system_actions_include_mac_session_commands() {
 #[test]
 fn passes_arguments_verbatim_and_streams_stdout_only_in_output_mode() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = context(dir.path());
+    let db = StateDb::open(dir.path()).unwrap();
+    let settings = Settings::default();
+    let confirmations = Confirmations::default();
+    let ctx = context(dir.path(), &db, &settings, &confirmations);
     let path = script(
         dir.path(),
         "a b",
@@ -118,15 +127,18 @@ fn passes_arguments_verbatim_and_streams_stdout_only_in_output_mode() {
 #[test]
 fn passes_configuration_as_environment_data_and_rechecks_approved_bytes() {
     let dir = tempfile::tempdir().unwrap();
+    let db = StateDb::open(dir.path()).unwrap();
+    let mut settings = Settings::default();
+    settings
+        .env
+        .insert("BIP_TEST".into(), "$(printf injected)".into());
+    let confirmations = Confirmations::default();
     let path = script(
         dir.path(),
         "env",
         "# bip.mode = output\nprintf '%s' \"$BIP_TEST\"",
     );
-    let ctx = Context {
-        preferences: &json!({"env":{"BIP_TEST":"$(printf injected)"}}),
-        ..context(dir.path())
-    };
+    let ctx = context(dir.path(), &db, &settings, &confirmations);
     let result = run(&Mac, ctx, &path, &[], None, &mut |_| {}).unwrap();
     assert!(matches!(result, Outcome::Done {output, ..} if output == "$(printf injected)"));
     let stale = Script {
@@ -146,7 +158,10 @@ fn passes_configuration_as_environment_data_and_rechecks_approved_bytes() {
 #[test]
 fn reports_failure_and_limits_runtime_and_buffering() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = context(dir.path());
+    let db = StateDb::open(dir.path()).unwrap();
+    let settings = Settings::default();
+    let confirmations = Confirmations::default();
+    let ctx = context(dir.path(), &db, &settings, &confirmations);
     let failed = script(dir.path(), "fail", "echo problem >&2; exit 23");
     let error = run(&Mac, ctx, &failed, &[], None, &mut |_| {}).unwrap_err();
     assert!(error.contains("23") && error.contains("problem"), "{error}");
@@ -222,13 +237,13 @@ fn token(result: Result<Outcome, String>) -> String {
 }
 
 // The kernel has one outstanding confirmation across all commands.
-static DIALOG: Mutex<()> = Mutex::new(());
-
 #[test]
 fn system_actions_require_one_approval_bound_to_the_requested_target() {
-    let _dialog = DIALOG.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let ctx = context(dir.path());
+    let db = StateDb::open(dir.path()).unwrap();
+    let settings = Settings::default();
+    let confirmations = Confirmations::default();
+    let ctx = context(dir.path(), &db, &settings, &confirmations);
     for (id, other) in [
         ("restart", "shut-down"),
         ("shut-down", "log-out"),
@@ -239,7 +254,7 @@ fn system_actions_require_one_approval_bound_to_the_requested_target() {
         let fake = Fake::default();
         let system = |id: &str, t: Option<&str>| run(&fake, ctx, id, &[], t, &mut |_| {});
         let canceled = token(system(id, None));
-        cancel(&canceled);
+        confirmations.cancel(&canceled);
         assert!(system(id, Some(&canceled)).is_err());
         let wrong = token(system(id, None));
         assert!(system(other, Some(&wrong)).is_err());
@@ -254,21 +269,21 @@ fn system_actions_require_one_approval_bound_to_the_requested_target() {
 
 #[test]
 fn system_actions_configured_confirmations_replace_the_defaults() {
-    let _dialog = DIALOG.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let ctx = context(dir.path());
-    let custom = Context {
-        preferences: &json!({"actions":{"confirm":["sleep", "shut-down"]}}),
-        ..ctx
-    };
-    let none = Context {
-        preferences: &json!({"actions":{"confirm":[]}}),
-        ..ctx
-    };
+    let db = StateDb::open(dir.path()).unwrap();
+    let defaults = Settings::default();
+    let mut custom_settings = Settings::default();
+    custom_settings.actions.confirm = Some(vec!["sleep".into(), "shut-down".into()]);
+    let mut none_settings = Settings::default();
+    none_settings.actions.confirm = Some(vec![]);
+    let confirmations = Confirmations::default();
+    let ctx = context(dir.path(), &db, &defaults, &confirmations);
+    let custom = context(dir.path(), &db, &custom_settings, &confirmations);
+    let none = context(dir.path(), &db, &none_settings, &confirmations);
     let fake = Fake::default();
     let system = |ctx, id: &str| run(&fake, ctx, id, &[], None, &mut |_| {});
     for id in ["sleep", "shut-down"] {
-        cancel(&token(system(custom, id)));
+        confirmations.cancel(&token(system(custom, id)));
     }
     assert!(fake.0.borrow().is_empty());
     system(ctx, "sleep").unwrap();
@@ -283,17 +298,34 @@ fn system_actions_configured_confirmations_replace_the_defaults() {
 
 #[test]
 fn consent_is_bound_to_the_invocation_and_only_header_opt_in_is_remembered() {
-    let _dialog = DIALOG.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let ctx = context(dir.path());
+    let db = StateDb::open(dir.path()).unwrap();
+    let settings = Settings::default();
+    let confirmations = Confirmations::default();
+    let ctx = context(dir.path(), &db, &settings, &confirmations);
     let fake = Fake::default();
     let root = dir.path().canonicalize().unwrap();
     let a = root.join("a");
     let b = root.join("b");
     fs::write(&a, "fixture").unwrap();
     fs::hard_link(&a, &b).unwrap();
-    let moved = token(file_action(&fake, "trash", a.to_str().unwrap(), None));
-    assert!(file_action(&fake, "trash", b.to_str().unwrap(), Some(&moved)).is_err());
+    let moved = token(file_action(
+        &fake,
+        &confirmations,
+        "trash",
+        a.to_str().unwrap(),
+        None,
+    ));
+    assert!(
+        file_action(
+            &fake,
+            &confirmations,
+            "trash",
+            b.to_str().unwrap(),
+            Some(&moved)
+        )
+        .is_err()
+    );
     let fallback = script(dir.path(), "fallback", ":");
     let run_fallback = |t: Option<&str>| run(&fake, ctx, &fallback, &[], t, &mut |_| {});
     let once = token(run_fallback(None));
@@ -323,9 +355,9 @@ fn consent_is_bound_to_the_invocation_and_only_header_opt_in_is_remembered() {
 
 #[test]
 fn trash_rejects_replaced_files_and_folders_until_confirmed_again() {
-    let _dialog = DIALOG.lock().unwrap();
     for folder in [false, true] {
         let dir = tempfile::tempdir().unwrap();
+        let confirmations = Confirmations::default();
         let path = dir.path().canonicalize().unwrap().join("item");
         let target = path.to_str().unwrap();
         let create = || {
@@ -336,7 +368,7 @@ fn trash_rejects_replaced_files_and_folders_until_confirmed_again() {
             }
         };
         let fake = Fake::default();
-        let trash = |t: Option<&str>| file_action(&fake, "trash", target, t);
+        let trash = |t: Option<&str>| file_action(&fake, &confirmations, "trash", target, t);
         assert!(trash(None).is_err());
         create();
         let stale = token(trash(None));
@@ -344,7 +376,7 @@ fn trash_rejects_replaced_files_and_folders_until_confirmed_again() {
         create();
         assert!(trash(Some(&stale)).is_err());
         let wrong = token(trash(None));
-        assert!(file_action(&fake, "duplicate", target, Some(&wrong)).is_err());
+        assert!(file_action(&fake, &confirmations, "duplicate", target, Some(&wrong)).is_err());
         assert!(trash(Some(&wrong)).is_err());
         assert!(fake.0.borrow().is_empty());
         let fresh = token(trash(None));
@@ -356,15 +388,16 @@ fn trash_rejects_replaced_files_and_folders_until_confirmed_again() {
 
 #[test]
 fn trash_rejects_redirected_paths_even_to_the_original_item() {
-    let _dialog = DIALOG.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
+    let confirmations = Confirmations::default();
     let root = dir.path().canonicalize().unwrap();
     let parent = root.join("parent");
     let path = parent.join("nested/item");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "fixture").unwrap();
     let fake = Fake::default();
-    let trash = |t: Option<&str>| file_action(&fake, "trash", path.to_str().unwrap(), t);
+    let trash =
+        |t: Option<&str>| file_action(&fake, &confirmations, "trash", path.to_str().unwrap(), t);
     for component in [&parent, &path] {
         let original = root.join("original");
         let stale = token(trash(None));
@@ -381,8 +414,8 @@ fn trash_rejects_redirected_paths_even_to_the_original_item() {
 
 #[test]
 fn uninstall_only_trashes_the_same_confirmed_bundle_once() {
-    let _dialog = DIALOG.lock().unwrap();
     let root = tempfile::tempdir().unwrap();
+    let confirmations = Confirmations::default();
     let path = root.path().canonicalize().unwrap().join("Test.app");
     let target = path.to_str().unwrap();
     let install = || {
@@ -401,7 +434,7 @@ fn uninstall_only_trashes_the_same_confirmed_bundle_once() {
         fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
     };
     let fake = Fake::default();
-    let uninstall = |t: Option<&str>| file_action(&fake, "uninstall", target, t);
+    let uninstall = |t: Option<&str>| file_action(&fake, &confirmations, "uninstall", target, t);
     assert!(uninstall(None).is_err());
     install();
     let link = path.with_file_name("Link.app");
@@ -411,9 +444,9 @@ fn uninstall_only_trashes_the_same_confirmed_bundle_once() {
     std::os::unix::fs::symlink(path.parent().unwrap(), &alias).unwrap();
     assert!(fake.uninstall_identity(&alias.join("Test.app")).is_err());
     let canceled = token(uninstall(None));
-    cancel(&canceled);
+    confirmations.cancel(&canceled);
     assert!(uninstall(Some(&canceled)).is_err());
-    let wrong = token(file_action(&fake, "trash", target, None));
+    let wrong = token(file_action(&fake, &confirmations, "trash", target, None));
     assert!(uninstall(Some(&wrong)).is_err());
     let stale = token(uninstall(None));
     fs::rename(&path, root.path().join("Old.app")).unwrap();

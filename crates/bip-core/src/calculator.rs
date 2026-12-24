@@ -1,15 +1,8 @@
 use crate::Row;
-use bip_platform::{Mac, rates::Rates};
+use bip_platform::rates::Rates;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{
-    collections::HashMap,
-    fs,
-    io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
-    sync::Mutex,
-};
-use time::{Date, OffsetDateTime};
+use std::{collections::HashMap, fs, io, path::Path, sync::Mutex, time::SystemTime};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 const CACHE: &str = "currency-rates.json";
 const HISTORY: &str = "calculator-history.json";
@@ -32,20 +25,48 @@ struct Snapshot {
     rates: Table,
 }
 
-/// Blocking. Call on the refresh worker, never on the keystroke path.
-pub fn rates(data: &Path, force: bool) -> Result<HashMap<String, f64>, String> {
-    static REFRESH: Mutex<()> = Mutex::new(());
-    let _guard = REFRESH.lock().map_err(|_| "Currency refresh interrupted")?;
-    rates_at(data, force, OffsetDateTime::now_utc(), &Mac)
+/// Per-kernel synchronization for currency rate refreshes and calculator history writes.
+#[derive(Default)]
+pub struct CalculatorService {
+    refresh: Mutex<()>,
+    writer: Mutex<()>,
+}
+
+impl CalculatorService {
+    /// Blocking. Call on the refresh worker, never on the keystroke path.
+    pub fn rates(
+        &self,
+        source: &impl Rates,
+        data: &Path,
+        force: bool,
+    ) -> Result<HashMap<String, f64>, String> {
+        let _guard = self
+            .refresh
+            .lock()
+            .map_err(|_| "Currency refresh interrupted")?;
+        rates_at(data, force, DateTime::<Utc>::from(SystemTime::now()), source)
+    }
+
+    pub fn record(&self, data: &Path, query: &str, answer: &str) -> Result<(), String> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| "Calculator history interrupted")?;
+        record_unlocked(data, query, answer)
+    }
+
+    pub fn history(&self, data: &Path, query: &str) -> Result<Vec<Row>, String> {
+        history(data, query)
+    }
 }
 
 fn rates_at(
     data: &Path,
     force: bool,
-    now: OffsetDateTime,
+    now: DateTime<Utc>,
     source: &impl Rates,
 ) -> Result<Table, String> {
-    let fetched_at = now.unix_timestamp();
+    let fetched_at = now.timestamp();
     let cached = match read::<Snapshot>(&data.join(CACHE)) {
         Ok(Some(s)) if s.rates.contains_key("BTC") && valid_table(&s.rates) => {
             let age = fetched_at.saturating_sub(s.fetched_at);
@@ -61,7 +82,7 @@ fn rates_at(
         Ok(table) => table,
         Err(error) => return cached.ok_or(error),
     };
-    let Some(coins) = published_coins(source, now.date()) else {
+    let Some(coins) = published_coins(source, now.date_naive()) else {
         // A partial first download can answer fiat for this session, but must
         // not displace or renew the last complete offline snapshot.
         return Ok(cached.unwrap_or(rates));
@@ -105,7 +126,7 @@ fn fiat(bytes: &[u8]) -> Result<Table, String> {
     Ok(table)
 }
 
-fn published_coins(source: &impl Rates, date: Date) -> Option<Table> {
+fn published_coins(source: &impl Rates, date: NaiveDate) -> Option<Table> {
     // At UTC midnight both hosts can still be waiting for the daily release.
     // Do not treat an outage or a malformed response as a publication delay.
     let primary = crypto(source, date, false);
@@ -115,7 +136,7 @@ fn published_coins(source: &impl Rates, date: Date) -> Option<Table> {
     match crypto(source, date, true) {
         Ok(Some(values)) => Some(values),
         Ok(None) if matches!(primary, Ok(None)) => {
-            let previous = date.previous_day()?;
+            let previous = date.pred_opt()?;
             [false, true]
                 .into_iter()
                 .find_map(|mirror| crypto(source, previous, mirror).ok().flatten())
@@ -124,13 +145,14 @@ fn published_coins(source: &impl Rates, date: Date) -> Option<Table> {
     }
 }
 
-fn crypto(source: &impl Rates, date: Date, mirror: bool) -> Result<Option<Table>, String> {
+fn crypto(source: &impl Rates, date: NaiveDate, mirror: bool) -> Result<Option<Table>, String> {
     #[derive(Deserialize)]
     struct Daily {
         date: String,
         usd: Table,
     }
-    let Some(bytes) = source.crypto((date.year(), date.month() as u8, date.day()), mirror)? else {
+    let Some(bytes) = source.crypto((date.year(), date.month() as u8, date.day() as u8), mirror)?
+    else {
         return Ok(None);
     };
     let daily: Daily = serde_json::from_slice(&bytes).map_err(|_| "Invalid crypto rates")?;
@@ -159,11 +181,7 @@ struct Entry {
     answer: String,
 }
 
-pub fn record(data: &Path, query: &str, answer: &str) -> Result<(), String> {
-    static WRITER: Mutex<()> = Mutex::new(());
-    let _guard = WRITER
-        .lock()
-        .map_err(|_| "Calculator history interrupted")?;
+fn record_unlocked(data: &Path, query: &str, answer: &str) -> Result<(), String> {
     let mut entries: Vec<Entry> = read(&data.join(HISTORY))?.unwrap_or_default();
     if entries
         .first()
@@ -182,6 +200,11 @@ pub fn record(data: &Path, query: &str, answer: &str) -> Result<(), String> {
     );
     entries.truncate(200);
     save(data, HISTORY, &entries)
+}
+
+#[cfg(test)]
+pub fn record(data: &Path, query: &str, answer: &str) -> Result<(), String> {
+    record_unlocked(data, query, answer)
 }
 
 pub fn history(data: &Path, query: &str) -> Result<Vec<Row>, String> {
@@ -216,31 +239,23 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
 // Stage beside the destination so readers see either the old or the new JSON.
 fn save(data: &Path, name: &str, value: &impl Serialize) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-    fs::create_dir_all(data).map_err(|e| e.to_string())?;
-    let tmp = data.join(format!(".{name}.{}.tmp", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| e.to_string())?;
-    let result = file
-        .write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::rename(&tmp, data.join(name)));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result.map_err(|e| e.to_string())
+    crate::store::write_atomic(&data.join(name), &bytes).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bip_platform::Mac;
+    use chrono::Duration as ChronoDuration;
     use std::cell::RefCell;
-    use time::macros::datetime;
 
-    const NOW: OffsetDateTime = datetime!(2024-02-29 12:00 UTC);
+    fn utc(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Utc> {
+        NaiveDate::from_ymd_opt(y, m, d)
+            .unwrap()
+            .and_hms_opt(h, min, 0)
+            .unwrap()
+            .and_utc()
+    }
     const FIAT: &str = r#"[
         {"base":"USD","quote":"EUR","rate":0.9},
         {"base":"USD","quote":"UZS","rate":12500},
@@ -299,7 +314,7 @@ mod tests {
             }
         }
         let data = tempfile::tempdir().unwrap();
-        let now = datetime!(2024-03-01 00:04 UTC);
+        let now = utc(2024, 3, 1, 0, 4);
         let first = rates_at(data.path(), false, now, &Publication { published: false }).unwrap();
         assert_eq!(first["BTC"], 0.00001);
         let latest = rates_at(data.path(), true, now, &Publication { published: true }).unwrap();
@@ -315,27 +330,28 @@ mod tests {
             primary: Some(CRYPTO),
             ..Feeds::default()
         };
-        let first = rates_at(data, false, NOW, &feeds).unwrap();
+        let now = utc(2024, 2, 29, 12, 0);
+        let first = rates_at(data, false, now, &feeds).unwrap();
         assert_eq!(feeds.calls.take(), ["fiat", "primary"]);
         assert_eq!(
             (first["EUR"], first["UZS"], first["BTC"]),
             (0.9, 12500., 0.00001)
         );
-        let later = NOW + time::Duration::seconds(DAY - 1);
+        let later = now + ChronoDuration::seconds(DAY - 1);
         assert_eq!(rates_at(data, false, later, &feeds).unwrap(), first);
         assert!(feeds.calls.take().is_empty());
-        let forced = NOW + time::Duration::seconds(1);
+        let forced = now + ChronoDuration::seconds(1);
         rates_at(data, true, forced, &feeds).unwrap();
         assert_eq!(feeds.calls.take(), ["fiat", "primary"]);
         let cache = data.join(CACHE);
         assert_eq!(
             read::<Snapshot>(&cache).unwrap().unwrap().fetched_at,
-            forced.unix_timestamp()
+            forced.timestamp()
         );
         let before = fs::read(&cache).unwrap();
         let offline = Feeds::default();
         assert_eq!(
-            rates_at(data, false, forced + time::Duration::DAY, &offline).unwrap(),
+            rates_at(data, false, forced + ChronoDuration::days(1), &offline).unwrap(),
             first
         );
         assert_eq!(offline.calls.take(), ["fiat"]);
@@ -350,14 +366,14 @@ mod tests {
                 primary: Some(CRYPTO),
                 ..Feeds::default()
             };
-            assert_eq!(rates_at(data, true, NOW, &broken).unwrap(), first);
+            assert_eq!(rates_at(data, true, now, &broken).unwrap(), first);
             assert_eq!(broken.calls.take(), ["fiat"]);
         }
         let partial = Feeds {
             fiat: Some(FIAT),
             ..Feeds::default()
         };
-        assert_eq!(rates_at(data, true, NOW, &partial).unwrap(), first);
+        assert_eq!(rates_at(data, true, now, &partial).unwrap(), first);
         assert_eq!(fs::read(&cache).unwrap(), before);
     }
 
@@ -365,10 +381,11 @@ mod tests {
     fn mirror_and_first_launch_without_crypto() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
+        let now = utc(2024, 2, 29, 12, 0);
         let mut feeds = Feeds::default();
-        assert!(rates_at(data, false, NOW, &feeds).is_err());
+        assert!(rates_at(data, false, now, &feeds).is_err());
         feeds.fiat = Some(FIAT);
-        let partial = rates_at(data, false, NOW, &feeds).unwrap();
+        let partial = rates_at(data, false, now, &feeds).unwrap();
         assert_eq!(partial["EUR"], 0.9);
         assert!(!partial.contains_key("BTC"));
         assert!(!data.join(CACHE).exists());
@@ -381,7 +398,7 @@ mod tests {
             Some(r#"{"date":"2024-02-29","usd":{"usd":1,"btc":0}}"#),
         ] {
             feeds.primary = bad;
-            assert_eq!(rates_at(data, true, NOW, &feeds).unwrap()["BTC"], 0.00001);
+            assert_eq!(rates_at(data, true, now, &feeds).unwrap()["BTC"], 0.00001);
             assert_eq!(feeds.calls.take(), ["fiat", "primary", "mirror"]);
         }
     }
@@ -430,14 +447,16 @@ mod tests {
     #[ignore = "downloads today's public Frankfurter and currency-api snapshots"]
     fn public_rates() {
         let dir = tempfile::tempdir().unwrap();
-        let table = rates(dir.path(), false).unwrap();
+        let table = CalculatorService::default()
+            .rates(&Mac, dir.path(), false)
+            .unwrap();
         for code in ["EUR", "KZT", "RUB", "UZS", "BTC", "ETH"] {
             assert!(table[code] > 0.);
         }
-        let today = OffsetDateTime::now_utc().date();
+        let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
         let mirror = crypto(&Mac, today, true).unwrap().unwrap_or_else(|| {
             assert!(crypto(&Mac, today, false).unwrap().is_none());
-            crypto(&Mac, today.previous_day().unwrap(), true)
+            crypto(&Mac, today.pred_opt().unwrap(), true)
                 .unwrap()
                 .unwrap()
         });

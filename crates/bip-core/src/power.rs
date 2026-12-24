@@ -1,22 +1,19 @@
 //! One power policy for the socket, launcher, widgets and extension hosts.
 mod session;
 
-use crate::{catalog::now, kernel::Kernel};
+use crate::{api::Event, catalog::now, kernel::Kernel};
 use bip_platform::{
-    Accessibility, Mac, Region,
-    island::IslandDisplay,
+    Platform,
     lid::{LidControl, LidSession},
     power::{Conditions, Power},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub(crate) use session::Length;
 use session::{Action, Options, Saved, Sessions};
 use std::{
     collections::HashSet,
-    fs,
-    io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
+    fs, io,
     path::Path,
     sync::Mutex,
     thread,
@@ -32,6 +29,21 @@ struct State {
     enabled: HashSet<String>,
 }
 
+#[derive(Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    active: bool,
+    paused: bool,
+    label: String,
+    remaining: Option<i64>,
+    source: &'static str,
+    lid: bool,
+    lid_ready: bool,
+    withheld: bool,
+    accessibility: bool,
+    warning: Option<String>,
+}
+
 #[derive(Default)]
 struct Running {
     sessions: Sessions,
@@ -42,23 +54,12 @@ struct Running {
     lid_error: Option<String>,
     pointer_at: Option<i64>,
     pointer_error: Option<String>,
-    status: Value,
+    status: Option<Status>,
 }
 
 fn save(data: &Path, saved: &Saved) -> io::Result<()> {
-    let temp = data.join(format!(".power-{}.tmp", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .mode(0o600)
-        .create_new(true)
-        .open(&temp)?;
-    let result = file
-        .write_all(&serde_json::to_vec(saved)?)
-        .and_then(|_| fs::rename(&temp, data.join("power.json")));
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
+    let bytes = serde_json::to_vec(saved)?;
+    crate::store::write_atomic(&data.join("power.json"), &bytes)
 }
 
 impl Running {
@@ -121,8 +122,16 @@ impl Running {
         Ok(())
     }
 
-    fn step(&mut self, k: &Kernel, action: Action) -> Result<Value, String> {
-        let opts = Options::read(&k.catalog.read().unwrap().preferences["keep_awake"]);
+    fn step<P: Platform>(&mut self, k: &Kernel<P>, action: Action) -> Result<Value, String> {
+        let opts = Options::from_settings(&k.current_settings().keep_awake);
+        // When idle with no automatic rules enabled, a periodic tick has nothing to observe.
+        if matches!(action, Action::Tick)
+            && let Some(status) = &self.status
+            && !self.sessions.active()
+            && !opts.rules.has_auto()
+        {
+            return Ok(json!(status));
+        }
         let now = now();
         let mut error = None;
         let mut warning = None;
@@ -130,10 +139,10 @@ impl Running {
             action,
             Action::Start(_) | Action::Extend(_) | Action::Hold(_) | Action::Toggle
         );
-        let c = Mac.observe(&opts.rules.apps);
+        let c = k.platform.observe(&opts.rules.apps);
         let result = c.and_then(|c| {
             let zone = if matches!(action, Action::Start(Length::Until(_))) {
-                Mac.zone()
+                k.platform.zone()
             } else {
                 String::new()
             };
@@ -145,7 +154,7 @@ impl Running {
                 }
             };
             if let Some(message) = change.notification {
-                Mac.notify_power(message);
+                k.platform.notify_power(message);
             }
             if let Some(reason) = change.blocked {
                 warning = Some(reason.to_owned());
@@ -153,12 +162,12 @@ impl Running {
                     error = warning.clone();
                 }
             }
-            self.apply(&k.data, &opts, c, now, &Mac)
+            self.apply(&k.data, &opts, c, now, &k.platform)
         });
         if let Err(reason) = result {
             self.sessions.cancel();
             self.sessions.saved.withheld = true;
-            self.ready = Mac.lid_ready();
+            self.ready = k.platform.lid_ready();
             let failure = self.release().err().unwrap_or(reason);
             self.lid_error = Some(failure.clone());
             error = Some(failure);
@@ -185,34 +194,42 @@ impl Running {
             None if self.sessions.source() == "Manual" => "Until stopped".into(),
             None => self.sessions.source().into(),
         };
-        let status = json!({
-            "active":active, "paused":paused, "label":label, "remaining":remaining,
-            "source":self.sessions.source(), "lid": self.lid.is_some(), "lidReady":self.ready,
-            "withheld":self.sessions.saved.withheld, "accessibility":Mac.full_access(),
-            "warning":warning.or_else(||self.lid_error.clone()).or_else(||self.pointer_error.clone()),
-        });
-        if self.status != status {
-            self.status = status;
-            k.notify("power");
+        let status = Status {
+            active,
+            paused,
+            label,
+            remaining,
+            source: self.sessions.source(),
+            lid: self.lid.is_some(),
+            lid_ready: self.ready,
+            withheld: self.sessions.saved.withheld,
+            accessibility: k.platform.full_access(),
+            warning: warning
+                .or_else(|| self.lid_error.clone())
+                .or_else(|| self.pointer_error.clone()),
+        };
+        if self.status.as_ref() != Some(&status) {
+            self.status = Some(status);
+            k.emit(Event::Power);
         }
         if let Some(error) = error {
             return Err(error);
         }
-        Ok(self.status.clone())
+        Ok(json!(self.status))
     }
 }
 
 impl Manager {
     // Only the interactive instance that owns the socket may touch power or recover a marker.
-    pub fn start(&self, k: &'static Kernel) -> Result<(), String> {
-        if !Mac.interactive() {
+    pub fn start<P: Platform>(&self, k: &'static Kernel<P>) -> Result<(), String> {
+        if !k.platform.interactive() {
             return Ok(());
         }
         let mut slot = self.0.lock().unwrap();
         if slot.running.is_some() {
             return Ok(());
         }
-        let recovered = Mac.recover_lid(&k.data)?;
+        let recovered = k.platform.recover_lid(&k.data)?;
         let saved = match fs::read(k.data.join("power.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|e| format!("Invalid Keep Awake state: {e}"))?,
@@ -221,7 +238,7 @@ impl Manager {
         };
         let mut run = Running {
             saved,
-            ready: Mac.lid_ready(),
+            ready: k.platform.lid_ready(),
             ..Default::default()
         };
         run.sessions.saved = run.saved.clone();
@@ -255,7 +272,7 @@ impl Manager {
         Ok(())
     }
 
-    pub(crate) fn refresh(&self, k: &Kernel) -> Result<(), String> {
+    pub(crate) fn refresh<P: Platform>(&self, k: &Kernel<P>) -> Result<(), String> {
         if let Some(run) = self.0.lock().unwrap().running.as_mut() {
             run.pointer_at = None;
             run.step(k, Action::Tick)?;
@@ -263,7 +280,11 @@ impl Manager {
         Ok(())
     }
 
-    pub fn set_extensions(&self, k: &Kernel, enabled: HashSet<String>) -> Result<(), String> {
+    pub fn set_extensions<P: Platform>(
+        &self,
+        k: &Kernel<P>,
+        enabled: HashSet<String>,
+    ) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
         let State {
             running,
@@ -279,7 +300,12 @@ impl Manager {
         Ok(())
     }
 
-    pub(crate) fn extension(&self, k: &Kernel, owner: &str, hold: bool) -> Result<(), String> {
+    pub(crate) fn extension<P: Platform>(
+        &self,
+        k: &Kernel<P>,
+        owner: &str,
+        hold: bool,
+    ) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
         // A request can be queued before its owner is disabled.
         if !slot.enabled.contains(owner) {
@@ -298,17 +324,17 @@ impl Manager {
     }
 
     /// Only an explicit Settings action, never a socket, hotkey, or automated start.
-    pub fn setup(&self, k: &Kernel) -> Result<Value, String> {
+    pub fn setup<P: Platform>(&self, k: &Kernel<P>) -> Result<Value, String> {
         if self.0.lock().unwrap().running.is_none() {
             return Err("Keep Awake unavailable".into());
         }
         // Continue watching the battery, timer and temperature during approval.
-        if !Mac.lid_ready() {
-            Mac.setup_lid()?;
+        if !k.platform.lid_ready() {
+            k.platform.setup_lid()?;
         }
         let mut slot = self.0.lock().unwrap();
         let run = slot.running.as_mut().ok_or("Keep Awake unavailable")?;
-        run.ready = Mac.lid_ready();
+        run.ready = k.platform.lid_ready();
         if !run.ready {
             return Err("Closed-lid authorization could not be verified".into());
         }
@@ -317,7 +343,11 @@ impl Manager {
         run.step(k, Action::Tick)
     }
 
-    pub(crate) fn dispatch(&self, k: &Kernel, request: Value) -> Result<Value, String> {
+    pub(crate) fn dispatch<P: Platform>(
+        &self,
+        k: &Kernel<P>,
+        request: Value,
+    ) -> Result<Value, String> {
         #[derive(Deserialize)]
         #[serde(tag = "method", deny_unknown_fields)]
         enum Request {
@@ -339,14 +369,14 @@ impl Manager {
         }
         let request = Request::deserialize(request).map_err(|e| e.to_string())?;
         if matches!(request, Request::Display {}) {
-            return Ok(json!(Mac.display_warning()));
+            return Ok(json!(k.platform.display_warning()));
         }
         let mut slot = self.0.lock().unwrap();
         if matches!(request, Request::Status {}) {
             return Ok(slot
                 .running
                 .as_ref()
-                .map_or(Value::Null, |run| run.status.clone()));
+                .map_or(Value::Null, |run| json!(run.status)));
         }
         let run = slot
             .running

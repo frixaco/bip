@@ -4,16 +4,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn configured(text: &str) -> Result<Option<FileSource>, String> {
+    let doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let settings = crate::config::Settings::from_doc(&doc)?;
+    FileSource::from_settings(&settings.files)
+}
+
 fn source(tmp: &Path, roots: &[&Path], settings: &str) -> FileSource {
     let roots = roots
         .iter()
         .map(|p| format!("'{}'", p.display()))
         .collect::<Vec<_>>()
         .join(",");
-    let doc = format!("[files]\nroots = [{roots}]\n{settings}")
-        .parse()
-        .unwrap();
-    FileSource::configured(&doc)
+    configured(&format!("[files]\nroots = [{roots}]\n{settings}"))
         .unwrap()
         .unwrap()
         .with_data(&tmp.join("profile"))
@@ -38,11 +41,7 @@ fn home_requires_an_explicit_opt_in_and_configuration_never_walks() {
         "[files]\nroots=[]",
         "[files]\nenabled=false\nroots=['~']",
     ] {
-        assert!(
-            FileSource::configured(&empty.parse().unwrap())
-                .unwrap()
-                .is_none()
-        );
+        assert!(configured(empty).unwrap().is_none());
     }
     for invalid in [
         "roots=['~//Library']",
@@ -51,11 +50,9 @@ fn home_requires_an_explicit_opt_in_and_configuration_never_walks() {
         "hidden=1",
         "enter='finder'",
     ] {
-        assert!(FileSource::configured(&format!("[files]\n{invalid}").parse().unwrap()).is_err());
+        assert!(configured(&format!("[files]\n{invalid}")).is_err());
     }
-    let source = FileSource::configured(&"[files]\nroots=['~']".parse().unwrap())
-        .unwrap()
-        .unwrap();
+    let source = configured("[files]\nroots=['~']").unwrap().unwrap();
     assert_eq!(source.roots, [std::env::home_dir().unwrap()]);
     assert!(source.index.get().is_none());
 }
@@ -338,7 +335,7 @@ fn follows_live_changes_and_reconciles_a_saved_base_after_restart() {
     let second = root.join("Second.txt");
     assert!(files.browse("", false).unwrap().is_empty());
     create(&first);
-    eventually(|| rx.try_recv().as_deref() == Ok("files"));
+    eventually(|| rx.try_recv() == Ok(crate::api::Event::Files));
     assert_eq!(
         targets(files.browse("", false).unwrap()),
         std::slice::from_ref(&first)

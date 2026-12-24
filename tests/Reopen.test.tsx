@@ -4,10 +4,10 @@ test("when the global shortcut is taken, dismissing Bip still lets Finder reopen
   const app = await open("../App.tsx", {
     platform: "macos",
     modules: { "bip-native": {
-      "Bip.start": { values: {}, sources: {}, bindings: [], shortcutError: "Already registered" },
+      "Bip.start": { values: { hotkeys: { "cmd+space": "bip.toggle" } }, sources: {}, bindings: [], shortcutError: "cmd+space: Already registered" },
     } },
   });
-  await app.waitFor("⌃⌥Space unavailable");
+  await app.waitFor("cmd+space: Already registered");
   await app.keyboard.press("escape");
   expect(app.quit()).toBe(false);
   expect(app.window("main").state()?.visible).toBe(false);

@@ -1,42 +1,55 @@
 use crate::{
     Catalog, Row,
+    api::{self, Event},
     audio::{Headphones, Mixer},
+    calculator::CalculatorService,
+    cleaning::Cleaner,
     clipboard::{Clipboard, Filters},
-    commands::{self, Outcome},
-    recovery::{self, Recovery, Startup},
+    commands::{self, Confirmations, Outcome},
+    config::{Config, Settings},
+    ipc,
+    island::AmpFeed,
+    links::PendingLink,
+    store::StateDb,
 };
 use async_channel::{Receiver, Sender};
-use bip_platform::{
-    Accessibility, Desktop, Hotkeys, Mac, Region,
-    island::{IslandDisplay, MediaKeys},
-    launcher::Launcher,
-    pasteboard::Pasteboard,
-    processes::LocalSocket,
-    switcher::Switcher,
-};
+use bip_platform::{Platform, login::LoginStatus};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, RwLock},
+    sync::{Mutex, RwLock},
 };
 
-pub struct Kernel {
+pub struct Kernel<P: Platform> {
+    pub platform: P,
     pub catalog: RwLock<Catalog>,
+    settings: RwLock<Settings>,
     pub config: PathBuf,
     pub data: PathBuf,
+    pub state_db: StateDb,
     pub clipboard: Clipboard,
     pub headphones: Headphones,
     pub mixer: Mixer,
     pub power: crate::power::Manager,
-    pub events: Receiver<String>,
-    sender: Sender<String>,
+    pub cleaning: Cleaner,
+    pub activities: ipc::Island,
+    pub amp: AmpFeed,
+    pub confirmations: Confirmations,
+    pub links: PendingLink,
+    pub calculator: CalculatorService,
+    pub events: Receiver<Event>,
+    sender: Sender<Event>,
     watchers: Mutex<Vec<Box<dyn Send>>>,
+    listener: Mutex<Option<ipc::SocketServer>>,
     diagnostics: Mutex<Registration>,
+    icons: RwLock<HashMap<PathBuf, Option<String>>>,
 }
 
 #[derive(Default)]
 struct Registration {
+    apps_watched: bool,
     warnings: Vec<String>,
     shortcut_error: Option<String>,
     needs_accessibility: bool,
@@ -60,141 +73,158 @@ impl Registration {
     }
 }
 
-static INSTANCE: OnceLock<Result<Kernel, String>> = OnceLock::new();
-static STARTUP: OnceLock<Result<Startup, String>> = OnceLock::new();
-
-/// A UI reload must neither count as a crash nor hand off to launchd twice.
-pub fn attach_shell() -> Result<bool, String> {
-    recovery::shell_thread();
-    STARTUP
-        .get_or_init(|| recovery::start(&Mac, &Mac.prototype_data()?))
-        .as_ref()
-        .map(|startup| matches!(startup, Startup::Run(_)))
-        .map_err(Clone::clone)
-}
-
-pub fn recovery() -> Option<&'static Recovery> {
-    match STARTUP.get()? {
-        Ok(Startup::Run(state)) => state.as_ref(),
-        _ => None,
-    }
-}
-
-pub fn kernel() -> Result<&'static Kernel, String> {
-    INSTANCE
-        .get_or_init(Kernel::open)
-        .as_ref()
-        .map_err(Clone::clone)
-}
-
-impl Kernel {
-    fn open() -> Result<Self, String> {
-        let home = std::env::home_dir().ok_or("Home folder unavailable")?;
-        let config = std::env::var_os("BIP_CONFIG_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config/bip-prototype"));
-        let data = Mac.prototype_data()?;
+impl<P: Platform> Kernel<P> {
+    pub fn open(platform: P, config: PathBuf, data: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&config).map_err(|e| e.to_string())?;
-        let mut catalog = Catalog::load(&Mac, data.clone(), config.join("config.toml"))?;
-        catalog.calc.time_zone = Mac.zone();
-        catalog.calc.currency = Mac.currency();
+        let mut catalog = Catalog::load(&platform, data.clone(), config.join("config.toml"))?;
+        catalog.calc.time_zone = platform.zone();
+        catalog.calc.currency = platform.currency();
+        let scripts = commands::rows(&platform, &config);
+        let loaded = catalog.config();
         let (sender, events) = async_channel::unbounded();
         let mut watchers = vec![];
         let mut filters = Filters {
             enabled: false,
             ..Filters::default()
         };
-        if let Ok(settings) = catalog.config() {
-            filters = Filters::from_config(&settings.doc)?;
-            filters.enabled = catalog.preferences["clipboard"]["enabled"] == true;
+        if let Ok(loaded) = loaded {
+            if let Ok(next) = catalog.apply(&loaded, scripts) {
+                filters = Filters::from_settings(&next.clipboard)?;
+                filters.enabled = next.clipboard_enabled();
+            }
             let tx = sender.clone();
-            match settings.watch(move || {
-                let _ = tx.try_send("config".into());
+            match loaded.watch(platform.clone(), move || {
+                let _ = tx.try_send(Event::Config);
             }) {
                 Ok(watch) => watchers.push(watch),
                 Err(e) => catalog.warning = Some(e),
             }
         }
-        let clipboard = Clipboard::open(Mac, &data, filters)?;
+        let state_db = catalog.state_db.clone();
+        let initial_settings = catalog.settings.clone();
+        let clipboard = Clipboard::open(platform.clone(), &data, filters)?;
         let tx = sender.clone();
-        let headphones = Headphones::new(Mac, &data, move || {
-            let _ = tx.try_send("headphones".into());
+        let headphones = Headphones::new(platform.clone(), &data, move || {
+            let _ = tx.try_send(Event::Headphones);
         });
-        if let Err(error) =
-            headphones.set_enabled(catalog.preferences["audio"]["pause_on_disconnect"] == true)
-        {
+        if let Err(error) = headphones.set_enabled(initial_settings.audio.pause_on_disconnect) {
             catalog.warning = Some(error);
         }
+        let audio_tx = sender.clone();
+        let mixer = Mixer::with_notify(platform.clone(), move || {
+            let _ = audio_tx.try_send(Event::Audio);
+        });
         Ok(Self {
+            platform,
             catalog: RwLock::new(catalog),
+            settings: RwLock::new(initial_settings),
             config,
             data,
+            state_db,
             clipboard,
             headphones,
-            mixer: Mixer::new(Mac),
+            mixer,
             power: crate::power::Manager::default(),
+            cleaning: Cleaner::default(),
+            activities: ipc::Island::default(),
+            amp: AmpFeed::default(),
+            confirmations: Confirmations::default(),
+            links: PendingLink::default(),
+            calculator: CalculatorService::default(),
             sender,
             events,
             watchers: Mutex::new(watchers),
+            listener: Mutex::new(None),
             diagnostics: Mutex::default(),
+            icons: RwLock::default(),
         })
     }
 
-    pub fn notify(&self, event: &str) {
-        let _ = self.sender.try_send(event.into());
+    pub(crate) fn start_listener(
+        &self,
+        dispatch: impl Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        let mut listener = self
+            .listener
+            .lock()
+            .map_err(|_| "Bip socket unavailable")?;
+        if listener.is_none() {
+            *listener = Some(ipc::serve(&self.platform, &self.data, dispatch)?);
+        }
+        Ok(())
+    }
+
+    pub fn current_settings(&self) -> Settings {
+        self.settings.read().unwrap().clone()
+    }
+
+    pub fn emit(&self, event: Event) {
+        let _ = self.sender.try_send(event);
     }
 
     /// A rejected shortcut stays in the saved configuration. Keep its diagnostic
     /// across unrelated refreshes until the next registration attempt.
     pub fn register(&'static self) {
-        if !Mac.interactive() {
+        if !self.platform.interactive() {
             return;
         }
         let mut guards = self.watchers.lock().unwrap();
-        static APPS: OnceLock<Result<(), String>> = OnceLock::new();
-        let watch = APPS.get_or_init(|| {
-            guards.push(Mac.watch_apps(move || self.notify("apps"))?);
-            Ok(())
-        });
-        let mut warnings = Mac.bind(self.catalog.read().unwrap().bindings(), move |command| {
-            bip_platform::pasteboard::remember_target(&Mac);
-            self.notify(&format!("key:{command}"))
-        });
-        if let Err(e) = watch {
-            warnings.push(e.clone());
+        let mut registration = self.diagnostics.lock().unwrap();
+        let mut watch_error = None;
+        if !registration.apps_watched {
+            match self.platform.watch_apps(move || self.emit(Event::Apps)) {
+                Ok(guard) => {
+                    guards.push(guard);
+                    registration.apps_watched = true;
+                }
+                Err(e) => watch_error = Some(e),
+            }
         }
-        let shortcut_error = Mac
-            .register_toggle(move || {
-                bip_platform::pasteboard::remember_target(&Mac);
-                self.notify("key:bip.toggle")
-            })
-            .err();
-        let island = self.catalog.read().unwrap().preferences["island"].clone();
-        let switcher = self.catalog.read().unwrap().preferences["switcher"].clone();
-        let switcher_error = Mac
+        drop(guards);
+        let bindings = self.catalog.read().unwrap().bindings();
+        let toggle_keys: Vec<String> = bindings
+            .iter()
+            .filter(|(_, cmd)| cmd.as_str() == "bip.toggle")
+            .map(|(k, _)| format!("{k}: "))
+            .collect();
+        let mut warnings = self.platform.bind(bindings, move |command| {
+            self.platform.remember_target();
+            self.emit(Event::Hotkey { id: command })
+        });
+        let shortcut_error = warnings
+            .iter()
+            .find(|w| toggle_keys.iter().any(|prefix| w.starts_with(prefix)))
+            .cloned();
+        if let Some(e) = watch_error {
+            warnings.push(e);
+        }
+        let current = self.current_settings();
+        let switcher_error = self
+            .platform
             .configure_switcher(
-                switcher["enabled"] == true,
-                switcher["window_pictures"] != false,
-                switcher["hide_apps_without_windows"]
-                    .as_str()
-                    .unwrap_or("all"),
+                current.switcher_enabled(),
+                current.switcher_window_pictures(),
+                current.switcher_hide_apps(),
             )
             .err();
-        let enabled = island["enabled"] == true && island["media_keys"] == true;
-        let mut registration = self.diagnostics.lock().unwrap();
+        let enabled = current.island_media_keys();
         registration.switcher_error = switcher_error;
         registration.warnings = warnings;
         registration.shortcut_error = shortcut_error;
-        registration.needs_accessibility = enabled && !Mac.full_access();
+        registration.needs_accessibility = enabled && !self.platform.full_access();
         registration.media_key_error = None;
         if !enabled || registration.needs_accessibility {
             registration.media_keys = None;
         } else if registration.media_keys.is_some() {
-            registration.pause_if_conflicted(|| Mac.check_media_key_conflicts());
+            registration.pause_if_conflicted(|| self.platform.check_media_key_conflicts());
         } else {
-            match Mac.watch_media_keys(move |kind, level, muted| {
+            match self.platform.watch_media_keys(move |kind, level, muted| {
                 let percent = (level * 100.0).round() as u8;
-                self.notify(&format!("level:{kind}:{percent}:{muted}"));
+                self.emit(Event::Level {
+                    channel: kind.into(),
+                    percent,
+                    muted,
+                });
             }) {
                 Ok(guard) => registration.media_keys = Some(guard),
                 Err(e) => registration.media_key_error = Some(e),
@@ -204,56 +234,72 @@ impl Kernel {
 
     pub fn media_keys_visible(&self, visible: bool) {
         let mut registration = self.diagnostics.lock().unwrap();
-        if registration.pause_if_conflicted(|| Mac.check_media_key_conflicts()) {
-            self.notify("media-keys");
+        if registration.pause_if_conflicted(|| self.platform.check_media_key_conflicts()) {
+            self.emit(Event::MediaKeys);
         } else if registration.media_keys.is_some() {
-            Mac.media_keys_visible(visible);
+            self.platform.media_keys_visible(visible);
         }
     }
 
     pub fn update_apps(&self) {
-        let installed = Mac.bundles();
-        let running = Mac.running();
+        let installed = self.platform.bundles();
+        let running = self.platform.running();
         self.catalog
             .write()
             .unwrap()
             .replace_apps(installed, running);
+        self.icons.write().unwrap().clear();
     }
 
-    pub fn reload(&self) -> Result<(), String> {
-        let config = self.catalog.read().unwrap().config();
-        let (filters, pause) = config
-            .and_then(|config| {
-                let mut filters = Filters::from_config(&config.doc)?;
-                let scripts = commands::rows(&self.config);
-                let mut c = self.catalog.write().unwrap();
-                c.apply(&config.doc, scripts)?;
-                filters.enabled = c.preferences["clipboard"]["enabled"] == true;
-                Ok((
-                    filters,
-                    c.preferences["audio"]["pause_on_disconnect"] == true,
-                ))
-            })
-            .inspect_err(|e| self.catalog.write().unwrap().warning = Some(e.clone()))?;
+    fn apply_config(&'static self, config: Config, rescan_scripts: bool) -> Result<(), String> {
+        let scripts = rescan_scripts.then(|| commands::rows(&self.platform, &self.config));
+        let next = {
+            let mut c = self.catalog.write().unwrap();
+            match scripts {
+                Some(cmds) => c.apply(&config, cmds)?,
+                None => c.apply_config(&config)?,
+            }
+        };
+        let mut filters = Filters::from_settings(&next.clipboard)?;
+        *self.settings.write().unwrap() = next.clone();
+        filters.enabled = next.clipboard_enabled();
         self.clipboard.set_filters(filters)?;
-        self.headphones.set_enabled(pause)?;
+        self.headphones
+            .set_enabled(next.audio.pause_on_disconnect)?;
         self.power.refresh(self)?;
         crate::island::configure_agents(self)
     }
 
+    pub fn reload(&'static self) -> Result<(), String> {
+        let config = self
+            .catalog
+            .read()
+            .unwrap()
+            .config()
+            .inspect_err(|e| self.catalog.write().unwrap().warning = Some(e.clone()))?;
+        self.apply_config(config, true)
+            .inspect_err(|e| self.catalog.write().unwrap().warning = Some(e.clone()))
+    }
+
+    /// Edit a single setting in place and propagate it once across all kernel services.
+    pub fn edit(&'static self, section: &str, key: &str, value: Value) -> Result<(), String> {
+        let config = self
+            .catalog
+            .read()
+            .unwrap()
+            .write_setting(section, key, value)?;
+        self.apply_config(config, false)
+            .inspect_err(|e| self.catalog.write().unwrap().warning = Some(e.clone()))
+    }
+
     pub fn settings(&self) -> Value {
         let c = self.catalog.read().unwrap();
-        let mut sources = json!({});
-        if let Ok(config) = c.config() {
-            for (section, table) in config.doc.iter() {
-                if let Some(table) = table.as_table_like() {
-                    for (key, _) in table.iter() {
-                        let path = config.source(section, key);
-                        sources[format!("{section}.{key}")] =
-                            json!(path.strip_prefix(&self.config).unwrap_or(&path));
-                    }
-                }
-            }
+        let mut sources = serde_json::Map::with_capacity(c.sources.len());
+        for ((section, key), path) in &c.sources {
+            sources.insert(
+                format!("{section}.{key}"),
+                json!(path.strip_prefix(&self.config).unwrap_or(path)),
+            );
         }
         let sites: serde_json::Map<_, _> = crate::catalog::SITES
             .iter()
@@ -261,19 +307,19 @@ impl Kernel {
             .collect();
         let registration = self.diagnostics.lock().unwrap();
         json!({
-            "values": c.preferences, "sites": sites, "sources": sources, "warning": c.warning,
+            "values": &c.settings, "sites": sites, "sources": sources, "warning": c.warning,
             "files": c.files.is_some(), "bindings": registration.warnings,
             "shortcutError": registration.shortcut_error, "currency": c.calc.currency,
             "needsAccessibility": registration.needs_accessibility,
             "mediaKeyError": registration.media_key_error,
             "switcherError": registration.switcher_error,
-            "screenAccess": Mac.screen_access(),
+            "screenAccess": self.platform.screen_access(),
             "headphones": self.headphones.status().ok(),
         })
     }
 
     pub fn search(&self, query: &str) -> Vec<Row> {
-        let latin = Mac.latin(query);
+        let latin = self.platform.latin(query);
         self.catalog
             .read()
             .unwrap()
@@ -285,7 +331,7 @@ impl Kernel {
             return Ok(vec![]);
         };
         source.subscribe(&self.sender);
-        let mut rows = source.query(query, Mac.latin(query).as_deref(), browse, hidden)?;
+        let mut rows = source.query(query, self.platform.latin(query).as_deref(), browse, hidden)?;
         for row in &mut rows {
             row.actions.extend([
                 "open-with",
@@ -331,31 +377,32 @@ impl Kernel {
         token: Option<&str>,
         output: &mut dyn FnMut(&[u8]),
     ) -> Result<Outcome, String> {
-        let (row, preferences) = {
-            let catalog = self.catalog.read().unwrap();
-            let row = catalog
-                .find(id)
-                .filter(|r| r.actions.contains(&"run"))
-                .ok_or("Command unavailable")?;
-            (row, catalog.preferences.clone())
-        };
+        let row = self
+            .catalog
+            .read()
+            .unwrap()
+            .find(id)
+            .filter(|r| r.actions.contains(&"run"))
+            .ok_or("Command unavailable")?;
+        let settings = self.current_settings();
         let active = std::cell::Cell::new(false);
         let started = || {
-            if preferences["island"]["enabled"] == true {
+            if settings.island_enabled() {
                 let update = json!({"method":"island.push", "id":id, "title":row.label});
-                active.set(crate::island::dispatch(self, update).is_ok());
+                active.set(api::dispatch(self, update).is_ok());
             }
         };
         let context = commands::Context {
             config_dir: &self.config,
-            data_dir: &self.data,
-            preferences: &preferences,
+            state_db: &self.state_db,
+            settings: &settings,
             started: &started,
+            confirmations: &self.confirmations,
         };
-        let result = commands::run(&Mac, context, &row.target, args, token, output);
+        let result = commands::run(&self.platform, context, &row.target, args, token, output);
         if active.get() {
             let status = if result.is_ok() { "Finished" } else { "Failed" };
-            let _ = crate::island::dispatch(
+            let _ = api::dispatch(
                 self,
                 json!({"method":"island.end", "id":id, "title":format!("{status}: {}", row.label)}),
             );
@@ -379,8 +426,12 @@ impl Kernel {
         }
         if row.kind == "Quicklink" && row.target.contains("{clipboard}") {
             if action == "open-with" && args.is_empty() {
-                return commands::open_with(&Mac, &row.target.replace("{clipboard}", ""), args)
-                    .map(Some);
+                return commands::open_with(
+                    &self.platform,
+                    &row.target.replace("{clipboard}", ""),
+                    args,
+                )
+                .map(Some);
             }
             if matches!(action, "open" | "open-with" | "link") {
                 let url =
@@ -391,8 +442,8 @@ impl Kernel {
                 } else {
                     "Open"
                 };
-                if let Some(prompt) = commands::confirm(
-                    &Mac,
+                if let Some(prompt) = self.confirmations.confirm(
+                    &self.platform,
                     token,
                     (&row.id, &row.target, action, args),
                     format!("{verb} {destination} with the current clipboard text?"),
@@ -403,14 +454,14 @@ impl Kernel {
             }
         }
         match action {
-            "link" => Mac.write(&[vec![(
+            "link" => self.platform.write(&[vec![(
                 "public.utf8-plain-text".into(),
                 row.target.into_bytes(),
             )]])?,
             "delete-link" => {
                 let name = row.id.strip_prefix("link:").ok_or("Invalid quicklink")?;
-                if let Some(prompt) = commands::confirm(
-                    &Mac,
+                if let Some(prompt) = self.confirmations.confirm(
+                    &self.platform,
                     token,
                     (action, name, &row.target),
                     format!("Remove the quicklink “{name}”?"),
@@ -418,34 +469,38 @@ impl Kernel {
                     return Ok(Some(prompt));
                 }
                 let built_in = crate::catalog::SITES.iter().any(|s| s.0 == name);
-                self.catalog.write().unwrap().edit(
+                let mut catalog = self.catalog.write().unwrap();
+                catalog.edit(
                     "quicklinks",
                     name,
                     if built_in { json!("") } else { Value::Null },
                 )?;
+                *self.settings.write().unwrap() = catalog.settings.clone();
             }
-            "favorite" | "unfavorite" => self
-                .catalog
-                .write()
-                .unwrap()
-                .set_favorite(&row.id, action == "favorite")?,
-            "move-up" | "move-down" => self
-                .catalog
-                .write()
-                .unwrap()
-                .move_favorite(&row.id, if action == "move-up" { -1 } else { 1 })?,
-            "exclude" => self
-                .catalog
-                .write()
-                .unwrap()
-                .edit("hidden", &row.id, json!(true))?,
+            "favorite" | "unfavorite" => {
+                let mut catalog = self.catalog.write().unwrap();
+                catalog.set_favorite(&row.id, action == "favorite")?;
+                *self.settings.write().unwrap() = catalog.settings.clone();
+            }
+            "move-up" | "move-down" => {
+                let mut catalog = self.catalog.write().unwrap();
+                catalog.move_favorite(&row.id, if action == "move-up" { -1 } else { 1 })?;
+                *self.settings.write().unwrap() = catalog.settings.clone();
+            }
+            "exclude" => {
+                let mut catalog = self.catalog.write().unwrap();
+                catalog.edit("hidden", &row.id, json!(true))?;
+                *self.settings.write().unwrap() = catalog.settings.clone();
+            }
             "forget" => self.catalog.write().unwrap().forget(&row.id)?,
             "hide" | "quit-app" | "force-quit" | "restart-app" => {
-                Mac.app_action(&row.id, action)?
+                self.platform.app_action(&row.id, action)?
             }
-            "contents" => Mac.open(&format!("{}/Contents", row.target), false)?,
+            "contents" => self
+                .platform
+                .open(&format!("{}/Contents", row.target), false)?,
             "open" | "reveal" => {
-                Mac.open(&row.target, action == "reveal")?;
+                self.platform.open(&row.target, action == "reveal")?;
                 if row.id.starts_with("file:") {
                     let source = self.catalog.read().unwrap().files.clone();
                     if let Some(source) = source {
@@ -455,32 +510,228 @@ impl Kernel {
                     self.catalog.write().unwrap().picked(&row.id, query)?;
                 }
             }
-            "open-with" => return commands::open_with(&Mac, &row.target, args).map(Some),
+            "open-with" => return commands::open_with(&self.platform, &row.target, args).map(Some),
             "edit" | "quick-look" | "duplicate" | "terminal" | "trash" | "info" | "uninstall"
             | "copy-file" | "paste-file" | "share" => {
-                return commands::file_action(&Mac, action, &row.target, token).map(Some);
+                return commands::file_action(
+                    &self.platform,
+                    &self.confirmations,
+                    action,
+                    &row.target,
+                    token,
+                )
+                .map(Some);
             }
             _ => return Err("Unknown action".into()),
         }
         Ok(None)
     }
-}
 
-pub fn preview(row: Row) -> Result<Value, String> {
-    let path = Path::new(&row.target);
-    let info = fs::metadata(path).map_err(|e| e.to_string())?;
-    let kind = if info.is_dir() {
-        "Folder"
-    } else {
-        path.extension().and_then(|e| e.to_str()).unwrap_or("File")
-    };
-    let zone = Mac.zone();
-    let date = |d: std::io::Result<std::time::SystemTime>| {
-        bip_calc::local_date(time::OffsetDateTime::from(d.ok()?).unix_timestamp(), &zone)
-    };
-    Ok(
-        json!({"kind":kind,"size":(!info.is_dir()).then_some(info.len()),"created":date(info.created()),"modified":date(info.modified()),"icon":Mac.icon(path)}),
-    )
+    pub fn preview(&self, row: Row) -> Result<Value, String> {
+        let path = Path::new(&row.target);
+        let info = fs::metadata(path).map_err(|e| e.to_string())?;
+        let kind = if info.is_dir() {
+            "Folder"
+        } else {
+            path.extension().and_then(|e| e.to_str()).unwrap_or("File")
+        };
+        let zone = self.platform.zone();
+        let date = |d: std::io::Result<std::time::SystemTime>| {
+            let seconds = chrono::DateTime::<chrono::Utc>::from(d.ok()?).timestamp();
+            bip_calc::local_date(seconds, &zone)
+        };
+        Ok(json!({
+            "kind": kind,
+            "size": (!info.is_dir()).then_some(info.len()),
+            "created": date(info.created()),
+            "modified": date(info.modified()),
+            "icon": self.platform.icon(path),
+        }))
+    }
+
+    pub fn icon(&self, id: &str) -> Option<String> {
+        let path = self.catalog.read().unwrap().icon_path(id)?;
+        if let Some(cached) = self.icons.read().unwrap().get(&path) {
+            return cached.clone();
+        }
+        let rendered = self.platform.icon(&path);
+        self.icons.write().unwrap().insert(path, rendered.clone());
+        rendered
+    }
+
+    pub fn toggle_app(&self, id: &str) -> Result<(), String> {
+        self.platform.app_action(id, "toggle")
+    }
+
+    pub fn open_provider(&self, name: &str) -> Result<(), String> {
+        let target = match name {
+            "codex" => "https://chatgpt.com/codex/settings/usage",
+            "antigravity" => "https://antigravity.google.com/",
+            "settings" => self.config.to_str().ok_or("Invalid directory")?,
+            "lock-screen" => "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension",
+            "audio" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
+            "accessibility" => return self.platform.request_access(),
+            "screen-recording" => {
+                if !self.platform.screen_access() {
+                    self.platform.request_screen_access();
+                }
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            "reveal-bip" => return self.platform.reveal_app(),
+            _ => return Err("Unknown provider".into()),
+        };
+        self.platform.open(target, false)
+    }
+
+    pub fn widget(&self, source: &str) -> Result<Value, String> {
+        if source == "media" {
+            self.platform.media()
+        } else {
+            self.platform.limits(source)
+        }
+    }
+
+    pub fn control_media(&self, action: &str) -> Result<(), String> {
+        self.platform.control(action)
+    }
+
+    pub fn emoji(&self, query: &str) -> Result<Vec<(Row, Option<String>)>, String> {
+        crate::emoji::search(&self.platform, &self.state_db, query)
+    }
+
+    pub fn customize_emoji(&self, symbol: &str, action: &str, text: &str) -> Result<(), String> {
+        crate::emoji::customize(&self.state_db, symbol, action, text)
+    }
+
+    pub fn calculations(&self, query: &str) -> Result<Vec<Row>, String> {
+        self.calculator.history(&self.data, query)
+    }
+
+    pub fn remember_calculation(&self, query: &str, answer: &str) -> Result<(), String> {
+        self.calculator.record(&self.data, query, answer)
+    }
+
+    pub fn refresh_rates(&self, force: bool) -> Result<(), String> {
+        let rates = self.calculator.rates(&self.platform, &self.data, force)?;
+        self.catalog.write().unwrap().calc.rates = rates;
+        Ok(())
+    }
+
+    pub fn audio_action(&self, action: &str, id: &str, value: u16) -> Result<Value, String> {
+        let device = || id.parse().map_err(|_| "Invalid output");
+        match action {
+            "adjusted" => return Ok(json!(self.mixer.adjusted()?)),
+            "snapshot" => {}
+            "output" => self.mixer.set_output(device()?)?,
+            "volume" => self.mixer.set_volume(device()?, value)?,
+            "mute" => self.mixer.set_muted(device()?, value != 0)?,
+            "app-volume" => self.mixer.set_app_volume(id, value)?,
+            "app-mute" => self.mixer.set_app_muted(id, value != 0)?,
+            "reset" => self.mixer.reset_app(id)?,
+            "restore-speakers" => {
+                self.headphones.restore()?;
+                self.emit(Event::Headphones);
+                return Ok(Value::Null);
+            }
+            _ => return Err("Unknown volume action".into()),
+        }
+        if action != "snapshot" {
+            self.emit(Event::Audio);
+        }
+        Ok(json!(self.mixer.snapshot()?))
+    }
+
+    pub fn write_text(&self, text: String, paste: bool) -> Result<String, String> {
+        self.platform
+            .write(&[vec![("public.utf8-plain-text".into(), text.into_bytes())]])?;
+        Ok(if paste {
+            self.platform.paste().err().unwrap_or_default()
+        } else {
+            self.emit(Event::Copied);
+            String::new()
+        })
+    }
+
+    pub fn clipboard_action(
+        &'static self,
+        action: &str,
+        id: i64,
+        query: &str,
+        kind: &str,
+    ) -> Result<Value, String> {
+        let clip = &self.clipboard;
+        match action {
+            "status" => {
+                let mut status = json!(clip.status()?);
+                status["bytes"] = json!(clip.disk_usage()?);
+                return Ok(status);
+            }
+            "search" => {
+                return Ok(json!(clip.search(
+                    query,
+                    (!kind.is_empty()).then_some(kind),
+                    100
+                )?));
+            }
+            "enable" | "disable" => {
+                let enabled = action == "enable";
+                if !enabled {
+                    clip.stop()?;
+                }
+                self.edit("clipboard", "enabled", json!(enabled))?;
+                if enabled {
+                    clip.start()?;
+                }
+            }
+            "pin" | "unpin" => clip.pin(id, action == "pin")?,
+            "request" => self.platform.request_pasteboard_access()?,
+            "delete" => clip.delete(id)?,
+            "delete-range" => {
+                return Ok(json!(format!(
+                    "Deleted {} items",
+                    clip.delete_range(query)?
+                )));
+            }
+            "edit" => clip.edit(id, query)?,
+            "rename" => clip.rename(id, query)?,
+            "text" => return Ok(json!(clip.text(id)?)),
+            "paste-plain" => return Ok(json!(clip.paste_plain(id)?)),
+            "paste-png" => return Ok(json!(clip.paste_png(id)?)),
+            "copy-image-text" => return Ok(json!(clip.copy_image_text(id, &self.platform)?)),
+            "open" | "reveal" | "quick-look" | "share" => {
+                clip.open_entry(id, action, &self.platform)?
+            }
+            "copy" | "paste" => {
+                let warning = clip.restore(id, action == "paste")?;
+                if action == "copy" {
+                    self.emit(Event::Copied);
+                }
+                return Ok(json!(warning));
+            }
+            "permissions" => self.platform.open(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard",
+                false,
+            )?,
+            _ => return Err("Unknown clipboard action".into()),
+        }
+        Ok(json!(""))
+    }
+
+    pub fn cleaning_action(&self, action: &str) -> Result<Value, String> {
+        match action {
+            "start" => {
+                self.cleaning.start(self.platform.clone())?;
+            }
+            "stop" => self.cleaning.stop(),
+            "status" => {}
+            _ => return Err("Unknown cleaning action".into()),
+        }
+        Ok(json!(self.cleaning.status()))
+    }
+
+    pub fn login_status(&self) -> LoginStatus {
+        self.platform.login_status()
+    }
 }
 
 pub fn tones(symbol: &str) -> Vec<String> {

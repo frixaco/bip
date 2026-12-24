@@ -5,6 +5,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+use crate::catalog::now;
 use bip_platform::{
     Desktop,
     commands::Commands,
@@ -15,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, mpsc},
     thread,
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use store::Store;
 
@@ -53,13 +54,6 @@ struct State {
     watcher: Option<mpsc::Sender<()>>,
     count: Option<isize>,
     warning: Option<String>,
-}
-
-fn now() -> i64 {
-    SystemTime::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_secs() as i64
 }
 
 fn message(e: impl std::fmt::Display) -> String {

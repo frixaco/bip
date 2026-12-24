@@ -51,7 +51,8 @@ struct Session {
     worker: JoinHandle<()>,
 }
 
-static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+#[derive(Default)]
+pub struct Cleaner(Mutex<Option<Session>>);
 
 impl Session {
     fn status(&self) -> Status {
@@ -68,75 +69,77 @@ impl Session {
     }
 }
 
-/// Call on an explicit user action. The overlay must be ready to intercept clicks.
-pub fn start(platform: impl InputGuard) -> Result<Status, String> {
-    platform.check_start()?;
-    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.as_ref().is_some_and(|s| !s.worker.is_finished()) {
-        return Err("Cleaning mode is already running".into());
-    }
+impl Cleaner {
+    /// Call on an explicit user action. The overlay must be ready to intercept clicks.
+    pub fn start(&self, platform: impl InputGuard) -> Result<Status, String> {
+        platform.check_start()?;
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|s| !s.worker.is_finished()) {
+            return Err("Cleaning mode is already running".into());
+        }
 
-    let (stop, cancel) = mpsc::channel();
-    let (ready, started) = mpsc::channel();
-    let report = Arc::new(Report::default());
-    let output = report.clone();
-    let worker = thread::Builder::new()
-        .name("cleaning".into())
-        .spawn(move || {
-            let start = Instant::now();
-            let mut escapes = Escapes::default();
-            let result = platform.run(&mut |input| {
-                if cancel.try_recv() != Err(mpsc::TryRecvError::Empty) {
-                    return false;
+        let (stop, cancel) = mpsc::channel();
+        let (ready, started) = mpsc::channel();
+        let report = Arc::new(Report::default());
+        let output = report.clone();
+        let worker = thread::Builder::new()
+            .name("cleaning".into())
+            .spawn(move || {
+                let start = Instant::now();
+                let mut escapes = Escapes::default();
+                let result = platform.run(&mut |input| {
+                    if cancel.try_recv() != Err(mpsc::TryRecvError::Empty) {
+                        return false;
+                    }
+                    let keep = escapes.advance(input, start.elapsed());
+                    output.progress.store(escapes.count, Ordering::Relaxed);
+                    keep && (input != Input::Ready || ready.send(()).is_ok())
+                });
+                if let Err(message) = result {
+                    let _ = output.warning.set(message);
                 }
-                let keep = escapes.advance(input, start.elapsed());
-                output.progress.store(escapes.count, Ordering::Relaxed);
-                keep && (input != Input::Ready || ready.send(()).is_ok())
-            });
-            if let Err(message) = result {
-                let _ = output.warning.set(message);
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    let session = Session {
-        stop,
-        report,
-        worker,
-    };
-    if started.recv_timeout(Duration::from_secs(2)).is_err() {
-        // Dropping both channels cancels even a late installation, before filtering.
-        return Err(session
-            .report
-            .warning
-            .get()
-            .cloned()
-            .unwrap_or_else(|| "The cleaning input guard did not start".into()));
+            })
+            .map_err(|e| e.to_string())?;
+        let session = Session {
+            stop,
+            report,
+            worker,
+        };
+        if started.recv_timeout(Duration::from_secs(2)).is_err() {
+            // Dropping both channels cancels even a late installation, before filtering.
+            return Err(session
+                .report
+                .warning
+                .get()
+                .cloned()
+                .unwrap_or_else(|| "The cleaning input guard did not start".into()));
+        }
+        let status = session.status();
+        *slot = Some(session);
+        Ok(status)
     }
-    let status = session.status();
-    *slot = Some(session);
-    Ok(status)
-}
 
-/// Idempotent. Do not dismiss the overlay until the tap has been removed.
-pub fn stop() {
-    let mut slot = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(session) = slot.take() {
-        let _ = session.stop.send(());
-        let _ = session.worker.join();
+    /// Idempotent. Do not dismiss the overlay until the tap has been removed.
+    pub fn stop(&self) {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = slot.take() {
+            let _ = session.stop.send(());
+            let _ = session.worker.join();
+        }
     }
-}
 
-pub fn status() -> Status {
-    SESSION
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(Session::status)
-        .unwrap_or_default()
-}
+    pub fn status(&self) -> Status {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(Session::status)
+            .unwrap_or_default()
+    }
 
-pub fn progress() -> u8 {
-    status().progress
+    pub fn progress(&self) -> u8 {
+        self.status().progress
+    }
 }
 
 #[cfg(test)]

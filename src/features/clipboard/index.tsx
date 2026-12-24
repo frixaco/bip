@@ -2,9 +2,9 @@ import { Image, Scroll, Text, View, cleanup, computed, effect, keymap, resource,
 import { AlertDialog, Button, Command, Dialog, Input, type CommandItem, type CommandRef } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
-import { ActionPanel, Footer } from "./index";
-import { Control } from "./Controls";
-import { compactRow, searchBar, searchText } from "./tokens";
+import { ActionPanel, BackButton, Footer } from "../../ui";
+import { Control } from "../../ui/Controls";
+import { compactRow, searchBar, searchText } from "../../ui/tokens";
 
 type Status = {
   enabled: boolean; consented: boolean; always_allowed: boolean; running: boolean;
@@ -24,13 +24,6 @@ const ranges: Record<string, string> = {
 };
 const filter = { id: "filter", label: "Filter by Type…", shortcut: "mod+p" };
 const refresh = { id: "refresh", label: "Check Again", shortcut: "mod+r" };
-
-function Back(p: { back: () => void }) {
-  return <Button testID="history-back" accessibilityLabel="Back" onPress={p.back}
-    class="size-8 items-center justify-center rounded-lg hover:bg-keycap focus-visible:bg-accent">
-    <Text class="text-xl text-muted-foreground">←</Text>
-  </Button>;
-}
 
 function label(entry: Entry) {
   if (entry.name) return entry.name;
@@ -136,7 +129,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
   const message = signal<{ text: string; id?: number }>();
   const prompted = signal(false);
   const status = resource(() => Bip.clipboard("status", 0, "", "") as Promise<Status>);
-  currentWindow().on("focusChange", ({ focused }) => { if (focused) status.refetch(); });
+  cleanup(currentWindow().on("focusChange", ({ focused }) => { if (focused) status.refetch(); }));
 
   // First use and refocus only check metadata. Reading the pasteboard and enabling capture are separate choices.
   const searchParams = computed(() => {
@@ -302,7 +295,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       <If when={searchParams()} else={
         <View class="flex-1" testID="history-setup">
           <View class={searchBar}>
-            <Back back={p.back} />
+            <BackButton id="history-back" back={p.back} />
             <Text class="text-[19px] text-foreground">Clipboard History</Text>
           </View>
           <View class="flex-1 justify-center px-16 gap-3">
@@ -328,7 +321,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
           searchAccessibilityLabel="Search clipboard history" placeholder="Search clipboard history…" class="flex-1"
           filterable={false} loading={entries.loading()} query={query()} onQueryChange={e => change(e.query)}
           searchBarClass={searchBar} searchClass={searchText} itemClass={compactRow} listClass="flex-1 w-1/2 px-[9px] py-3"
-          searchPrefix={<Back back={p.back} />}
+          searchPrefix={<BackButton id="history-back" back={p.back} />}
           searchSuffix={<Button testID="history-filter" accessibilityLabel={`Filter by type: ${kinds[kind()]}`} onPress={() => run("filter")}
             class="px-2 h-8 rounded-lg justify-center hover:bg-keycap focus-visible:bg-accent" classList={{ "bg-accent": !!kind() }}>
             <Text class="text-[13px] text-muted-foreground">{`${kinds[kind()]}  ${keymap.label(filter.shortcut)}`}</Text>

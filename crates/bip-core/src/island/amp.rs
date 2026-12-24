@@ -1,99 +1,71 @@
 //! Amp sends snapshots, not events. Only an observed transition can finish
 //! an activity; missing fields, a lost connection and idle startup cannot.
-use crate::kernel::{Kernel, kernel};
-use bip_platform::{
-    Mac,
-    island::{Agents, IslandDisplay},
-};
+use crate::{api::Event, config::Settings, kernel::Kernel};
+use bip_platform::Platform;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const THREADS: &str = "https://ampcode.com/threads/";
-static FEED: Mutex<Feed> = Mutex::new(Feed(Vec::new()));
 
-fn enabled(prefs: &Value) -> bool {
-    prefs["island"]["enabled"] == true && prefs["island"]["agents"] == true
-}
-
-fn lifetime(prefs: &Value) -> Duration {
-    let text = prefs["island"]["finished_for"].as_str().unwrap_or("5s");
-    let units = [
-        ("ms", 1),
-        ("s", 1000),
-        ("m", 60_000),
-        ("h", 3_600_000),
-        ("d", 86_400_000),
-    ];
-    let ms = units.into_iter().find_map(|(unit, scale)| {
-        text.strip_suffix(unit)?
-            .parse::<u64>()
-            .ok()?
-            .checked_mul(scale)
-    });
-    Duration::from_millis(ms.unwrap_or(5000))
-}
+#[derive(Default)]
+pub struct AmpFeed(Mutex<Feed>);
 
 /// Call after loading the catalog and on settings reload, outside its lock.
-pub fn configure_agents(k: &Kernel) -> Result<(), String> {
-    let active = enabled(
-        &k.catalog
-            .read()
-            .map_err(|_| "Catalog unavailable")?
-            .preferences,
-    ) && Mac.interactive();
-    Mac.watch_amp(active, update)?;
+pub fn configure_agents<P: Platform>(k: &'static Kernel<P>) -> Result<(), String> {
+    let active = k.current_settings().island_agents_enabled() && k.platform.interactive();
+    k.platform
+        .watch_amp(active, move |line| k.amp.update(k, line))?;
     if !active {
-        let mut feed = FEED.lock().map_err(|_| "Amp unavailable")?;
+        let mut feed = k.amp.0.lock().map_err(|_| "Amp unavailable")?;
         if !feed.0.is_empty() {
             feed.0.clear();
-            k.notify("island");
+            k.emit(Event::Island);
         }
     }
     Ok(())
 }
 
-fn update(line: Option<&[u8]>) {
-    let Ok(k) = kernel() else { return };
-    let Ok(catalog) = k.catalog.read() else {
-        return;
-    };
-    let prefs = &catalog.preferences;
-    if enabled(prefs)
-        && let Ok(mut feed) = FEED.lock()
-        && feed.apply(line, Instant::now(), prefs, |waiting| {
-            Mac.agent_sound(waiting)
-        })
-    {
-        k.notify("island");
+impl AmpFeed {
+    fn update<P: Platform>(&self, k: &Kernel<P>, line: Option<&[u8]>) {
+        let settings = k.current_settings();
+        if settings.island_agents_enabled()
+            && let Ok(mut feed) = self.0.lock()
+            && feed.apply(line, Instant::now(), &settings, |waiting| {
+                k.platform.agent_sound(waiting)
+            })
+        {
+            k.emit(Event::Island);
+        }
     }
-}
 
-pub(super) fn append(
-    items: &mut Vec<Value>,
-    front: Option<&str>,
-    prefs: &Value,
-) -> Result<(), String> {
-    if enabled(prefs) {
-        let mut feed = FEED.lock().map_err(|_| "Amp unavailable")?;
-        feed.expire(Instant::now(), prefs);
-        feed.append(items, front);
+    pub(super) fn append(
+        &self,
+        items: &mut Vec<Value>,
+        front: Option<&str>,
+        settings: &Settings,
+    ) -> Result<(), String> {
+        if settings.island_agents_enabled() {
+            let mut feed = self.0.lock().map_err(|_| "Amp unavailable")?;
+            feed.expire(Instant::now(), settings);
+            feed.append(items, front);
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-pub(super) fn source(id: &str, prefs: &Value) -> Result<String, String> {
-    let mut feed = FEED.lock().map_err(|_| "Amp unavailable")?;
-    feed.expire(Instant::now(), prefs);
-    if enabled(prefs)
-        && let Some(url) = feed.source(id)
-    {
-        return Ok(url);
+    pub(super) fn source(&self, id: &str, settings: &Settings) -> Result<String, String> {
+        let mut feed = self.0.lock().map_err(|_| "Amp unavailable")?;
+        feed.expire(Instant::now(), settings);
+        if settings.island_agents_enabled()
+            && let Some(url) = feed.source(id)
+        {
+            return Ok(url);
+        }
+        Err("Amp thread no longer available".into())
     }
-    Err("Amp thread no longer available".into())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,8 +100,8 @@ fn identity(row: &Value) -> Option<&str> {
 struct Feed(Vec<Thread>);
 
 impl Feed {
-    fn expire(&mut self, now: Instant, prefs: &Value) {
-        let ttl = lifetime(prefs);
+    fn expire(&mut self, now: Instant, settings: &Settings) {
+        let ttl = settings.island_finished_for();
         self.0
             .retain(|t| !matches!(t.phase, Finished(at) if now.duration_since(at) >= ttl));
     }
@@ -138,11 +110,11 @@ impl Feed {
         &mut self,
         line: Option<&[u8]>,
         now: Instant,
-        prefs: &Value,
+        settings: &Settings,
         mut sound: impl FnMut(bool),
     ) -> bool {
         let len = self.0.len();
-        self.expire(now, prefs);
+        self.expire(now, settings);
         let Some(line) = line else {
             self.0.retain(|t| t.phase != Working);
             return len != self.0.len();
@@ -183,7 +155,7 @@ impl Feed {
                     None => continue,
                 },
             };
-            if Some(phase) != prior && phase != Working && prefs["sounds"]["agents"] != false {
+            if Some(phase) != prior && phase != Working && settings.agent_sounds_enabled() {
                 sound(phase == Waiting);
             }
             let title = row["title"]
@@ -248,12 +220,17 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn settings(v: Value) -> Settings {
+        serde_json::from_value(v).unwrap_or_default()
+    }
 
     #[test]
     fn sparse_snapshots_finish_only_once_and_do_not_extend_the_deadline() {
         let mut feed = Feed::default();
         let start = Instant::now();
-        let prefs = json!({});
+        let prefs = Settings::default();
         let mut alerts = vec![];
         let fixture = r#"{"threads":[{},null,{"id":"T-idle","working":false}]}
 {"threads":[{"id":"T-a","title":"Check","working":true,"url":"file:///invalid"}]}
@@ -303,7 +280,7 @@ not JSON
         let mut feed = Feed::default();
         let now = Instant::now();
         let mut alerts = vec![];
-        let prefs = json!({"island":{"finished_for":"300ms"}});
+        let prefs = settings(json!({"island":{"finished_for":"300ms"}}));
         let waiting = br#"{"threads":[{"id":"T-one","working":true},{"id":"T-two","working":false,"status":"awaiting_approval"}]}"#;
         for _ in 0..2 {
             feed.apply(Some(waiting), now, &prefs, |w| alerts.push(w));
@@ -331,10 +308,10 @@ not JSON
 
     #[test]
     fn opt_in_is_separate_from_sounds_and_only_known_ids_are_openable() {
-        let prefs = json!({"island":{"enabled":true,"agents":true},"sounds":{"agents":false}});
-        assert!(enabled(&prefs));
-        assert!(!enabled(&json!({"island":{"enabled":true}})));
-        assert!(!enabled(&json!({"island":{"enabled":false,"agents":true}})));
+        let prefs = settings(json!({"island":{"enabled":true,"agents":true},"sounds":{"agents":false}}));
+        assert!(prefs.island_agents_enabled());
+        assert!(!settings(json!({"island":{"enabled":true}})).island_agents_enabled());
+        assert!(!settings(json!({"island":{"enabled":false,"agents":true}})).island_agents_enabled());
         let mut feed = Feed::default();
         let now = Instant::now();
         let fixture = r#"[{"id":"T-../x","working":true},{"url":"https://ampcode.com.evil.test/threads/T-fake","working":true},{"url":"https://ampcode.com/threads/T-safe","working":true}]
@@ -354,12 +331,13 @@ not JSON
     fn disconnect_does_not_turn_stale_work_into_a_completion() {
         let mut feed = Feed::default();
         let now = Instant::now();
+        let prefs = Settings::default();
         for line in [
             Some(br#"[{"id":"T-a","working":true}]"#.as_slice()),
             None,
             Some(br#"[{"id":"T-a","working":false}]"#),
         ] {
-            feed.apply(line, now, &Value::Null, |_| panic!("no transition"));
+            feed.apply(line, now, &prefs, |_| panic!("no transition"));
         }
         assert!(feed.0.is_empty());
     }

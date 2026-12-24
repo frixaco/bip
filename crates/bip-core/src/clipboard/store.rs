@@ -8,7 +8,6 @@ use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -29,17 +28,10 @@ impl Store {
     pub fn open(data: &Path) -> Result<Self> {
         let root = data.join("clipboard");
         let images = root.join("images");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&images)?;
+        crate::store::create_private_dir(&images)?;
         let path = root.join("history.sqlite3");
-        fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&path)?;
-        let db = Connection::open(path)?;
+        crate::store::open_private_append(&path)?;
+        let mut db = Connection::open(path)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         match version {
@@ -66,7 +58,7 @@ impl Store {
                 PRAGMA user_version=1;
                 COMMIT;",
             )?,
-            1 | 2 => (),
+            1..=3 => (),
             _ => return Err("Unsupported clipboard history schema".into()),
         }
         // Names are sparse. Keep the original full-text index intact during migration.
@@ -78,6 +70,29 @@ impl Store {
                 PRAGMA user_version=2;
                 COMMIT;",
             )?;
+        }
+        if version < 3 {
+            let has_col: bool = db
+                .prepare("SELECT 1 FROM pragma_table_info('entries') WHERE name='has_png'")?
+                .exists([])?;
+            let tx = db.transaction()?;
+            if !has_col {
+                tx.execute(
+                    "ALTER TABLE entries ADD COLUMN has_png INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
+            tx.execute(
+                "UPDATE entries SET has_png = (
+                    kind='image' AND NOT EXISTS(
+                        SELECT item FROM formats WHERE entry=entries.id GROUP BY item
+                        HAVING MAX(type IN ('public.png','image/png'))=0
+                    )
+                )",
+                [],
+            )?;
+            tx.pragma_update(None, "user_version", 3)?;
+            tx.commit()?;
         }
         // A crash between SQLite commit/rollback and file cleanup can leave orphan images.
         for dir in fs::read_dir(&images)? {
@@ -130,17 +145,23 @@ impl Store {
             return Ok(());
         }
         let (kind, text, files) = describe(items)?;
+        let has_png = kind == "image"
+            && items.iter().all(|item| {
+                item.iter()
+                    .any(|(ty, _)| ty == "public.png" || ty == "image/png")
+            });
         let preview: String = text.chars().take(2048).collect();
         let tx = self.db.transaction()?;
         tx.execute(
-            "INSERT INTO entries(fingerprint, kind, preview, files, copied, position)
-            VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM entries))",
+            "INSERT INTO entries(fingerprint, kind, preview, files, copied, position, has_png)
+            VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM entries),?)",
             params![
                 fingerprint,
                 kind,
                 preview,
                 serde_json::to_string(&files)?,
-                now
+                now,
+                has_png
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -156,16 +177,11 @@ impl Store {
                     let blob = if let Some(ext) = image_ext(ty) {
                         let name = format!("{i}-{j}.{ext}");
                         if !has_images {
-                            fs::DirBuilder::new().mode(0o700).create(&dir)?;
+                            crate::store::create_private_dir(&dir)?;
                             has_images = true;
                             tx.execute("UPDATE entries SET image=? WHERE id=?", (&name, id))?;
                         }
-                        fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .mode(0o600)
-                            .open(dir.join(name))?
-                            .write_all(bytes)?;
+                        crate::store::create_private_new(&dir.join(name))?.write_all(bytes)?;
                         None
                     } else {
                         Some(bytes)
@@ -363,9 +379,7 @@ impl Store {
         };
         let mut stmt = self.db.prepare_cached(&format!(
             "SELECT id, kind, preview, files, image, copied, pin IS NOT NULL,
-                COALESCE((SELECT name FROM names WHERE entry=id), ''),
-                kind='image' AND NOT EXISTS(SELECT item FROM formats WHERE entry=id GROUP BY item
-                    HAVING MAX(type IN ('public.png','image/png'))=0)
+                COALESCE((SELECT name FROM names WHERE entry=id), ''), has_png
             FROM entries WHERE ({condition} OR id IN (SELECT entry FROM names WHERE instr(folded,?4)>0))
             AND (?2 IS NULL OR kind=?2)
             ORDER BY pin ASC NULLS LAST, position DESC LIMIT ?3"
@@ -450,14 +464,17 @@ impl Store {
     pub fn expire(&self, days: Option<u32>, now: i64) -> Result<()> {
         let Some(days) = days else { return Ok(()) };
         let cutoff = now - i64::from(days) * 86_400;
-        let mut stmt = self
+        let deleted = self
             .db
-            .prepare_cached("SELECT id FROM entries WHERE pin IS NULL AND copied < ?")?;
-        let ids = stmt
-            .query_map([cutoff], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<i64>>>()?;
-        for id in ids {
-            self.delete(id)?;
+            .prepare_cached(
+                "DELETE FROM entries WHERE pin IS NULL AND copied < ? RETURNING id, image IS NOT NULL",
+            )?
+            .query_map([cutoff], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, image) in deleted {
+            if image {
+                self.remove_images(id)?;
+            }
         }
         Ok(())
     }

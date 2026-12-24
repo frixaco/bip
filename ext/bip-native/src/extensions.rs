@@ -66,7 +66,7 @@ fn status(name: &str) -> Status {
         .get(name)
         .cloned()
         .unwrap_or_else(|| Status {
-            disabled: bip_core::kernel::recovery().is_some_and(|state| state.extensions_off),
+            disabled: crate::recovery().is_some_and(|state| state.extensions_off),
             ..Status::default()
         })
 }

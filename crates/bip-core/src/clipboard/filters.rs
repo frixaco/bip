@@ -1,4 +1,4 @@
-use toml_edit::DocumentMut;
+use crate::config::{ClipboardSettings, parse_bytes};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filters {
@@ -27,64 +27,34 @@ impl Default for Filters {
 
 impl Filters {
     /// Do not silently substitute defaults for an invalid privacy or retention rule.
-    pub fn from_config(doc: &DocumentMut) -> Result<Self, String> {
+    pub fn from_settings(s: &ClipboardSettings) -> Result<Self, String> {
         let mut filters = Self::default();
-        let Some(table) = doc.get("clipboard") else {
-            return Ok(filters);
-        };
-        let table = table
-            .as_table_like()
-            .ok_or("Expected a [clipboard] table")?;
-        if let Some(value) = table.get("enabled") {
-            filters.enabled = value
-                .as_bool()
-                .ok_or("Expected a boolean for clipboard.enabled")?;
+        if let Some(enabled) = s.enabled {
+            filters.enabled = enabled;
         }
-        if let Some(value) = table.get("ignore_apps") {
-            let error = "Expected a list of bundle identifiers for clipboard.ignore_apps";
-            filters.ignore_apps = value
-                .as_array()
-                .ok_or(error)?
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .filter(|id| !id.trim().is_empty())
-                        .map(str::to_owned)
-                        .ok_or(error)
-                })
-                .collect::<Result<_, _>>()?;
+        if let Some(list) = &s.ignore_apps {
+            if list.iter().any(|id| id.trim().is_empty()) {
+                return Err("Expected a list of bundle identifiers for clipboard.ignore_apps".into());
+            }
+            filters.ignore_apps = list.clone();
         }
-        if let Some(value) = table.get("keep") {
-            filters.keep_days = match value.as_str() {
-                Some("forever") => None,
-                Some("1d") => Some(1),
-                Some("3d") => Some(3),
-                Some("1w") => Some(7),
-                Some("2w") => Some(14),
-                Some("1mo") => Some(30),
-                Some("3mo") => Some(90),
-                Some("1y") => Some(365),
+        if let Some(keep) = s.keep.as_deref() {
+            filters.keep_days = match keep {
+                "forever" => None,
+                "1d" => Some(1),
+                "3d" => Some(3),
+                "1w" => Some(7),
+                "2w" => Some(14),
+                "1mo" => Some(30),
+                "3mo" => Some(90),
+                "1y" => Some(365),
                 _ => return Err("Invalid clipboard.keep".into()),
             };
         }
-        if let Some(value) = table.get("max_item") {
-            let size = value
-                .as_str()
-                .ok_or("Expected a size for clipboard.max_item")?;
-            filters.max_item = [
-                ("GB", 1_000_000_000),
-                ("MB", 1_000_000),
-                ("KB", 1_000),
-                ("B", 1),
-            ]
-            .iter()
-            .find_map(|(unit, scale)| {
-                size.strip_suffix(unit)?
-                    .parse::<usize>()
-                    .ok()?
-                    .checked_mul(*scale)
-            })
-            .ok_or("Invalid clipboard.max_item")?;
+        if let Some(size) = s.max_item.as_deref() {
+            filters.max_item = parse_bytes(size)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("Invalid clipboard.max_item")?;
         }
         Ok(filters)
     }

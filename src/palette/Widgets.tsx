@@ -1,31 +1,17 @@
-import { Canvas, Image, Scroll, Text, View, computed, effect, keymap, linkedSignal, resource, signal, token, type Resource } from "nsh";
+import { Canvas, Image, Scroll, Text, View, computed, effect, keymap, linkedSignal, signal, token } from "nsh";
 import { Button, Switch, Tooltip } from "nsh/base";
 import { Bip, ExtensionSurface } from "bip-native";
 import { columnAcross, type CardAction } from "../state/cards";
 import { limitLabel, limitStatus, resetTime, usageProviders, type Limit } from "../state/limits";
+import { useLimits, useMedia, type SharedFeed, type Track } from "../state/media";
 import { power, runPower } from "../state/power";
+import { Icon } from "../ui";
 
-type Track = { title: string; artist: string; app: string; playing: boolean; artwork?: string };
 const limitsId = "ai-usage/limits";
 const playerId = "now-playing";
 const powerId = "keep-awake";
 const feedback = "hover:bg-keycap focus-visible:bg-accent active:bg-accent";
 const tip = "max-w-72 rounded-md bg-popover px-2 py-1 text-[12px] text-foreground";
-
-const glyphs = {
-  limits: "M3 12h4v9H3zM10 3h4v18h-4zM17 8h4v13h-4z",
-  music: "M8 5l12-3v14a4 3 0 1 1-2-2.6V7l-8 2v10a4 3 0 1 1-2-2.6z",
-  previous: "M4 4h3v16H4zM20 4v16L7 12z",
-  play: "M6 3v18l15-9z",
-  pause: "M5 4h5v16H5zM14 4h5v16h-5z",
-  next: "M17 4h3v16h-3zM4 4v16l13-8z",
-};
-
-function Glyph(p: { name: keyof typeof glyphs; size: number }) {
-  const svg = () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${glyphs[p.name]}"/></svg>`;
-  return <Image src={`data:image/svg+xml,${encodeURIComponent(svg())}`}
-    style={{ width: p.size, height: p.size, tintColor: token(p.name === "limits" ? "primary" : "foreground") }} />;
-}
 
 function Ring(p: { limit: Limit }) {
   return <Canvas class="size-3.5" draw={(cx, { width }) => {
@@ -46,7 +32,7 @@ function Ring(p: { limit: Limit }) {
 }
 
 function Provider(p: {
-  id: string; name: string; shortcut: string; usage: Resource<Limit[]>; compact: boolean; open: () => void;
+  id: string; name: string; shortcut: string; usage: SharedFeed<Limit[]>; compact: boolean; open: () => void;
 }) {
   const stale = () => !!p.usage.error() && !!p.usage()?.length;
   const status = () => p.usage.loading() ? "Checking…" : limitStatus(p.usage.error());
@@ -114,7 +100,7 @@ function Player(p: { track?: Track; status: string; checking: boolean; toggling:
       class={`flex-1 flex-row items-center ${p.compact ? "gap-1.5 px-2" : "gap-2.5 px-2.5"} ${feedback}`}
       classList={{ "pr-[92px]": !!p.track && !p.compact, "pb-6": !!p.track && p.compact }}>
       <View class={`rounded-lg overflow-hidden bg-keycap items-center justify-center ${p.compact ? "size-7" : "size-10"}`}>
-        <If when={p.track?.artwork} else={<Glyph name="music" size={18} />}>
+        <If when={p.track?.artwork} else={<Icon name="music" size={18} filled />}>
           {src => <Image src={src()} class="size-full" />}
         </If>
       </View>
@@ -131,32 +117,12 @@ function Player(p: { track?: Track; status: string; checking: boolean; toggling:
             disabled={p.toggling && (action() === "pause" || action() === "play")}
             accessibilityLabel={action()[0].toUpperCase() + action().slice(1)}
             class={`w-7 items-center justify-center rounded-lg disabled:opacity-50 ${p.compact ? "h-6" : "h-7"} ${feedback}`}>
-            <Glyph name={action()} size={18} />
+            <Icon name={action()} size={18} filled />
           </Button>
         )}</Each>
       </View>
     )}</If>
   </View>;
-}
-
-function reading<T>(visible: () => boolean, interval: number, load: () => Promise<T>): Resource<T> {
-  const value = resource<boolean, T>(visible, load);
-  effect(() => {
-    if (!visible()) return;
-    const timer = setInterval(() => { if (!value.loading()) value.refetch(); }, interval);
-    return () => clearInterval(timer);
-  });
-  return value;
-}
-
-async function nowPlaying(): Promise<Track | null> {
-  try {
-    return await Bip.widget("media") as Track;
-  } catch (e) {
-    // Keep the idle label stable while polling, just like an active track.
-    if (String(e).includes("No current player")) return null;
-    throw e;
-  }
 }
 
 export function Widgets(p: {
@@ -175,7 +141,7 @@ export function Widgets(p: {
   const selected = computed(() => cards()[p.selected]);
   const hasLimits = computed(() => p.visible && cards().some(c => c.id === limitsId));
   const hasPlayer = computed(() => p.visible && cards().some(c => c.id === playerId));
-  const media = reading(hasPlayer, 3000, nowPlaying);
+  const media = useMedia(hasPlayer);
   const track = () => media.error() ? undefined : media() ?? undefined;
   const checking = () => !track() && media() !== null && media.loading();
   const status = () => checking() ? "Checking…" : media.error() ? "Unavailable" : "Nothing playing";
@@ -183,7 +149,7 @@ export function Widgets(p: {
   const toggling = linkedSignal(() => { track(); return false; });
   const providers = usageProviders.map(provider => ({
     ...provider,
-    usage: reading(() => hasLimits() && p.connect, 180000, () => Bip.widget(provider.id) as Promise<Limit[]>),
+    usage: useLimits(provider.id, () => hasLimits() && p.connect),
   }));
 
   let running = false;
@@ -310,7 +276,7 @@ export function Widgets(p: {
                 <Button testID="widget-enable-limits" accessibilityLabel="Enable AI limits in Settings"
                   class={`flex-1 flex-row items-center gap-2.5 px-2.5 ${feedback}`} onPress={() => press("settings")}>
                   <If when={card().span >= 6}>
-                    <View class="size-10 items-center justify-center rounded-lg bg-accent"><Glyph name="limits" size={20} /></View>
+                    <View class="size-10 items-center justify-center rounded-lg bg-accent"><Icon name="limits" size={20} accent filled /></View>
                   </If>
                   <View class="flex-1">
                     <Text class="text-[14px] font-medium text-foreground">AI limits</Text>

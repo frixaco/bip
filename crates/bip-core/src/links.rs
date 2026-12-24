@@ -1,14 +1,8 @@
 //! External links select a catalog row, never an action, path or approval.
 //! Approved rows still go through the launcher's normal command confirmations.
-use crate::{Row, kernel::Kernel};
-use bip_platform::{Mac, commands::Commands};
-use rusqlite::Connection;
+use crate::{Row, commands::Confirmations, kernel::Kernel, store::StateDb};
+use bip_platform::{Platform, commands::Commands};
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
 
 const LIMIT: usize = 8192;
 const INVALID: &str = "Invalid Bip link";
@@ -113,7 +107,7 @@ impl Link {
 
     // Exclude ranking, favorites and secondary actions. Include the primary
     // action and resolved target, so reusing an id cannot transfer a grant.
-    fn key(&self) -> [u8; 32] {
+    fn key(&self, platform: &impl Commands) -> [u8; 32] {
         let invocation = match self {
             Self::Search { text } => json!(["search", text]),
             Self::Run { row, args } => json!([
@@ -125,7 +119,7 @@ impl Link {
                 args
             ]),
         };
-        Mac.digest(invocation.to_string().as_bytes())
+        platform.digest(invocation.to_string().as_bytes())
     }
 
     fn description(&self) -> String {
@@ -148,81 +142,78 @@ impl Link {
     }
 }
 
-fn grant(data: &Path, key: &[u8], remember: bool) -> rusqlite::Result<bool> {
-    let db = Connection::open(data.join("link-grants.sqlite"))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS grants(invocation BLOB PRIMARY KEY);")?;
-    if remember {
-        db.execute("INSERT OR IGNORE INTO grants VALUES (?1)", [key])?;
-        return Ok(true);
-    }
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM grants WHERE invocation=?1)",
-        [key],
-        |r| r.get(0),
-    )
+fn grant(db: &StateDb, key: &[u8], remember: bool) -> rusqlite::Result<bool> {
+    db.with(|conn| {
+        if remember {
+            conn.execute("INSERT OR IGNORE INTO link_grants VALUES (?1)", [key])?;
+            return Ok(true);
+        }
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM link_grants WHERE invocation=?1)",
+            [key],
+            |r| r.get(0),
+        )
+    })
 }
 
-struct Pending {
-    token: String,
-    key: [u8; 32],
-    issued: Instant,
-}
-
-static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+#[derive(Default)]
+pub struct PendingLink(Confirmations);
 
 /// `check` returns a search, a row to run, or a question. Only the UI answers
 /// with `once:<token>`, `always:<token>` or `cancel:<token>`, never the URL.
-pub fn link(k: &Kernel, url: &str, decision: &str) -> Result<Value, String> {
-    authorize(&k.data, url, decision, |id| k.catalog.read().ok()?.find(id))
+pub fn link<P: Platform>(k: &Kernel<P>, url: &str, decision: &str) -> Result<Value, String> {
+    k.links
+        .authorize(&k.platform, &k.state_db, url, decision, |id| {
+            k.catalog.read().ok()?.find(id)
+        })
 }
 
-fn authorize(
-    data: &Path,
-    url: &str,
-    decision: &str,
-    find: impl FnOnce(&str) -> Option<Row>,
-) -> Result<Value, String> {
-    let mut pending = PENDING.lock().map_err(|_| EXPIRED)?;
-    if decision == "check" {
-        *pending = None;
+impl PendingLink {
+    fn authorize(
+        &self,
+        platform: &impl Commands,
+        db: &StateDb,
+        url: &str,
+        decision: &str,
+        find: impl FnOnce(&str) -> Option<Row>,
+    ) -> Result<Value, String> {
+        if decision == "check" {
+            self.0.clear();
+            let request = parse(url, find)?;
+            if request.screen_only() {
+                return Ok(json!(request));
+            }
+            let key = request.key(platform);
+            if grant(db, &key, false).map_err(|e| e.to_string())? {
+                return Ok(json!(request));
+            }
+            let token = self.0.issue(platform, key);
+            return Ok(json!({"kind":"confirm", "token":token, "message":request.description()}));
+        }
+        let (choice, token) = decision.split_once(':').ok_or(INVALID)?;
+        let (key, fresh) = self.0.take_token(token).ok_or(EXPIRED)?;
+        if choice == "cancel" {
+            return Ok(Value::Null);
+        }
         let request = parse(url, find)?;
-        if request.screen_only() {
-            return Ok(json!(request));
+        if !fresh || key != request.key(platform) {
+            return Err(EXPIRED.into());
         }
-        let key = request.key();
-        if grant(data, &key, false).map_err(|e| e.to_string())? {
-            return Ok(json!(request));
+        match choice {
+            "once" => (),
+            "always" => {
+                grant(db, &key, true).map_err(|e| e.to_string())?;
+            }
+            _ => return Err(INVALID.into()),
         }
-        let token = Mac.confirmation_token();
-        *pending = Some(Pending {
-            token: token.clone(),
-            key,
-            issued: Instant::now(),
-        });
-        return Ok(json!({"kind":"confirm", "token":token, "message":request.description()}));
+        Ok(json!(request))
     }
-    let (choice, token) = decision.split_once(':').ok_or(INVALID)?;
-    let question = pending.take_if(|p| p.token == token).ok_or(EXPIRED)?;
-    if choice == "cancel" {
-        return Ok(Value::Null);
-    }
-    let request = parse(url, find)?;
-    if question.issued.elapsed() >= Duration::from_secs(120) || question.key != request.key() {
-        return Err(EXPIRED.into());
-    }
-    match choice {
-        "once" => (),
-        "always" => {
-            grant(data, &question.key, true).map_err(|e| e.to_string())?;
-        }
-        _ => return Err(INVALID.into()),
-    }
-    Ok(json!(request))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bip_platform::Mac;
 
     fn find(id: &str) -> Option<Row> {
         let (kind, action) = match id {
@@ -299,7 +290,11 @@ mod tests {
     #[test]
     fn answers_are_single_use_and_allowances_match_the_resolved_command_and_exact_input() {
         let dir = tempfile::tempdir().unwrap();
-        let send = |url: &str, decision: &str| authorize(dir.path(), url, decision, find);
+        let db = StateDb::open(dir.path()).unwrap();
+        let pending = PendingLink::default();
+        let send = |url: &str, decision: &str| {
+            pending.authorize(&Mac, &db, url, decision, find)
+        };
         let ask = |url: &str| {
             let prompt = send(url, "check").unwrap();
             assert_eq!(prompt["kind"], "confirm");
@@ -322,13 +317,14 @@ mod tests {
         ask(changed);
         ask(&url.replace("demo", "second"));
         ask("bip://run/cmd:demo?arg=x%20%26%3D");
-        let moved = authorize(dir.path(), url, "check", |id| {
-            Some(Row {
-                target: "/new/path".into(),
-                ..find(id)?
+        let moved = pending
+            .authorize(&Mac, &db, url, "check", |id| {
+                Some(Row {
+                    target: "/new/path".into(),
+                    ..find(id)?
+                })
             })
-        })
-        .unwrap();
+            .unwrap();
         assert_eq!(moved["kind"], "confirm");
         let search = "bip://search?text=%C3%A9%20";
         let allowed = send(search, &format!("always:{}", ask(search))).unwrap();

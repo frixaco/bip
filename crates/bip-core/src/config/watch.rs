@@ -87,12 +87,13 @@ impl Config {
     /// `load` and keep its last good snapshot instead of installing defaults.
     pub fn watch(
         &self,
+        platform: impl bip_platform::commands::Commands + Send + 'static,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Box<dyn Send>, String> {
         let path = std::path::absolute(&self.path).map_err(|e| e.to_string())?;
         let host = self.host.clone();
         let mut previous = layers(&path, &host);
-        let mut commands = crate::commands::rows(path.parent().unwrap());
+        let mut commands = crate::commands::rows(&platform, path.parent().unwrap());
         let mut extensions = manifests(path.parent().unwrap());
         let mut dirs = directories(&path, previous.as_deref().unwrap_or_default(), &extensions);
         let (tx, rx) = async_channel::bounded(1);
@@ -122,7 +123,7 @@ impl Config {
                             let _ = tx.try_send(());
                         }
                     }
-                    let next = crate::commands::rows(path.parent().unwrap());
+                    let next = crate::commands::rows(&platform, path.parent().unwrap());
                     if (previous != current || commands != next || extensions != entries)
                         && !rx.is_closed()
                     {

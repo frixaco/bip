@@ -1,7 +1,7 @@
 //! Compile only the checked in-memory graph. No filesystem loader runs in JS.
 
 use super::modules::Module;
-use bip_core::{extensions, kernel::kernel};
+use bip_core::extensions;
 use nsh_core::{JsonValue, access::Capabilities};
 use nsh_engine::{Bundle, Chunk, HostCall, HostChannel, HostSender, Policy};
 use serde_json::json;
@@ -95,7 +95,7 @@ fn worker(scope: String, run: GuestCall) -> Result<SyncSender<HostCall>, String>
 
 pub(super) fn connect(channel: &HostChannel, name: &str) {
     connect_with(channel, name, |owner, method, args| {
-        extensions::call(kernel()?, owner, method, args)
+        extensions::call(crate::kernel()?, owner, method, args)
     });
 }
 

@@ -193,7 +193,7 @@ fn watches_in_place_saves_renames_broken_saves_and_new_fragments() {
     let config = Config::load(&path, "lab").unwrap();
     let (tx, rx) = mpsc::channel();
     let guard = config
-        .watch(move || {
+        .watch(bip_platform::Mac, move || {
             let _ = tx.send(Config::load(&path, "lab"));
         })
         .unwrap();

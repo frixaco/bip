@@ -202,25 +202,8 @@ impl Rule {
                 })
             }),
             Choice(options) => options.contains(&text),
-            Duration => quantity(
-                text,
-                &[
-                    ("ms", 1),
-                    ("s", 1000),
-                    ("m", 60_000),
-                    ("h", 3_600_000),
-                    ("d", 86_400_000),
-                ],
-            ),
-            Bytes => quantity(
-                text,
-                &[
-                    ("B", 1),
-                    ("KB", 1_000),
-                    ("MB", 1_000_000),
-                    ("GB", 1_000_000_000),
-                ],
-            ),
+            Duration => parse_duration_ms(text).is_some(),
+            Bytes => parse_bytes(text).is_some(),
             Percent => item.as_integer().is_some_and(|n| (0..=100).contains(&n)),
             Currency => text.len() == 3 && text.bytes().all(|b| b.is_ascii_alphabetic()),
             Provider => {
@@ -255,14 +238,37 @@ impl Rule {
     }
 }
 
-fn quantity(text: &str, units: &[(&str, u64)]) -> bool {
+fn quantity(text: &str, units: &[(&str, u64)]) -> Option<u64> {
     let (number, suffix) = text.split_at(text.bytes().take_while(u8::is_ascii_digit).count());
-    let Ok(number) = number.parse::<u64>() else {
-        return false;
-    };
+    let number = number.parse::<u64>().ok()?;
     units
         .iter()
-        .any(|(unit, scale)| *unit == suffix && number.checked_mul(*scale).is_some())
+        .find_map(|&(unit, scale)| (unit == suffix).then(|| number.checked_mul(scale)).flatten())
+}
+
+pub fn parse_duration_ms(text: &str) -> Option<u64> {
+    quantity(
+        text,
+        &[
+            ("ms", 1),
+            ("s", 1000),
+            ("m", 60_000),
+            ("h", 3_600_000),
+            ("d", 86_400_000),
+        ],
+    )
+}
+
+pub fn parse_bytes(text: &str) -> Option<u64> {
+    quantity(
+        text,
+        &[
+            ("B", 1),
+            ("KB", 1_000),
+            ("MB", 1_000_000),
+            ("GB", 1_000_000_000),
+        ],
+    )
 }
 
 fn chord(key: &str) -> Option<String> {

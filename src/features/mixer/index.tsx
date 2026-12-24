@@ -2,21 +2,11 @@ import { List, Text, View, batch, cleanup, computed, effect, keymap, signal, unt
 import { Button, Select, Slider } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
-import { Hint } from "./index";
-import { Control } from "./Controls";
-import { searchBar } from "./tokens";
+import type { AudioAction as Action, AudioDraft as Draft, AudioSnapshot as Snapshot } from "../../state/audio";
+import { BackButton, Hint } from "../../ui";
+import { Control } from "../../ui/Controls";
+import { searchBar } from "../../ui/tokens";
 
-type App = {
-  id: string; name: string; playing: boolean; volume: number; muted: boolean;
-  tapped: boolean; can_mix: boolean; warning: string | null;
-};
-type Snapshot = {
-  outputs: { id: number; name: string; bluetooth: boolean }[];
-  selected: number | null; volume: number | null; can_set_volume: boolean;
-  muted: boolean | null; can_mute: boolean; apps: App[]; warning: string | null;
-};
-type Action = "output" | "volume" | "mute" | "app-volume" | "app-mute" | "reset";
-type Draft = { key: string; value: number };
 const button = "h-8 items-center justify-center rounded-lg hover:bg-keycap active:bg-accent focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50";
 
 function Level(p: {
@@ -147,9 +137,7 @@ export function Mixer(p: { back: () => void }) {
   const message = computed(() => (readError() && snapshot() ? "Levels out of date. " : "") + (readError() || error()).replace(/^Error: /, ""));
   return <View class="flex-1" testID="mixer">
     <View class={searchBar}>
-      <Button testID="mixer-back" accessibilityLabel="Back" onPress={p.back} class={`${button} w-8`}>
-        <Text class="text-xl text-muted-foreground">←</Text>
-      </Button>
+      <BackButton id="mixer-back" back={p.back} />
       <Text role="header" class="flex-1 text-[17px] font-semibold text-foreground">Volume Mixer</Text>
       <If when={busy()}><Text class="text-xs text-muted-foreground">Updating…</Text></If>
       <Control id="mixer-privacy" label="Audio Privacy…" press={privacy} />

@@ -1,15 +1,12 @@
 //! Scoped guest calls. The embedding host supplies the authenticated
 //! manifest name separately from the untrusted JSON argument.
 
-use crate::{island, kernel::Kernel};
-use bip_platform::{
-    Accessibility, Bundle, Desktop, Mac, launcher::Launcher, pasteboard::Pasteboard,
-    switcher::Switcher,
-};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use crate::{api, kernel::Kernel, store::StateDb};
+use bip_platform::{Accessibility, Bundle, Platform, switcher::Switcher};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashSet, fs::OpenOptions, os::unix::fs::OpenOptionsExt, path::Path};
+use std::collections::HashSet;
 
 /// These are the only worker calls a guest can make. No generic kernel request.
 pub const METHODS: &[&str] = &[
@@ -27,29 +24,34 @@ pub const METHODS: &[&str] = &[
 ];
 
 /// Run on a worker, never the main thread or a guest's JS thread.
-pub fn call(k: &Kernel, owner: &str, method: &str, args: Value) -> Result<Value, String> {
-    if method.starts_with("bip.windows.")
-        && k.catalog.read().unwrap().preferences["window_access"][owner] != true
-    {
+pub fn call<P: Platform>(
+    k: &Kernel<P>,
+    owner: &str,
+    method: &str,
+    args: Value,
+) -> Result<Value, String> {
+    if method.starts_with("bip.windows.") && !k.current_settings().window_access_allowed(owner) {
         return Err("Allow this extension in Bip Settings → App Switcher.".into());
     }
     match method {
         "bip.storage.get" | "bip.storage.set" | "bip.storage.remove" => {
-            storage(&k.data, owner, method, args).map_err(|e| e.to_string())
+            storage(&k.state_db, owner, method, args).map_err(|e| e.to_string())
         }
-        "bip.apps.list" if args.is_null() => Ok(apps(Mac.bundles(), Mac.running())),
-        "bip.apps.frontmost" if args.is_null() => Ok(json!(Mac.frontmost_bundle_id())),
-        "bip.windows.list" if args.is_null() => windows(&json!({"method":"windows.list"})),
+        "bip.apps.list" if args.is_null() => Ok(apps(k.platform.bundles(), k.platform.running())),
+        "bip.apps.frontmost" if args.is_null() => Ok(json!(k.platform.frontmost_bundle_id())),
+        "bip.windows.list" if args.is_null() => {
+            windows(&k.platform, &json!({"method":"windows.list"}))
+        }
         "bip.windows.focus" if args.is_object() && args.get("method").is_none() => {
             let mut request = args;
             request["method"] = "windows.focus".into();
-            windows(&request)
+            windows(&k.platform, &request)
         }
         "bip.power.hold" | "bip.power.release" if args.is_null() => {
             k.power.extension(k, owner, method == "bip.power.hold")?;
             Ok(Value::Null)
         }
-        "bip.island.push" | "bip.island.end" => island::dispatch(k, activity(owner, method, args)?),
+        "bip.island.push" | "bip.island.end" => api::dispatch(k, activity(owner, method, args)?),
         _ => Err("Unsupported extension call or arguments".into()),
     }
 }
@@ -71,10 +73,10 @@ fn window_request(request: &Value, full_access: bool) -> Result<WindowRequest, S
 }
 
 /// Shared by the socket and guest worker. A grant can change while a guest runs.
-pub fn windows(request: &Value) -> Result<Value, String> {
-    match window_request(request, Mac.full_access())? {
-        WindowRequest::List {} => Mac.windows(),
-        WindowRequest::Focus { id } => Mac.focus_window(id.get()).map(|()| Value::Null),
+pub fn windows(platform: &(impl Accessibility + Switcher), request: &Value) -> Result<Value, String> {
+    match window_request(request, platform.full_access())? {
+        WindowRequest::List {} => platform.windows(),
+        WindowRequest::Focus { id } => platform.focus_window(id.get()).map(|()| Value::Null),
     }
 }
 
@@ -132,7 +134,7 @@ struct Write {
 }
 
 fn storage(
-    data: &Path,
+    db: &StateDb,
     owner: &str,
     method: &str,
     args: Value,
@@ -154,50 +156,44 @@ fn storage(
     if !valid_key(&key) {
         return Err("Invalid storage key".into());
     }
-    let path = data.join("extensions.sqlite");
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)?;
-    let mut db = Connection::open(path)?;
-    match db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
-        0 => db.execute_batch(
-            "BEGIN IMMEDIATE;
-             CREATE TABLE IF NOT EXISTS storage(owner TEXT NOT NULL, key TEXT NOT NULL,
-                 value TEXT NOT NULL, PRIMARY KEY(owner,key)) WITHOUT ROWID;
-             PRAGMA user_version=1;
-             COMMIT;",
-        )?,
-        1 => (),
-        _ => return Err("Unsupported extension storage schema".into()),
-    }
     if let Some(text) = value {
         // Serialize the quota check with writes from the extension's other surfaces.
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let others: i64 = tx.query_row(
-            "SELECT count(*) FROM storage WHERE owner=? AND key<>?",
-            [owner, &key],
-            |r| r.get(0),
-        )?;
-        if others >= 64 {
+        let full = db.with(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let others: i64 = tx.query_row(
+                "SELECT count(*) FROM ext_storage WHERE owner=? AND key<>?",
+                [owner, &key],
+                |r| r.get(0),
+            )?;
+            if others >= 64 {
+                return Ok(true);
+            }
+            tx.execute(
+                "INSERT INTO ext_storage VALUES (?,?,?) ON CONFLICT(owner,key) DO UPDATE SET value=excluded.value",
+                params![owner, key, text],
+            )?;
+            tx.commit()?;
+            Ok(false)
+        })?;
+        if full {
             return Err("Too many storage keys".into());
         }
-        tx.execute(
-            "INSERT INTO storage VALUES (?,?,?) ON CONFLICT(owner,key) DO UPDATE SET value=excluded.value",
-            params![owner, key, text],
-        )?;
-        tx.commit()?;
     } else if method == "bip.storage.remove" {
-        db.execute("DELETE FROM storage WHERE owner=? AND key=?", [owner, &key])?;
+        db.with(|conn| {
+            conn.execute(
+                "DELETE FROM ext_storage WHERE owner=? AND key=?",
+                [owner, &key],
+            )
+        })?;
     } else {
-        let text: Option<String> = db
-            .query_row(
-                "SELECT value FROM storage WHERE owner=? AND key=?",
+        let text: Option<String> = db.with(|conn| {
+            conn.query_row(
+                "SELECT value FROM ext_storage WHERE owner=? AND key=?",
                 [owner, &key],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()
+        })?;
         if let Some(text) = text {
             // A stored JSON null is different from an absent key.
             return Ok(json!({"value":serde_json::from_str::<Value>(&text)?}));
@@ -214,7 +210,8 @@ mod tests {
     #[test]
     fn storage_survives_reopen_and_scopes_every_operation() {
         let root = tempfile::tempdir().unwrap();
-        let send = |owner, method, args| storage(root.path(), owner, method, args);
+        let db = StateDb::open(root.path()).unwrap();
+        let send = |owner, method, args| storage(&db, owner, method, args);
         let read = |owner| send(owner, "bip.storage.get", json!({"key":"card"})).unwrap();
         let value = json!({"sizes":[2,4],"enabled":true});
         send(
@@ -239,17 +236,19 @@ mod tests {
         );
         assert!(send("two", "bip.storage.set", json!({"key":"card"})).is_err());
         assert!(send("two", "bip.storage.remove", json!({"key":"../one/card"})).is_err());
-        let db = Connection::open(root.path().join("extensions.sqlite")).unwrap();
-        db.pragma_update(None, "user_version", 2).unwrap();
-        assert!(send("one", "bip.storage.get", json!({"key":"card"})).is_err());
+        drop(db);
+        let raw = rusqlite::Connection::open(root.path().join(crate::store::STATE_DB_FILE)).unwrap();
+        raw.pragma_update(None, "user_version", 2).unwrap();
+        assert!(StateDb::open(root.path()).is_err());
     }
 
     #[test]
     fn storage_bounds_are_per_owner_and_allow_replacing_a_full_key() {
         let root = tempfile::tempdir().unwrap();
+        let db = StateDb::open(root.path()).unwrap();
         let write = |owner, key, value| {
             storage(
-                root.path(),
+                &db,
                 owner,
                 "bip.storage.set",
                 json!({"key":key,"value":value}),
@@ -263,7 +262,7 @@ mod tests {
         write("one", "0".into(), json!(false)).unwrap();
         assert!(write("one", "0".into(), json!("a".repeat(65536))).is_err());
         assert_eq!(
-            storage(root.path(), "one", "bip.storage.get", json!({"key":"0"})).unwrap(),
+            storage(&db, "one", "bip.storage.get", json!({"key":"0"})).unwrap(),
             json!({"value":false})
         );
     }

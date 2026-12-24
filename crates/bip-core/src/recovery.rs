@@ -4,10 +4,7 @@ use bip_platform::login::{Launch, Login, LoginStatus};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::Cell,
-    fs,
-    io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
-    panic,
+    fs, io, panic,
     path::{Path, PathBuf},
     process,
     sync::{Arc, Mutex},
@@ -184,19 +181,7 @@ impl State {
     fn save(&self) -> io::Result<()> {
         // A crash during a write must leave a complete previous marker.
         let bytes = serde_json::to_vec(self)?;
-        let tmp = self.path.with_extension(format!("{}.tmp", process::id()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let result = file
-            .write_all(&bytes)
-            .and_then(|_| fs::rename(&tmp, &self.path));
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
-        }
-        result
+        crate::store::write_atomic(&self.path, &bytes)
     }
 }
 

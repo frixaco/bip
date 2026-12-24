@@ -18,7 +18,73 @@ pub mod widgets;
 use std::path::{Path, PathBuf};
 
 pub use accessibility::Accessibility;
+#[cfg(target_os = "macos")]
 pub use macos::Mac;
+#[cfg(target_os = "macos")]
+pub type Native = Mac;
+
+/// Complete OS capability surface injected into `bip-core`.
+pub trait Platform:
+    Clone
+    + Send
+    + Sync
+    + 'static
+    + Desktop
+    + Region
+    + Accessibility
+    + launcher::Launcher
+    + pasteboard::Pasteboard
+    + pasteboard::ImageText
+    + commands::Commands
+    + commands::OpenWith
+    + audio::Audio
+    + audio::HeadphoneAudio
+    + power::Power
+    + lid::LidControl
+    + cleaning::InputGuard
+    + login::Login
+    + island::IslandDisplay
+    + island::MediaKeys
+    + island::Agents
+    + processes::LocalSocket
+    + processes::Processes
+    + rates::Rates
+    + switcher::Switcher
+    + translation::Translation
+    + widgets::Widgets
+{
+}
+
+impl<T> Platform for T where
+    T: Clone
+        + Send
+        + Sync
+        + 'static
+        + Desktop
+        + Region
+        + Accessibility
+        + launcher::Launcher
+        + pasteboard::Pasteboard
+        + pasteboard::ImageText
+        + commands::Commands
+        + commands::OpenWith
+        + audio::Audio
+        + audio::HeadphoneAudio
+        + power::Power
+        + lid::LidControl
+        + cleaning::InputGuard
+        + login::Login
+        + island::IslandDisplay
+        + island::MediaKeys
+        + island::Agents
+        + processes::LocalSocket
+        + processes::Processes
+        + rates::Rates
+        + switcher::Switcher
+        + translation::Translation
+        + widgets::Widgets
+{
+}
 
 #[derive(Clone)]
 pub struct Bundle {
@@ -37,11 +103,6 @@ pub trait Desktop {
     fn hostname(&self) -> String {
         String::new()
     }
-}
-
-pub trait Hotkeys {
-    /// Register once on the application's main thread, independently of the UI.
-    fn register_toggle(&self, notify: impl Fn() + Send + Sync + 'static) -> Result<(), String>;
 }
 
 pub trait Region {

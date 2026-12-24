@@ -1,4 +1,4 @@
-use super::{Context, format_number};
+use super::{EvalContext, format_number};
 use chrono::{
     DateTime, Datelike, Days, Duration, LocalResult, Month, Months, NaiveDate, NaiveTime, TimeZone,
 };
@@ -6,7 +6,7 @@ use chrono_tz::{TZ_VARIANTS, Tz};
 
 type Answer = Option<Result<String, &'static str>>;
 
-pub fn answer(text: &str, ctx: &Context) -> Answer {
+pub fn answer(text: &str, ctx: EvalContext<'_>) -> Answer {
     let utc = DateTime::from_timestamp(ctx.unix_seconds, 0)?;
     if !(1..=9999).contains(&utc.year()) {
         return None;

@@ -28,6 +28,12 @@ pub trait Pasteboard: Send + Sync + 'static {
     fn write(&self, items: &[Item]) -> Result<(), String>;
     /// Call immediately after write on the same worker. Errors are display messages.
     fn paste(&self) -> Result<(), String>;
+    /// Trigger the platform's first clipboard permission prompt without capturing contents.
+    fn request_pasteboard_access(&self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Snapshot the current target application before opening the palette.
+    fn remember_target(&self) {}
 }
 
 const OWN_WRITE: &str = "com.frixaco.bip.history";
@@ -188,6 +194,14 @@ impl Pasteboard for Mac {
 
     fn paste(&self) -> Result<(), String> {
         paste(self)
+    }
+
+    fn request_pasteboard_access(&self) -> Result<(), String> {
+        request_access(self)
+    }
+
+    fn remember_target(&self) {
+        remember_target(self);
     }
 }
 

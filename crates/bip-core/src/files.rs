@@ -1,11 +1,10 @@
-use crate::Row;
+use crate::{Row, api::Event, config::FilesSettings};
 use fff_search::{FFFMode, FrecencyTracker, QueryTracker};
 use std::{
     collections::HashSet,
     path::{Component, Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
-use toml_edit::DocumentMut;
 
 mod index;
 #[cfg(test)]
@@ -27,42 +26,25 @@ pub struct FileSource {
     data: Option<PathBuf>,
     open_first: bool,
     hidden: bool,
-    updates: OnceLock<async_channel::Sender<String>>,
+    updates: OnceLock<async_channel::Sender<Event>>,
     index: OnceLock<Result<Box<dyn FileSearch>, String>>,
 }
 
 impl FileSource {
-    pub(crate) fn configured(doc: &DocumentMut) -> Result<Option<Self>, String> {
-        let Some(files) = doc.get("files") else {
-            return Ok(None);
-        };
-        let files = files.as_table_like().ok_or("Expected a [files] table")?;
-        if let Some(enabled) = files.get("enabled")
-            && !enabled
-                .as_bool()
-                .ok_or("Expected a boolean for files.enabled")?
-        {
+    pub(crate) fn from_settings(s: &FilesSettings) -> Result<Option<Self>, String> {
+        if s.enabled == Some(false) {
             return Ok(None);
         }
-        let open_first = match files.get("enter").map(|v| v.as_str()) {
-            None | Some(Some("reveal")) => false,
-            Some(Some("open")) => true,
+        let open_first = match s.enter.as_deref() {
+            None | Some("reveal") => false,
+            Some("open") => true,
             _ => return Err("File Enter must be open or reveal".into()),
         };
-        let hidden = match files.get("hidden") {
-            None => false,
-            Some(v) => v.as_bool().ok_or("Expected a boolean for files.hidden")?,
-        };
-        let Some(roots) = files.get("roots") else {
+        let Some(roots) = s.roots.as_deref().filter(|r| !r.is_empty()) else {
             return Ok(None);
         };
-        let roots = roots.as_array().ok_or("Expected an array of file roots")?;
-        if roots.is_empty() {
-            return Ok(None);
-        }
-        let mut paths = Vec::new();
-        for value in roots {
-            let root = value.as_str().ok_or("Expected a directory path")?;
+        let mut paths = Vec::with_capacity(roots.len());
+        for root in roots {
             let path = if root == "~" || root.starts_with("~/") && !root.starts_with("~//") {
                 std::env::home_dir()
                     .ok_or("Home folder unavailable")?
@@ -82,7 +64,7 @@ impl FileSource {
             roots: paths,
             data: None,
             open_first,
-            hidden,
+            hidden: s.hidden == Some(true),
             updates: OnceLock::new(),
             index: OnceLock::new(),
         }))
@@ -94,7 +76,7 @@ impl FileSource {
         self
     }
 
-    pub(crate) fn subscribe(&self, updates: &async_channel::Sender<String>) {
+    pub(crate) fn subscribe(&self, updates: &async_channel::Sender<Event>) {
         self.updates.get_or_init(|| updates.clone());
     }
 
@@ -183,7 +165,7 @@ impl Files {
     fn new(
         roots: &[PathBuf],
         data: &Path,
-        updates: Option<&async_channel::Sender<String>>,
+        updates: Option<&async_channel::Sender<Event>>,
     ) -> Result<Self, String> {
         let frecency = FrecencyTracker::open(data.join("frecency")).map_err(|e| e.to_string())?;
         let queries = QueryTracker::open(data.join("queries")).map_err(|e| e.to_string())?;
