@@ -113,7 +113,7 @@ impl Bip {
     pub async fn start() -> Result<JsonValue, String> {
         let k = worker(kernel).await?;
         worker(commands).await?;
-        let result = run_on_main_thread(|| kernel()?.register())
+        run_on_main_thread(move || k.register())
             .await
             .map_err(|e| e.to_string())?;
         worker(move || {
@@ -131,7 +131,6 @@ impl Bip {
                     state["warning"] = json!(error);
                 }
             }
-            state["shortcutError"] = json!(result.err());
             Ok(state)
         })
         .await
@@ -173,7 +172,7 @@ impl Bip {
             worker(commands).await?;
             run_on_main_thread(move || k.register())
                 .await
-                .map_err(|e| e.to_string())??;
+                .map_err(|e| e.to_string())?;
         }
         worker(move || Ok(k.settings())).await
     }

@@ -28,7 +28,13 @@ pub struct Kernel {
     sender: Sender<String>,
     watchers: Mutex<Vec<Box<dyn Send>>>,
     media_keys: Mutex<Option<Box<dyn Send>>>,
-    diagnostics: Mutex<Vec<String>>,
+    diagnostics: Mutex<Registration>,
+}
+
+#[derive(Default)]
+struct Registration {
+    warnings: Vec<String>,
+    shortcut_error: Option<String>,
 }
 
 static INSTANCE: OnceLock<Result<Kernel, String>> = OnceLock::new();
@@ -107,7 +113,7 @@ impl Kernel {
             events,
             watchers: Mutex::new(watchers),
             media_keys: Mutex::new(None),
-            diagnostics: Mutex::new(vec![]),
+            diagnostics: Mutex::default(),
         })
     }
 
@@ -115,8 +121,9 @@ impl Kernel {
         let _ = self.sender.try_send(event.into());
     }
 
-    /// The development key remains available even after a broken custom binding.
-    pub fn register(&'static self) -> Result<(), String> {
+    /// A rejected shortcut stays in the saved configuration. Keep its diagnostic
+    /// across unrelated refreshes until the next registration attempt.
+    pub fn register(&'static self) {
         let mut guards = self.watchers.lock().unwrap();
         static APPS: OnceLock<Result<(), String>> = OnceLock::new();
         let watch = APPS.get_or_init(|| {
@@ -143,11 +150,16 @@ impl Kernel {
                 Err(e) => warnings.push(e),
             }
         }
-        *self.diagnostics.lock().unwrap() = warnings;
-        Mac.register_toggle(move || {
-            bip_platform::pasteboard::remember_target(&Mac);
-            self.notify("key:bip.toggle")
-        })
+        let shortcut_error = Mac
+            .register_toggle(move || {
+                bip_platform::pasteboard::remember_target(&Mac);
+                self.notify("key:bip.toggle")
+            })
+            .err();
+        *self.diagnostics.lock().unwrap() = Registration {
+            warnings,
+            shortcut_error,
+        };
     }
 
     pub fn update_apps(&self) {
@@ -197,7 +209,13 @@ impl Kernel {
             .iter()
             .map(|(key, _, url)| (key.to_string(), json!(url)))
             .collect();
-        json!({"values":c.preferences,"sites":sites,"sources":sources,"warning":c.warning,"files":c.files.is_some(),"bindings":*self.diagnostics.lock().unwrap(),"currency":c.calc.currency,"headphones":self.headphones.status().ok()})
+        let registration = self.diagnostics.lock().unwrap();
+        json!({
+            "values": c.preferences, "sites": sites, "sources": sources, "warning": c.warning,
+            "files": c.files.is_some(), "bindings": registration.warnings,
+            "shortcutError": registration.shortcut_error, "currency": c.calc.currency,
+            "headphones": self.headphones.status().ok(),
+        })
     }
 
     pub fn search(&self, query: &str) -> Vec<Row> {
