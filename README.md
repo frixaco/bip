@@ -16,6 +16,8 @@ Try a control name like `low power mode` or `screen saver`. Bip shows the matchi
 
 Press ⌘, for Bip Settings. In Widgets, enable Tally, close Settings, then use ↑ and the arrow keys to reach the card. Press Return to count, then search for `Open Tally`. The [example extension](extensions/README.md) shares its count between views. Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
 
+Try `15% tip on $8` for the total or `25% off $75 split 3` for each person's share. Bip also understands `7 min/mile to min/km`, `c4 to hz` and `weeks left in this year`. To translate with installed Mac languages, type `今は今 in english` or `"good night" into french`. Return copies the answer and ⌘Return pastes it.
+
 With a widget selected, use ⌘K to resize it, move it or hide all widgets. To restore the same layout, clear the search field and choose **Show All Widgets** from ⌘K.
 
 Turn on **Read AI limits** in Widgets to see Codex and Antigravity side by side. Sign in to `codex` and `agy` first. The rings show usage, including Antigravity's five-hour and weekly Gemini limits. Press ⌘1 for Codex or ⌘2 for Antigravity while the card is visible.

@@ -55,12 +55,26 @@ export function Search(p: {
     if (!profile() || browse() || history()) return [];
     return Bip.search(web() ? `web ${p.query}` : p.query);
   });
+  const phrase = computed(() => {
+    const row = catalog()[0];
+    if (!p.visible || row?.id !== "translating") return null;
+    return { query: p.query, text: row.target, language: row.kind };
+  }, { equals: (a, b) => a === b || (!!a && !!b && a.text === b.text && a.language === b.language) });
+  const translation = resource(phrase, async key => ({
+    key, rows: await Bip.request({ method: "search", query: key.query }) as ResultRow[],
+  }));
   const missingRate = (row?: ResultRow) => row?.id === "error" && row.label === "Exchange rate unavailable";
   const rateQuery = computed(() => missingRate(catalog()[0]) ? p.query.trim() : null);
   // Every currency uses the same table, even as the user changes the query.
   let download: Promise<void> | undefined;
   const rates = resource(rateQuery, () => download ??= Bip.rates(false).finally(() => { download = undefined; }));
   const matches = computed<ResultRow[]>(() => {
+    const key = phrase();
+    if (key) {
+      const result = translation();
+      if (translation.state() === "errored") return [{ ...catalog()[0], id: "error", label: String(translation.error()) }];
+      return result?.key === key ? result.rows : catalog();
+    }
     const query = rateQuery();
     if (!query) return catalog();
     // A missing rate requests a download. Only a second search can confirm the error.
@@ -104,6 +118,7 @@ export function Search(p: {
     const items = widget();
     if (items) return items;
     const list = actions(selected()?.actions ?? []).map(a => {
+      if (selected()?.id === "translate") return { ...a, label: a.label.replace("Answer", "Translation") };
       if (a.id === "hidden" && p.hidden) return { ...a, label: "Hide Hidden Files" };
       if (selected()?.kind === "Quicklink" && (a.id === "favorite" || a.id === "unfavorite")) {
         return { ...a, label: a.id === "favorite" ? "Pin to Favorites" : "Unpin from Favorites", shortcut: "mod+." };

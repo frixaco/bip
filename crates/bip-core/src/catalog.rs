@@ -428,7 +428,8 @@ impl Catalog {
             };
         }
         let context = self.calculation_context();
-        let answer = if self.preferences["calculator"]["enabled"] == false {
+        let enabled = self.preferences["calculator"]["enabled"] != false;
+        let answer = if !enabled {
             Ok(None)
         } else {
             bip_calc::answer_with(input, &context)
@@ -460,6 +461,9 @@ impl Catalog {
                 }];
             }
             Ok(None) => {}
+        }
+        if enabled && let Some(row) = crate::translation::pending(input) {
+            return vec![row];
         }
         if query.len() > 256 {
             return vec![];

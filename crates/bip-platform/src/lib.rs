@@ -8,6 +8,7 @@ mod macos;
 pub mod pasteboard;
 pub mod processes;
 pub mod rates;
+pub mod translation;
 pub mod widgets;
 
 use std::path::{Path, PathBuf};

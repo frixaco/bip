@@ -33,6 +33,7 @@ const paths: Record<string, string> = {
   use: "M4 12h15m-6-6 6 6-6 6",
   globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2C6 7 6 17 12 22 18 17 18 7 12 2",
   calc: "M5 9h14M5 15h14",
+  translate: "M2 5h12M8 2v3M5 8c1 3 3 5 6 7M12 5c-1 5-5 10-9 12M12 21l5-12 5 12M14 17h6",
   error: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 7v6M12 17v.1",
   quit: "M12 2v8M6 5a9 9 0 1 0 12 0",
   command: "M8 8H5a3 3 0 1 1 3-3v14a3 3 0 1 1-3-3h14a3 3 0 1 1-3 3V5a3 3 0 1 1 3 3H8",
@@ -84,8 +85,8 @@ export function Results(p: CommandProps) {
     </View>}
     renderItem={entry => (
       <View class="flex-1 flex-row items-center gap-3">
-        <ItemIcon id={entry.id} kind={entry.keywords[0]} />
-        <Text style={{ numberOfLines: 1 }} class={entry.id === "calc" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
+        <ItemIcon id={entry.id === "translating" ? "translate" : entry.id} kind={entry.keywords[0]} />
+        <Text style={{ numberOfLines: 1 }} class={entry.id === "calc" || entry.id === "translate" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
         <If when={entry.keywords[0] === "Application" && entry.keywords[1] === "Running"}>
           <View class="size-[6px] rounded-full bg-primary" accessibilityLabel="Running" />
         </If>

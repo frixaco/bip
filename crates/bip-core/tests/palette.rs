@@ -225,6 +225,44 @@ fn site_queries_are_explicit_and_encode_untrusted_terms() {
 }
 
 #[test]
+fn inline_translation_requires_a_language_name_and_preserves_the_phrase() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = load(dir.path());
+    for (input, text, language) in [
+        ("今は今 in english", "今は今", "English"),
+        ("\"Good Night!\" INTO fre", "Good Night!", "French"),
+        ("What’s in a Name? in germ", "What’s in a Name?", "German"),
+    ] {
+        let rows = c.search(input);
+        assert_eq!(rows.len(), 1, "{input}");
+        assert_eq!(rows[0].group, "Translate");
+        assert!(rows[0].actions.is_empty());
+        assert_eq!(rows[0].target, text);
+        assert_eq!(rows[0].kind, language);
+    }
+    for q in [
+        "in english",
+        "42 in english",
+        "time in tokyo",
+        "1 m in ft",
+        "gh cat in french",
+        "1 usd in eur",
+        "hello in de",
+        "hello in spa ce",
+        "我 in ja",
+        "\"\" in german",
+    ] {
+        assert!(!c.search(q).iter().any(|r| r.group == "Translate"), "{q}");
+    }
+    c.edit("calculator", "enabled", false.into()).unwrap();
+    assert!(
+        !c.search("今は今 in english")
+            .iter()
+            .any(|r| r.group == "Translate")
+    );
+}
+
+#[test]
 fn custom_links_resolve_arguments_but_never_read_the_clipboard_while_typing() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = load(dir.path());

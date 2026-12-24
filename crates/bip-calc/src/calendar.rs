@@ -19,13 +19,32 @@ pub fn answer(text: &str, ctx: &Context) -> Answer {
         }
         "now" => return Some(Ok(now.format("%F %H:%M").to_string())),
         "time" => return Some(Ok(now.format("%H:%M").to_string())),
-        "days left in year" | "days left in the year" => {
-            return Some(Ok(count(
-                (NaiveDate::from_ymd_opt(today.year(), 12, 31)? - today).num_days(),
-                "day",
-            )));
-        }
         _ => (),
+    }
+    let question = text.strip_prefix("how many ").unwrap_or(text);
+    if let Some((kind, period)) = question
+        .split_once(" left in ")
+        .or_else(|| question.split_once(" remaining in "))
+    {
+        let period = period
+            .strip_prefix("this ")
+            .or_else(|| period.strip_prefix("the "))
+            .unwrap_or(period);
+        // Exclude today, regardless of local time or a change of UTC offset.
+        let days = match period {
+            "year" => (NaiveDate::from_ymd_opt(today.year(), 12, 31)? - today).num_days(),
+            "month" => {
+                (today.with_day(1)?.checked_add_months(Months::new(1))? - today).num_days() - 1
+            }
+            "week" => 7 - i64::from(today.weekday().number_from_monday()),
+            _ => return None,
+        };
+        return Some(Ok(match kind {
+            "days" => count(days, "day"),
+            "weeks" if period != "week" => count(days / 7, "week"),
+            "months" if period == "year" => count(12 - i64::from(today.month()), "month"),
+            _ => return None,
+        }));
     }
     for fact in ["week number", "day of year", "day of the year", "age from"] {
         if let Some(rest) = text.strip_prefix(fact) {

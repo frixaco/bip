@@ -2,6 +2,7 @@
 
 mod bases;
 mod calendar;
+mod pitch;
 #[cfg(test)]
 mod tests;
 mod units;
@@ -59,7 +60,7 @@ pub fn unformatted(answer: &str) -> String {
         && p.rest.is_empty()
         && (suffix.is_empty()
             || unit(&suffix.to_ascii_lowercase()).is_some()
-            || matches!(suffix, "year" | "years")
+            || matches!(suffix, "Hz" | "month" | "months" | "year" | "years")
             || (suffix.len() >= 2 && suffix.bytes().all(|c| c.is_ascii_uppercase())))
     {
         amount.replace(',', "")
@@ -96,6 +97,9 @@ pub fn swap_units(input: &str, context: &Context) -> Option<String> {
             to.symbol.to_ascii_uppercase(),
             from.symbol.to_ascii_uppercase()
         )
+    } else if to.kind == Speed && digits.contains(':') {
+        // A speed can't be written as minutes:seconds. Keep the decimal minutes.
+        format!("{n} {} to {}", to.symbol, from.symbol)
     } else {
         format!("{sign}{digits} {} to {}", to.symbol, from.symbol)
     };
@@ -107,11 +111,12 @@ pub fn swap_units(input: &str, context: &Context) -> Option<String> {
 
 fn conversion_text(input: &str, context: &Context) -> Option<String> {
     let text = normalized(input)?;
-    // Even if the rate table contains e.g. HEX, a base or clock takes priority.
+    // Even if the rate table contains e.g. HEX, other grammars take priority.
     if calendar::answer(&text, context).is_some() || bases::answer(&text).is_some() {
         return None;
     }
-    Some(worded_conversion(&text).unwrap_or(text))
+    let text = worded_conversion(&text).unwrap_or(text);
+    pitch::answer(&text).is_none().then_some(text)
 }
 
 fn normalized(query: &str) -> Option<String> {
@@ -172,6 +177,9 @@ fn solve(query: &str, context: Option<&Context>) -> Result<Option<String>, Strin
     }
     let rewritten = worded_conversion(text);
     let text = rewritten.as_deref().unwrap_or(text);
+    if let Some(result) = pitch::answer(text) {
+        return Ok(Some(result));
+    }
     let Some((n, u)) = evaluate(text, context).transpose()? else {
         return Ok(None);
     };
@@ -198,7 +206,23 @@ fn evaluate<'a>(input: &'a str, context: Option<&'a Context>) -> Option<Value<'a
         operation: false,
         context,
     };
-    let left = p.expr(0, 0)?;
+    let mut left = p.expr(0, 0)?;
+    // Split the whole expression, before converting or displaying the share.
+    let split = p.take("split ");
+    if split || p.label(&["between", "among"]) {
+        if split {
+            p.label(&["between", "among", "by"]);
+        }
+        let (people, digits) = p.number()?;
+        if !digits.bytes().all(|b| b.is_ascii_digit())
+            || left.is_ok_and(|(_, u)| !matches!(u.kind, Scalar | Currency))
+        {
+            return None;
+        }
+        p.label(&["people", "friends", "person"]);
+        left = combine(left, "/", Ok((people, NUMBER)))?;
+        p.operation = true;
+    }
     let result = if p.take("is what ") {
         if p.suffix()?.kind != Percent || !p.take("of ") {
             return None;
@@ -233,8 +257,24 @@ impl<'a> Parser<'a> {
         false
     }
 
+    fn label(&mut self, labels: &[&str]) -> bool {
+        labels.iter().any(|&label| {
+            self.rest
+                .strip_prefix(label)
+                .is_some_and(|s| s.is_empty() || s.starts_with([' ', ')']))
+                && self.take(label)
+        })
+    }
+
     fn conversion(&mut self, left: Value<'a>) -> Option<Value<'a>> {
         if self.take("into ") || self.take("in ") || self.take("to ") {
+            // These prefixes also name standalone units. Don't report a mismatch
+            // while the user is typing a rate such as `min/km` or `km/h`.
+            if left.is_ok_and(|(_, u)| matches!(u.kind, Pace | Speed))
+                && matches!(self.rest, "m" | "mi" | "min" | "k" | "km")
+            {
+                return None;
+            }
             return convert(left, self.suffix()?);
         }
         if !self.rest.is_empty() {
@@ -250,7 +290,7 @@ impl<'a> Parser<'a> {
             } else {
                 "USD"
             };
-            ctx.money(code)?
+            self.money(code)?
         } else {
             unit(u.counterpart)?
         };
@@ -296,13 +336,41 @@ impl<'a> Parser<'a> {
             let (n, digits) = self.number()?;
             (prefix.kind == Currency).then_some((n, prefix, digits))
         } else {
+            let source = self.rest;
             let (n, digits) = self.number()?;
+            if let Some(rest) = source[digits.len()..].strip_prefix(':') {
+                let seconds = rest.get(..2)?;
+                if !digits
+                    .bytes()
+                    .chain(seconds.bytes())
+                    .all(|b| b.is_ascii_digit())
+                    || seconds >= "60"
+                {
+                    return None;
+                }
+                self.rest = rest[2..].trim_start();
+                let u = self.rate("min", self.rest).or_else(|| self.suffix())?;
+                let minutes = n + seconds.parse::<f64>().ok()? / 60.;
+                return (u.kind == Pace).then_some((minutes, u, &source[..digits.len() + 3]));
+            }
             Some((n, self.suffix().unwrap_or(NUMBER), digits))
         }
     }
 
     fn measure(&self, name: &'a str) -> Option<Unit<'a>> {
-        unit(name).or_else(|| self.context?.money(name))
+        unit(name).or_else(|| self.money(name))
+    }
+
+    fn rate(&mut self, top: &str, after: &'a str) -> Option<Unit<'a>> {
+        let bottom = after
+            .trim_start()
+            .strip_prefix('/')
+            .or_else(|| after.trim_start().strip_prefix("per "))?
+            .trim_start();
+        let end = bottom.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let u = units::rate(top, &bottom[..bottom.len() - end.len()])?;
+        self.rest = end.trim_start();
+        Some(u)
     }
 
     fn suffix(&mut self) -> Option<Unit<'a>> {
@@ -318,6 +386,10 @@ impl<'a> Parser<'a> {
         let after = self
             .rest
             .trim_start_matches(|c: char| c.is_ascii_alphabetic() || "°'ʻ".contains(c));
+        let first = &self.rest[..self.rest.len() - after.len()];
+        if let Some(u) = self.rate(first, after) {
+            return Some(u);
+        }
         // Longest match for two-word measures such as `square meters` and `US dollars`.
         if let Some(second) = after.strip_prefix(' ') {
             let end = second.trim_start_matches(|c: char| c.is_ascii_alphabetic());
@@ -327,10 +399,10 @@ impl<'a> Parser<'a> {
                 return Some(u);
             }
         }
-        let name = ["%", "m/s", "km/h", "$", "€", "£", "¥", "₽", "₸", "₿", "₹"]
+        let name = ["%", "$", "€", "£", "¥", "₽", "₸", "₿", "₹"]
             .into_iter()
             .find(|s| self.rest.starts_with(s))
-            .unwrap_or(&self.rest[..self.rest.len() - after.len()]);
+            .unwrap_or(first);
         let u = self.measure(name)?;
         self.take(name);
         if u.kind == Length
@@ -364,8 +436,27 @@ impl<'a> Parser<'a> {
                 Some(op @ ("+" | "-")) => (op, 1),
                 Some(op @ ("*" | "/")) => (op, 2),
                 Some("^") => ("^", 3),
+                _ if self.rest.starts_with("with ") => ("with", 1),
                 _ if self.rest.starts_with("of ") => ("of", 2),
                 _ if self.rest.starts_with("off ") => ("off", 2),
+                _ if minimum <= 2 && left.is_ok_and(|(_, u)| u.kind == Percent) => {
+                    let tax = self.label(&["tax", "sales tax", "vat"]);
+                    if tax {
+                        self.take("included ");
+                    } else {
+                        self.label(&["tip"]);
+                    }
+                    if self.rest.starts_with("on ") {
+                        ("on", 2)
+                    } else if tax
+                        && self.rest.starts_with("in ")
+                        && self.measure(&self.rest[3..]).is_none()
+                    {
+                        ("in", 2)
+                    } else {
+                        break;
+                    }
+                }
                 _ => break,
             };
             if level < minimum {
@@ -384,6 +475,13 @@ fn convert<'a>(value: Value<'a>, target: Unit<'a>) -> Option<Value<'a>> {
     let Ok((n, u)) = value else {
         return Some(value);
     };
+    if matches!((u.kind, target.kind), (Pace, Speed) | (Speed, Pace)) {
+        if n == 0. {
+            return Some(Err("Division by zero"));
+        }
+        let reciprocal = (u.scale * target.scale).recip() / n;
+        return reciprocal.is_finite().then_some(Ok((reciprocal, target)));
+    }
     if u.kind != target.kind {
         if matches!(u.kind, Scalar | Percent) || matches!(target.kind, Scalar | Percent) {
             return None;
@@ -410,9 +508,16 @@ fn combine<'a>(left: Value<'a>, op: &str, right: Value<'a>) -> Option<Value<'a>>
         "of" | "*" if u.kind == Percent => (a / 100.0 * b, v),
         "*" if v.kind == Percent => (a * (b / 100.0), u),
         "off" if u.kind == Percent => (b - a / 100.0 * b, v),
-        "+" | "-" if v.kind == Percent && u.kind != Percent => {
+        "on" if u.kind == Percent && matches!(v.kind, Scalar | Currency) => (b + a / 100. * b, v),
+        "in" if u.kind == Percent && matches!(v.kind, Scalar | Currency) => {
+            if a == -100. {
+                return Some(Err("Division by zero"));
+            }
+            (b * (a / (100. + a)), v)
+        }
+        "+" | "-" | "with" if v.kind == Percent && u.kind != Percent => {
             let delta = a * (b / 100.0);
-            (if op == "+" { a + delta } else { a - delta }, u)
+            (if op == "-" { a - delta } else { a + delta }, u)
         }
         "*" if u.kind == Scalar => (a * b, v),
         "*" if v.kind == Scalar => (a * b, u),

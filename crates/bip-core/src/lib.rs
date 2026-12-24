@@ -14,6 +14,7 @@ pub mod island;
 pub mod kernel;
 pub mod links;
 pub mod recovery;
+mod translation;
 
 pub use catalog::{Catalog, Row};
 pub use files::FileSource;

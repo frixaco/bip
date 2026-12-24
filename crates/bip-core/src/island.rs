@@ -130,7 +130,11 @@ pub fn dispatch(k: &Kernel, request: Value) -> Result<Value, String> {
             }
             Request::Search { query } => {
                 let mut rows = k.search(&query);
-                if rows.first().is_none_or(|r| r.group == "Results") {
+                if let [row] = &mut rows[..]
+                    && row.id == "translating"
+                {
+                    crate::translation::finish(row, &Mac);
+                } else if rows.first().is_none_or(|r| r.group == "Results") {
                     let hidden = catalog()?.preferences["files"]["hidden"] == true;
                     rows.extend(k.files(&query, false, hidden)?);
                 }

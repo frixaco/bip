@@ -1,4 +1,4 @@
-use super::Context;
+use super::Parser;
 use Kind::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -13,6 +13,7 @@ pub enum Kind {
     Volume,
     Temperature,
     Speed,
+    Pace,
 }
 
 #[derive(Clone, Copy)]
@@ -80,9 +81,9 @@ RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB 
 TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES VND VUV WST XAD XAF XAG XAU XBA XBB XBC
 XBD XCD XCG XDR XOF XPD XPF XPT XSU XUA YER ZAR ZMW ZWG";
 
-impl Context {
+impl<'a> Parser<'a> {
     // Common English CLDR names and symbols. Other codes come from the rate table.
-    pub(super) fn money<'a>(&self, name: &'a str) -> Option<Unit<'a>> {
+    pub(super) fn money(&self, name: &'a str) -> Option<Unit<'a>> {
         let symbol = match name {
             "$" | "dollar" | "dollars" | "us dollar" | "us dollars" => "usd",
             "€" | "euro" | "euros" => "eur",
@@ -99,16 +100,19 @@ impl Context {
             _ => return None,
         };
         let code = symbol.to_ascii_uppercase();
-        let rate = self
-            .rates
-            .get(&code)
-            .or_else(|| self.rates.get(&symbol.to_ascii_lowercase()));
+        let rate = self.context.and_then(|ctx| {
+            ctx.rates
+                .get(&code)
+                .or_else(|| ctx.rates.get(&symbol.to_ascii_lowercase()))
+        });
         let scale = match rate {
             _ if code == "USD" => 1.,
             Some(&r) if r.is_finite() && r > 0. => r,
             // A known code without a usable rate. Only a complete conversion needs a rate.
             Some(_) => 0.,
-            None if self.currency.eq_ignore_ascii_case(symbol)
+            None if self
+                .context
+                .is_some_and(|ctx| ctx.currency.eq_ignore_ascii_case(symbol))
                 || matches!(code.as_str(), "BTC" | "ETH")
                 || (code.len() == 3 && ISO_CODES.split_ascii_whitespace().any(|s| s == code)) =>
             {
@@ -133,10 +137,32 @@ pub fn unit(name: &str) -> Option<Unit<'static>> {
     {
         return simple_unit(length)?.squared();
     }
+    if let Some((top, bottom)) = name.split_once('/').or_else(|| name.split_once(" per ")) {
+        return rate(top.trim_end(), bottom.trim_start());
+    }
     simple_unit(name)
 }
 
-// Scale relative to metres, kilograms, seconds, litres, Celsius or metres/second.
+// Read either half through the normal alias table. Speeds are in m/s; paces in s/m.
+pub fn rate(top: &str, bottom: &str) -> Option<Unit<'static>> {
+    let (a, b) = (simple_unit(top)?, simple_unit(bottom)?);
+    let (kind, symbol, counterpart) = match (a.symbol, b.symbol) {
+        ("m", "s") => (Speed, "m/s", "km/h"),
+        ("km", "h") => (Speed, "km/h", "mph"),
+        ("mi", "h") => (Speed, "mph", "km/h"),
+        ("min", "mi") => (Pace, "min/mile", "min/km"),
+        ("min", "km") => (Pace, "min/km", "min/mile"),
+        _ => return None,
+    };
+    Some(Unit {
+        kind,
+        symbol,
+        counterpart,
+        scale: a.scale / b.scale,
+    })
+}
+
+// Scale relative to metres, kilograms, seconds, litres or Celsius.
 // International yard and pound: 0.9144 m and 0.45359237 kg exactly.
 fn simple_unit(name: &str) -> Option<Unit<'static>> {
     let (kind, symbol, scale, counterpart) = match name {
@@ -159,9 +185,9 @@ fn simple_unit(name: &str) -> Option<Unit<'static>> {
         "lb" | "lbs" | "pound" | "pounds" => (Mass, "lb", 0.45359237, "kg"),
         "oz" | "ounce" | "ounces" => (Mass, "oz", 0.45359237 / 16.0, "g"),
         "ms" | "millisecond" | "milliseconds" => (Time, "ms", 0.001, "s"),
-        "s" | "sec" | "second" | "seconds" => (Time, "s", 1.0, "min"),
-        "min" | "minute" | "minutes" => (Time, "min", 60.0, "s"),
-        "h" | "hr" | "hours" | "hour" => (Time, "h", 3600.0, "min"),
+        "s" | "sec" | "secs" | "second" | "seconds" => (Time, "s", 1.0, "min"),
+        "min" | "mins" | "minute" | "minutes" => (Time, "min", 60.0, "s"),
+        "h" | "hr" | "hrs" | "hours" | "hour" => (Time, "h", 3600.0, "min"),
         "d" | "day" | "days" => (Time, "d", 86400.0, "h"),
         "workday" | "workdays" => (Time, "workday", 28_800., "h"),
         "week" | "weeks" => (Time, "week", 604_800., "d"),
@@ -171,9 +197,9 @@ fn simple_unit(name: &str) -> Option<Unit<'static>> {
         "c" | "°c" | "celsius" => (Temperature, "°C", 1.0, "f"),
         "f" | "°f" | "fahrenheit" => (Temperature, "°F", 5.0 / 9.0, "c"),
         "k" | "kelvin" => (Temperature, "K", 1.0, "c"),
-        "m/s" => (Speed, "m/s", 1.0, "km/h"),
-        "km/h" | "kph" | "kmh" => (Speed, "km/h", 1.0 / 3.6, "mph"),
-        "mph" => (Speed, "mph", 1609.344 / 3600.0, "km/h"),
+        "mps" => return rate("m", "s"),
+        "kph" | "kmh" | "kmph" => return rate("km", "h"),
+        "mph" => return rate("mi", "h"),
         _ => return None,
     };
     Some(Unit {

@@ -152,6 +152,131 @@ fn expect(ctx: &Context, query: &str, expected: &str) {
 }
 
 #[test]
+fn tips_and_tax() {
+    // Raycast calculator guide and hand arithmetic. Included tax is gross * r/(100+r).
+    let mut ctx = snapshot(0);
+    ctx.rates.clear();
+    expect(&ctx, "15% tip on $8", "9.20 USD");
+    expect(&ctx, "15% of $8", "1.20 USD");
+    expect(&ctx, "€40 with 12.5% tip", "45.00 EUR");
+    expect(&ctx, "8% sales tax on £25", "27.00 GBP");
+    expect(&ctx, "20 percent VAT included in €120", "20.00 EUR");
+    check("15% tip on $8", "9.20 USD");
+    check("25% off €75 split 3", "18.75 EUR");
+    check("15% on 42", "48.3");
+    check("20% vat in 120", "20");
+    check("10% tax in 110", "10");
+    check("50 + 10% tax", "55");
+    assert!(answer_with("15% tip on $8 in eur", &ctx).is_err());
+}
+
+#[test]
+fn split_the_finished_bill_before_rounding() {
+    // Raycast example, then hand calculations: 12.7765 / 4 = 3.194125, not 3.20.
+    let mut ctx = snapshot(0);
+    expect(&ctx, "25% off $75 split 3", "18.75 USD");
+    expect(
+        &ctx,
+        "15% tip on $11.11 split between 4 friends",
+        "3.19 USD",
+    );
+    expect(&ctx, "$10 + $20 between 3 people", "10.00 USD");
+    expect(&ctx, "20% VAT on ($50 + $10) split 2 in EUR", "32.40 EUR");
+    ctx.rates.clear();
+    expect(&ctx, "99 euro among 3", "33.00 EUR");
+    check("30 split by 2", "15");
+    assert!(answer_with("$12 split 0", &ctx).is_err());
+}
+
+#[test]
+fn pace_and_speed() {
+    // International mile (NIST SP 811) = 1.609344 km. Python Decimal:
+    // 7 / 1.609344 = 4.349598345661337... before rounding to ten digits.
+    check("7 min/mile to min/km", "4.349598346 min/km");
+    check("4.5 minutes per kilometre in mins/mi", "7.242048 min/mile");
+    check("13:24 min/mile in mph", "4.47761194 mph");
+    check("7:30 min/mi to kilometres per hour", "12.874752 km/h");
+    check("5:30/km in kph", "10.90909091 km/h");
+    check("6 miles per hour to minutes per mile", "10 min/mile");
+    check("12 km/hr to min/km", "5 min/km");
+    check("2 m/s to min/km", "8.333333333 min/km");
+    check("(4 min/km + 1 min/km) to km/h", "12 km/h");
+    assert!(answer("0 mph to min/mile").is_err());
+    let query = "7 min/mile to min/km";
+    for end in 0..query.len() {
+        assert!(answer(&query[..end]).is_ok(), "{}", &query[..end]);
+    }
+}
+
+#[test]
+fn equal_temperament() {
+    // Python 440 * 2**(semitones/12), with C4 nine semitones below A4.
+    check("c4 to hz", "261.6255653 Hz");
+    check("A4 in hertz", "440 Hz");
+    check("C5 to Hz", "523.2511306 Hz");
+    check("C#4 to hz", "277.182631 Hz");
+    check("D♭4 to Hz", "277.182631 Hz");
+    check("Bb3 to Hz", "233.0818808 Hz");
+    check("A♯3 to Hz", "233.0818808 Hz");
+    check("C-1 to Hz", "8.175798916 Hz");
+    check("263 hz to note", "C4");
+    check("278Hz in musical notes", "C#4");
+    check("440 hertz to note", "A4");
+}
+
+#[test]
+fn calendar_periods_exclude_today() {
+    // Python datetime/zoneinfo: Thursday Nov 12 2026 23:59:59 in Tashkent.
+    let mut ctx = snapshot(1_794_509_999);
+    expect(&ctx, "weeks left in this year", "7 weeks");
+    expect(&ctx, "days left in the year", "49 days");
+    expect(&ctx, "how many months left in this year?", "1 month");
+    expect(&ctx, "days left in week", "3 days");
+    expect(&ctx, "weeks remaining in this month", "2 weeks");
+    ctx.unix_seconds += 1;
+    expect(&ctx, "weeks left in year", "6 weeks");
+    ctx.time_zone = "UTC".into();
+    expect(&ctx, "weeks left in year", "7 weeks");
+    expect(&snapshot(1_709_146_799), "days left in this month", "1 day");
+    expect(&snapshot(1_709_146_800), "days left in month", "0 days");
+    expect(&snapshot(1_735_671_599), "weeks left in year", "0 weeks");
+}
+
+#[test]
+fn incomplete_phrases_and_searches_stay_quiet() {
+    let ctx = snapshot(0);
+    for query in [
+        "tip calculator",
+        "15% tip on",
+        "15% tip on $8 menu",
+        "15% taxon 8",
+        "8 tip on 10",
+        "$8 split",
+        "$8 split 2.5",
+        "$8 split -2",
+        "1/0 split 3 files",
+        "git split 3",
+        "7 min/mile to min/",
+        "7:60 min/mile to mph",
+        "7:3 min/km",
+        "7:30 mph to km/h",
+        "c4",
+        "c4 photos",
+        "c4 to h",
+        "H4 to Hz",
+        "C99999 to hz",
+        "0 Hz to note",
+        "440 Hz to notebook",
+        "weeks left in this",
+        "days left in this year plan",
+        "今は今 in english",
+    ] {
+        assert_eq!(answer_with(query, &ctx), Ok(None), "{query}");
+        assert_eq!(swap_units(query, &ctx), None, "{query}");
+    }
+}
+
+#[test]
 fn copy_only_a_single_decimal_amount() {
     // M2-24, Python arithmetic, SI factors and the fixed USD snapshot.
     let ctx = snapshot(1_709_146_800);
@@ -161,6 +286,11 @@ fn copy_only_a_single_decimal_amount() {
         ("10kg + 500g in g", "10500"),
         ("1 hectare in square meters", "10000"),
         ("36 km/h to m/s", "10"),
+        ("15% tip on $8", "9.20"),
+        ("7:30 min/km in min/mile", "12.07008"),
+        ("C4 to hz", "261.6255653"),
+        ("440 hz to note", "A4"),
+        ("months left in year", "10"),
         ("80 to 60 in %", "-25"),
         ("100 usd", "1250000.00"),
         ("1 usd to btc", "0.00001000"),
@@ -195,6 +325,22 @@ fn swap_preserves_the_literal_and_reverses_the_conversion() {
         ("Convert 9€ into US dollars?", "9 USD to EUR", "8.10 EUR"),
         ("12 in in ft", "12 ft to in", "144 in"),
         ("36  km/h to m/s", "36 m/s to km/h", "129.6 km/h"),
+        (
+            "7 min/mi to min/km",
+            "7 min/km to min/mile",
+            "11.265408 min/mile",
+        ),
+        (
+            "7:30 min/mi to min/km",
+            "7:30 min/km to min/mile",
+            "12.07008 min/mile",
+        ),
+        (
+            "5:30 min/km to km/h",
+            "5.5 km/h to min/km",
+            "10.90909091 min/km",
+        ),
+        ("6 min/mile to mph", "6 mph to min/mile", "10 min/mile"),
         ("1 hectare to square meters", "1 m² to ha", "0.0001 ha"),
         ("3 m^2 in cm^2", "3 cm² to m²", "0.0003 m²"),
         ("−40 °C to °F", "-40 °F to °C", "-40 °C"),
