@@ -2,6 +2,7 @@
 //! deliver a compiled program to the AppKit component; TSX never passes code.
 
 mod manifest;
+mod modules;
 mod runtime;
 #[cfg(target_os = "macos")]
 mod surface;
@@ -177,15 +178,13 @@ async fn watch(
         }
         let (scope, action) = (name.to_owned(), id.to_owned());
         let surface = surface.to_owned();
-        // Poll only the open entry and its manifest. Reading a snapshot before
-        // compiling also handles editors that replace files on save.
+        // Compare the reachable modules, including edits in shared components.
         let (snapshot, change) = blocking(move || {
             let source = manifest::root()
                 .and_then(|root| manifest::source(&root, &scope, &action, &surface));
             let snapshot = (current.revision, source);
             let change = (previous.as_ref() != Some(&snapshot)).then(|| {
-                let (entry, source) = snapshot.1.as_ref().map_err(Clone::clone)?;
-                let mut js = runtime::compile(entry, source)?;
+                let mut js = runtime::compile(snapshot.1.as_ref().map_err(Clone::clone)?)?;
                 js["name"] = scope.into();
                 js["revision"] = current.revision.into();
                 Ok::<_, String>(js)

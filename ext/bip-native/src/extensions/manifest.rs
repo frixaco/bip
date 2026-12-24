@@ -1,7 +1,7 @@
 //! Discovery reads manifests only. Resolve a selected entry *again* inside its
 //! own directory handle: neither a command id nor an import is a file path.
 
-use super::{ExtensionCommand, ExtensionInfo, status};
+use super::{ExtensionCommand, ExtensionInfo, modules, status};
 use cap_std::{ambient_authority, fs::Dir};
 use serde::Deserialize;
 use std::{collections::HashSet, io::Read, path::PathBuf};
@@ -153,7 +153,7 @@ pub(super) fn root() -> Result<PathBuf, String> {
         .ok_or_else(|| "Config folder unavailable".into())
 }
 
-fn read(dir: &Dir, path: &str) -> Result<String, String> {
+pub(super) fn read(dir: &Dir, path: &str) -> Result<String, String> {
     const LIMIT: u64 = 256 * 1024;
     if !dir.metadata(path).is_ok_and(|m| m.is_file()) {
         return Err(format!("{path}: expected a file inside the extension"));
@@ -268,7 +268,7 @@ pub(super) fn source(
     name: &str,
     id: &str,
     surface: &str,
-) -> Result<(String, String), String> {
+) -> Result<Vec<modules::Module>, String> {
     if !slug(name) || !slug(id) || status(name).disabled {
         return Err("Extension unavailable".into());
     }
@@ -308,10 +308,10 @@ pub(super) fn source(
                 .entry
         }
     };
-    let source = match dir {
-        Some(dir) => read(&dir, &entry)?,
+    let source = match &dir {
+        Some(dir) => read(dir, &entry)?,
         None if entry == "Card.tsx" => CARD.into(),
         None => ENTRY.into(),
     };
-    Ok((entry, source))
+    modules::load(dir, entry, source)
 }

@@ -18,6 +18,8 @@ Press ⌘, for Bip Settings. In Widgets, enable Tally, close Settings, then use 
 
 With a widget selected, use ⌘K to resize it, move it or hide all widgets. To restore the same layout, clear the search field and choose **Show All Widgets** from ⌘K.
 
+Widgets and search providers in your [own extension](extensions/README.md#share-code-between-entries) can import shared files and ES modules installed in that extension's folder. The prototype accepts permission-free extensions only.
+
 Put executable scripts in `~/.config/bip-prototype/commands/`. Give each a `# bip.title = My Command` header. Use `# bip.argument = Project` to ask for a value, and `# bip.mode = output` for live output or `# bip.mode = hud` to show just the last line. The default is silent.
 
 In File Search, add Home or enter individual folder paths. From the third character, up to five files and folders appear below apps. Open `Search Files` for a longer list and a preview. Return reveals the item in Finder, ⌘Return opens it, and ⇧⌘. toggles hidden items for this search. You can also edit `~/.config/bip-prototype/config.toml` while Bip runs:

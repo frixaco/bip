@@ -1,4 +1,4 @@
-use super::{Extensions, manifest, runtime};
+use super::{Extensions, manifest, modules, runtime};
 use nsh_engine::{Bundle, EngineConfig};
 use nsh_testing::Headless;
 use serde_json::{Value, json};
@@ -33,9 +33,7 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
     assert!(tasks.commands[1].action);
     fs::write(dir.join("Run.ts"), "hello").unwrap();
     assert_eq!(
-        manifest::source(root.path(), "fixture", "run", "action")
-            .unwrap()
-            .1,
+        manifest::source(root.path(), "fixture", "run", "action").unwrap()[0].source,
         "hello"
     );
     assert!(manifest::source(root.path(), "fixture", "run", "ext").is_err());
@@ -74,6 +72,87 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
 }
 
 #[test]
+fn a_view_can_import_local_modules_and_installed_esm_within_its_own_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("reader");
+    let package = dir.join("node_modules/@demo/format");
+    fs::create_dir_all(&package).unwrap();
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("extension.toml"),
+        include_str!("../../../../extensions/tally/extension.toml").replace("tally", "reader"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("Tally.tsx"),
+        r#"import { mount, Text } from '@bip/api';
+        import { label } from './src/message';
+        mount(() => <Text>{label}</Text>);"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/message.ts"),
+        "import format from '@demo/format';\nexport const label: string = format(73);",
+    )
+    .unwrap();
+    fs::write(
+        package.join("package.json"),
+        r#"{"exports":{".":{"import":"./esm.mjs","default":"./missing.js"}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        package.join("esm.mjs"),
+        "export { default } from './label.js';",
+    )
+    .unwrap();
+    let helper = package.join("label.js");
+    fs::write(&helper, "export default n => `Read ${n} pages`;").unwrap();
+    let compile = || {
+        let sources = manifest::source(root.path(), "reader", "show", "ext")?;
+        runtime::compile(&sources)
+    };
+    let run = |text: &str| {
+        let program = compile().unwrap();
+        let mut guest = start("reader", runtime::bundle("reader", &program).unwrap());
+        guest.wait_for(text).unwrap();
+    };
+    run("Read 73 pages");
+    fs::write(&helper, "export default n => `${n * 2} pages`;").unwrap();
+    run("146 pages");
+    for (source, expected) in [
+        ("import 'node:child_process'", "node:child_process"),
+        ("import 'child_process'", "child_process"),
+        ("import('bip-native')", "static imports"),
+        ("import 'nsh'", "nsh"),
+        ("import './missing'", "missing"),
+        ("const = ;", "Unexpected"),
+    ] {
+        fs::write(&helper, format!("// dependency\n{source}")).unwrap();
+        let error = compile().unwrap_err();
+        assert!(
+            error.contains("@demo/format/label.js:2:") && error.contains(expected),
+            "{error}"
+        );
+    }
+    fs::write(root.path().join("private.js"), "export default n => n;").unwrap();
+    std::os::unix::fs::symlink(root.path().join("private.js"), dir.join("escape.js")).unwrap();
+    let outside = root.path().join("node_modules/other");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("index.js"), "export default 1;").unwrap();
+    std::os::unix::fs::symlink("../../node_modules/other", dir.join("node_modules/leak")).unwrap();
+    for import in [
+        "../private.js",
+        "./escape.js",
+        "/private.js",
+        "other",
+        "leak",
+    ] {
+        fs::write(dir.join("Tally.tsx"), format!("import '{import}'")).unwrap();
+        assert!(compile().unwrap_err().contains("Tally.tsx:1:"));
+    }
+}
+
+#[test]
 fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     for source in [
         "import 'bip-native'",
@@ -82,13 +161,13 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
         "import '../other'",
     ] {
         assert!(
-            runtime::compile("App.tsx", source)
+            modules::load(None, "App.tsx".into(), source.into())
                 .unwrap_err()
                 .contains("App.tsx:1")
         );
     }
     assert!(
-        runtime::compile("App.tsx", "// first line\nconst = ;")
+        modules::load(None, "App.tsx".into(), "// first line\nconst = ;".into())
             .unwrap_err()
             .contains("App.tsx:2:")
     );
@@ -149,7 +228,8 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
         }
         mount(Probe);
     "#;
-    let program = runtime::compile("Probe.tsx", source).unwrap();
+    let sources = modules::load(None, "Probe.tsx".into(), source.into()).unwrap();
+    let program = runtime::compile(&sources).unwrap();
     let config = EngineConfig {
         ui_sets: vec![nsh_base::registry()],
         ..EngineConfig::new(runtime::bundle("probe", &program).unwrap())
@@ -188,15 +268,15 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
 }
 
 fn tally(scope: &str) -> Bundle {
-    let (path, source) = manifest::source(Path::new("."), "tally", "show", "ext").unwrap();
-    let program = runtime::compile(&path, &source).unwrap();
+    let sources = manifest::source(Path::new("."), "tally", "show", "ext").unwrap();
+    let program = runtime::compile(&sources).unwrap();
     runtime::bundle(scope, &program).unwrap()
 }
 
-fn start(scope: &str) -> Headless {
+fn start(scope: &str, bundle: Bundle) -> Headless {
     let config = EngineConfig {
         ui_sets: vec![nsh_base::registry()],
-        ..EngineConfig::new(tally(scope))
+        ..EngineConfig::new(bundle)
     };
     runtime::connect(&config.host, scope);
     Headless::start(config).unwrap()
@@ -204,15 +284,16 @@ fn start(scope: &str) -> Headless {
 
 #[test]
 fn tally_survives_engine_replacement_and_updates_only_its_own_peers() {
-    let mut first = start("same");
-    let mut peer = start("same");
-    let mut other = start("different");
+    let counter = |scope| start(scope, tally(scope));
+    let mut first = counter("same");
+    let mut peer = counter("same");
+    let mut other = counter("different");
     first.wait_for("Add one").unwrap();
     peer.wait_for("0").unwrap();
     first.press("Add one").unwrap();
     peer.wait_for("1").unwrap();
     drop(first);
-    let mut replacement = start("same");
+    let mut replacement = counter("same");
     replacement.wait_for("1").unwrap();
     other.wait_for("0").unwrap();
     replacement.press("Reset").unwrap();

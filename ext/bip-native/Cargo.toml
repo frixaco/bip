@@ -10,6 +10,7 @@ nsh-base = { version = "=0.10.1", default-features = false }
 nsh-engine = { version = "=0.10.1", default-features = false, features = ["js-core"] }
 nsh-bundler = { version = "=0.10.1", default-features = false }
 oxc = "=0.153.0"
+oxc_resolver = "=11.24.3"
 cap-std = "4"
 async-channel = "2.5"
 serde = { version = "1", features = ["derive"] }

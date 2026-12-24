@@ -1,10 +1,9 @@
-//! Keep resolution closed: compile strings, not a filesystem project. Even
-//! import-time reads by a package resolver would bypass NSH's runtime policy.
+//! Compile only the checked in-memory graph. No filesystem loader runs in JS.
 
+use super::modules::Module;
 use bip_core::{extensions, kernel::kernel};
 use nsh_core::{JsonValue, access::Capabilities};
 use nsh_engine::{Bundle, Chunk, HostCall, HostChannel, HostSender, Policy};
-use oxc::{allocator::Allocator, parser::Parser, span::SourceType};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -17,42 +16,16 @@ use std::{
 
 const API: &str = include_str!("../../../../packages/api/index.ts");
 
-pub(super) fn compile(entry: &str, source: &str) -> Result<JsonValue, String> {
-    let arena = Allocator::default();
-    let parsed = Parser::new(&arena, source, SourceType::tsx()).parse();
-    let line_at = |offset: u32| {
-        source
-            .bytes()
-            .take(offset as usize)
-            .filter(|b| *b == b'\n')
-            .count()
-            + 1
-    };
-    if let Some(error) = parsed.diagnostics.first() {
-        let line = error
-            .labels
-            .first()
-            .map_or(1, |span| line_at(span.offset()));
-        return Err(format!("{entry}:{line}: {}", error.message));
+pub(super) fn compile(sources: &[Module]) -> Result<JsonValue, String> {
+    let mut chunks = Vec::with_capacity(sources.len());
+    for Module { path, source } in sources {
+        let js =
+            nsh_bundler::compile_module(path, source, &[]).map_err(|e| format!("{path}: {e}"))?;
+        chunks.push(js);
     }
-    let record = parsed.module_record;
-    let forbidden = record
-        .requested_modules
-        .iter()
-        .find(|(name, _)| name.as_str() != "@bip/api")
-        .map(|(_, requests)| requests[0].span)
-        .or_else(|| record.dynamic_imports.first().map(|request| request.span));
-    if let Some(span) = forbidden {
-        let line = line_at(span.start);
-        return Err(format!(
-            "{entry}:{line}: only static imports from @bip/api are supported"
-        ));
-    }
-    let code =
-        nsh_bundler::compile_module(entry, source, &[]).map_err(|e| format!("{entry}: {e}"))?;
     static API_CODE: OnceLock<Result<String, String>> = OnceLock::new();
     let api = API_CODE.get_or_init(|| nsh_bundler::compile_module("index.ts", API, &[]));
-    Ok(json!({ "code": code, "api": api.as_ref().map_err(Clone::clone)? }))
+    Ok(json!({ "chunks": chunks, "api": api.as_ref().map_err(Clone::clone)? }))
 }
 
 pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
@@ -64,9 +37,16 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
     grants
         .host
         .extend(extensions::METHODS.iter().map(|s| (*s).into()));
+    let mut chunks = vec![Chunk::source("@bip/api", program["api"].as_str()?.into())];
+    for (id, code) in program["chunks"].as_array()?.iter().enumerate() {
+        chunks.push(Chunk::source(
+            format!("@bip/module/{id}"),
+            code.as_str()?.into(),
+        ));
+    }
     Some(
-        Bundle::source(program["code"].as_str()?.into())
-            .with_chunks([Chunk::source("@bip/api", program["api"].as_str()?.into())])
+        Bundle::source("import '@bip/module/0';".into())
+            .with_chunks(chunks)
             .with_app_id(Some(&format!("com.frixaco.bip.prototype.ext.{name}")))
             .with_policy(Policy {
                 harden: true,

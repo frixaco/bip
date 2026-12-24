@@ -106,8 +106,8 @@ async fn run(
 ) -> Result<JsonValue, String> {
     let (name, id, kind) = (owner.to_owned(), id.to_owned(), kind.to_owned());
     let program = crate::worker(move || {
-        let (entry, source) = manifest::source(&manifest::root()?, &name, &id, &kind)?;
-        let mut program = runtime::compile(&entry, &source)?;
+        let sources = manifest::source(&manifest::root()?, &name, &id, &kind)?;
+        let mut program = runtime::compile(&sources)?;
         program["task"] = true.into();
         program["revision"] = status(&name).revision.into();
         Ok(program)

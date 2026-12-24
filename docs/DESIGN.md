@@ -302,6 +302,8 @@ Every other NSH capability stays off.
 
 An extension can import npm packages, which bip's bundler compiles in. The engine is QuickJS, not Node: NSH provides `buffer`, `crypto`, `fs/promises`, `net`, `os`, `path`, `process`, `url`, `websocket` and `zlib`, and a package that needs any other Node built-in does not load. Raycast extensions do not run in bip.
 
+The Mac prototype accepts static ES imports of `@bip/api`, relative files and installed packages inside the user extension's folder. Resolution runs before the guest's permissions apply, so even `package.json` lookups use a directory handle limited to that folder. Bip compiles the reachable modules into one in-memory bundle with named chunks. It does not yet expose Node built-ins to these packages or accept manifests requesting `[access]`.
+
 An extension that needs something the API lacks ships a helper executable and talks to it over `spawn`. Extensions cannot load Rust at run time, because NSH compiles Rust modules into the app.
 
 Trust is simple while every extension is yours. An extension in your config folder gets what its manifest asks for, including `exec = ["*"]`, and bip asks once when an `[access]` table first appears or changes. Each engine has NSH's embedding limits, which default to a 256 MB heap and 2 seconds per call into JS, so slow JavaScript stalls one surface and nothing else. A marketplace with stricter defaults is out of scope.

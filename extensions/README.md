@@ -10,9 +10,20 @@ bip="out/Bip Prototype.app/Contents/Helpers/bip"
 "$bip" ext reload my-tally
 ```
 
-The new folder is `~/.config/bip-prototype/extensions/my-tally/` (or `$BIP_CONFIG_DIR/extensions/my-tally/`). Its editor configuration points at the API types inside the app. `tally` itself is reserved. Open **Open my-tally** in the launcher and save the TSX while it is open: Bip checks the file every 400 ms. Syntax errors leave the previous view running. Reload replaces the engine, resetting local signals. After changing the manifest, use **Manage Extensions** → **Refresh** or `ext reload`.
+The new folder is `~/.config/bip-prototype/extensions/my-tally/` (or `$BIP_CONFIG_DIR/extensions/my-tally/`). Its editor configuration points at the API types inside the app. `tally` itself is reserved. Open **Open my-tally** in the launcher and save the TSX while it is open: Bip checks the entry and its imports every 400 ms. Syntax errors leave the previous view running. Reload replaces the engine, resetting local signals. After changing the manifest, use **Manage Extensions** → **Refresh** or `ext reload`.
 
-Use API `"1"` and a separate entry file for each surface or task. A `mode = "view"` command or a widget calls `mount` in a `.tsx` file, as in [Tally](tally/Tally.tsx). A `[[widget]]` entry declares its surfaces in [the manifest](tally/extension.toml). [The card](tally/Card.tsx) uses `bip.onPress` for the keyboard and `bip.state` to share its value. Only static imports from [@bip/api](../packages/api/index.ts) work. The host compiles the entry in memory without resolving files or npm packages. It refuses `[access]` until there is a consent flow.
+Use API `"1"` and a separate entry file for each surface or task. A `mode = "view"` command or a widget calls `mount` in a `.tsx` file, as in [Tally](tally/Tally.tsx). A `[[widget]]` entry declares its surfaces in [the manifest](tally/extension.toml). [The card](tally/Card.tsx) uses `bip.onPress` for the keyboard and `bip.state` to share its value.
+
+## Share code between entries
+
+User extensions can statically import [@bip/api](../packages/api/index.ts), relative modules and ES modules installed in the extension's own `node_modules`. For example, install `pretty-bytes` with `npm install --ignore-scripts pretty-bytes@6.1.1` inside the extension. A shared `format.ts` can export a formatter for a widget and a search provider:
+
+```ts
+import prettyBytes from "pretty-bytes";
+export const format = (bytes: number) => prettyBytes(bytes, { binary: true });
+```
+
+Bip never installs packages. It compiles `.ts`, `.tsx`, `.js`, `.jsx` and `.mjs` in memory, up to 128 files and 4 MiB per entry, with a 256 KiB limit per file. Imports and symlinks cannot lead outside the extension. Use ES modules without Node built-ins, CommonJS or dynamic imports. Packages share the extension's permissions. Bip refuses `[access]` until there is a consent flow.
 
 ## Actions, search and background tasks
 
