@@ -148,12 +148,19 @@ export function Search(p: {
   const loading = () => !!request() && response.loading();
   const emptyFiles = () => browse() && !profile()?.files;
   const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : undefined;
+  const cardHeight = () => cards().length * 72;
+  // Submitting the search field and choosing a row both emit Command.onSelect.
+  // Only a pointer over the list should take focus back from the cards.
+  function pointAt(y: number) {
+    if (y >= 60 + cardHeight()) card.set(-1);
+  }
   return <>
-    <View class="flex-1">
+    <View class="flex-1" onTouchStartCapture={e => pointAt(e.pageY)}>
       <Results ref={ref => field = ref} query={p.query} placeholder={placeholder()}
+        onMouseMove={widget() ? e => pointAt(e.pagePosition.y) : undefined}
         itemClass={widget() ? unfocusedRow : undefined}
         searchPrefix={p.page ? <Control id="back" label="‹ Back" press={p.back} /> : undefined}
-        listStyle={{ marginTop: cards().length * 72, marginRight: browse() && rows().length ? 292 : 0 }}
+        listStyle={{ marginTop: cardHeight(), marginRight: browse() && rows().length ? 292 : 0 }}
         loading={!profile() || (!matches().length && loading())}
         items={rows().map(r => ({ id: r.id, label: r.label, group: r.group,
           keywords: r.group === "Files" ? [r.kind, browse() ? "preview" : r.target.split("/").at(-2) ?? ""] :
@@ -165,7 +172,7 @@ export function Search(p: {
         </View> : undefined}
         onQueryChange={e => { p.set(e.query); highlight.set(null); card.set(-1); p.fail(""); }}
         onHighlightChange={e => highlight.set(e.highlighted)} onCancel={p.back}
-        onSelect={e => { card.set(-1); run(rows().find(r => r.id === e.id)); }} />
+        onSelect={e => run(rows().find(r => r.id === e.id))} />
       <If when={browse() ? selected() : undefined}>{row => <Preview row={row()} query={p.query} hidden={p.hidden} />}</If>
       <View class="absolute inset-x-0 top-[60px]">
         <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()} connect={!!profile()?.values.launcher?.usage}

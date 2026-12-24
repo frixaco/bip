@@ -77,6 +77,10 @@ test("the widget and search action menus follow keyboard focus", async () => {
   await app.waitFor("Make Larger");
   expect(app.texts()).not.toContain("Show in Finder");
   await app.keyboard.press("escape");
+  // AppKit can submit the text field directly, bypassing the Return binding.
+  await app.submit("id:palette");
+  await app.waitFor("Widget layout");
+  await app.press("id:settings-close");
   await app.keyboard.press("down");
   await app.keyboard.press("mod+k");
   await app.waitFor("Show in Finder");
