@@ -760,14 +760,14 @@ Resting the pointer on the island for a quarter of a second opens it, and it clo
 
 During that quarter second the trackpad builds up to the opening: three light ticks, each sooner after the last, then a firmer one as the island opens. macOS offers three fixed haptic patterns and no strength control, so the build-up is in the rhythm. If the ticks blur together, one short tick at the opening remains. You feel it only on a trackpad with a finger resting on it. Accounts differ on whether macOS plays haptics for an app that is not in front, so the first spike tests that too.
 
-It holds two kinds of content. An activity is temporary and has a beginning and an end: a build, an agent thread, a keep-awake session. A module is a small widget that stays. The island has three states: invisible when there is nothing to say, compact with one item on each side of the notch, and expanded. When several things compete for the compact slots, an item that needs you beats one showing progress, which beats ambient information.
+An activity is temporary: a build, an agent thread, a keep-awake session. A module is a small widget that stays. Neither widens the closed island. Even volume and brightness notices appear only inside the open panel. Displays without a notch show a small unlabeled handle during activity. The accessibility hint summarizes up to two items, prioritizing requests over progress and progress over ambient information.
 
 This is what you chose for it:
 
 | Shows | Comes from | Milestone |
 | --- | --- | --- |
 | Agent threads: how many are working, which one just finished, which one waits for approval | Amp extension | M3 |
-| AI subscription limits and reset times; compact only when a limit passes 80% or resets | AI Usage extension | M3 |
+| AI subscription limits and reset times; summarized when a limit passes 80% or resets | AI Usage extension | M3 |
 | Progress and result of a script or command | script commands, `bip island push` | M3 |
 | Dev servers and background processes you run, in the expanded view | kernel | M3 |
 | A short confirmation when something is copied | kernel | M3 |
@@ -793,7 +793,7 @@ The Mac prototype checks for Vorssaint and competing filters before taking a key
 
 On macOS 27.3.1 the signed prototype handled nine synthetic system key presses. Independent readings confirmed steps of 1/16 for volume and brightness, 1/64 with ⇧⌥, and mute. A downstream observer saw both press and release without Bip's tap and neither with it. This run did not test the physical keyboard or record the system's own display.
 
-Modules follow the app in front. The kernel publishes the frontmost app, and an island module can name the apps it belongs to. While one of them is in front, that module takes the first compact slot.
+Modules follow the app in front. The kernel publishes the frontmost app, and an island module can name the apps it belongs to. While one of them is in front, that module leads the summary.
 
 ```toml
 [[island]]
@@ -824,7 +824,7 @@ What bip takes from Nex is how styling code is organized. Nex is MIT, so bip can
 | In-app shortcuts come from one commands table with `mac`, `windows` and `other` keys: ⌘ on macOS, Ctrl elsewhere. | `src/state/commands.ts` |
 | Every interactive element has a `testID` and an accessibility label. | tests select by them |
 
-Materials differ per OS, and bip accepts the difference. Until bip's own design says otherwise, the palette uses Liquid Glass on macOS 26 and later, Acrylic on Windows 11, and an opaque tinted surface on older systems, and the switcher looks like the palette. On Linux the palette is opaque and tinted too, with blur behind it where the compositor honors Quickshell's `BackgroundEffect`. The island is solid black on every system, closed and open. Nex found that blur behind a popover on Windows "reads the view's own last frame, leaving a ghost", so popovers there are nearly opaque.
+Materials differ per OS, and bip accepts the difference. Until bip's own design says otherwise, the palette uses Liquid Glass on macOS 26 and later, Acrylic on Windows 11, and an opaque tinted surface on older systems, and the switcher looks like the palette. On Linux the palette is opaque and tinted too, with blur behind it where the compositor honors Quickshell's `BackgroundEffect`. The open island is solid black on every system. Nex found that blur behind a popover on Windows "reads the view's own last frame, leaving a ghost", so popovers there are nearly opaque.
 
 Bip is light or dark as the system is, and changes with it. Your `theme.toml` overrides tokens. NSH's `setTheme` replaces the whole theme, so bip merges your overrides over a copy of the built-in one and applies the result on reload. Extensions get the same controls through `ui` in `@bip/api`, and the API's runtime applies the same merged theme inside each extension engine, so a card you write matches the shell.
 

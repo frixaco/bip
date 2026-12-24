@@ -358,7 +358,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
   const track = () => media.error() ? undefined : media() ?? undefined;
   const sources = usageProviders.map(({ id, name }) => provider(id, name));
   const providers = computed(() => usageEnabled() ? sources : []);
-  const compact = computed(() => {
+  const summary = computed(() => {
     if (notice()) return notice();
     const rows = items() ?? [];
     const working = rows.filter(item => item.agent === "working");
@@ -395,8 +395,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     const [first, second] = slots;
     return first && (second ? [first.brief, second.brief] : [first.title, first.detail]);
   });
-  const active = () => !!compact();
-  const visible = () => !!notch() || expanded() || active();
+  const visible = () => !!notch() || expanded() || !!summary();
 
   let shape: ViewRef | undefined;
   const delays: number[] = [];
@@ -447,22 +446,13 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     onClosePress={() => resize(false)} onFocusChange={({ focused }) => { if (!focused) resize(false); }}>
     <View class="flex-1 items-center" style={{ pointerEvents: "box-none" }}>
       <View ref={ref => shape = ref} testID="island-surface" accessibilityLabel="Dynamic Island, drop files here"
-        class={expanded() || active() ? `overflow-hidden bg-blackout ${notch() ? "rounded-b-[20px]" : "rounded-[20px]"}` : ""}
-        style={expanded() ? frame : {
-          width: (notch()?.size.width ?? 0) + (active() ? 222 : 0), height: notch()?.size.height ?? 28,
-        }} onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)}
+        class={expanded() || !notch() ? `overflow-hidden bg-blackout ${notch() ? "rounded-b-[20px]" : "rounded-[20px]"}` : ""}
+        style={expanded() ? frame : notch()?.size ?? { width: 48, height: 8 }}
+        onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)}
         onFileDrop={({ uris }) => { open(); perform(Bip.request({ method: "shelf.add", uris })); }}>
         <If when={expanded()} else={
-          <Button testID="island-open" accessibilityLabel="Open Dynamic Island" accessibilityHint={compact()?.join(", ")}
-            class="flex-1 flex-row items-center" onPress={open}>
-            <If when={compact()}>{slots => (
-              <>
-                <Text class={`flex-1 text-center px-2 ${label}`}>{slots()[0]}</Text>
-                <View style={{ width: notch()?.size.width ?? 0 }} />
-                <Text class={`flex-1 text-center px-2 ${label}`}>{slots()[1]}</Text>
-              </>
-            )}</If>
-          </Button>
+          <Button testID="island-open" accessibilityLabel="Open Dynamic Island" accessibilityHint={summary()?.join(", ")}
+            class="flex-1" onPress={open} />
         }>
           <View class="flex-row items-center justify-center" style={{ height: notch()?.size.height ?? 28 }}>
             <If when={notice()}>{slots => <>

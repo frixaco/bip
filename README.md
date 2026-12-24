@@ -98,7 +98,7 @@ Configuration is meant to be read and edited by hand:
 
 Most features work on all three systems. These differ:
 
-- The island sits on the notch on a Mac that has one, and is a pill at the top of the screen everywhere else.
+- Hover over the notch for a quarter second to see the island. It leaves the menu bar clear when you move away. Displays without a notch use a small top-center handle during activity.
 - Volume can be boosted above 100% on macOS and Linux, not on Windows.
 - The app switcher is for the Mac only.
 - On Linux, global hotkeys, clipboard capture and cleaning mode depend on what the compositor allows.
