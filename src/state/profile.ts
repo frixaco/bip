@@ -7,6 +7,7 @@ type Profile = {
   sites: Record<string, string>;
   currency: string;
   shortcutError?: string;
+  needsAccessibility?: boolean;
   warning?: string;
   headphones?: { enabled: boolean; pending: boolean; warning?: string };
   bindings: string[];

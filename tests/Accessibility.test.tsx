@@ -1,0 +1,32 @@
+import { expect, open, test } from "nsh/test";
+
+test("missing media key access links straight to Settings without opening it automatically", async () => {
+  const opened: string[] = [];
+  const state = (enabled: boolean) => ({
+    values: { island: { enabled: true, media_keys: enabled } }, sources: {}, bindings: [], needsAccessibility: enabled,
+  });
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: { "bip-native": {
+      "Bip.start": state(false),
+      "Bip.refresh": state(false),
+      "Bip.edit": (group: string, key: string, enabled: boolean) => {
+        expect([group, key]).toEqual(["island", "media_keys"]);
+        return state(enabled);
+      },
+      "Bip.provider": (name: string) => { opened.push(name); },
+    } },
+  });
+  await app.waitFor("Suggestions");
+  await app.keyboard.press("mod+,");
+  await app.press("id:settings-island");
+  await app.waitFor("Volume and brightness keys");
+  expect(app.texts()).not.toContain("Open Settings");
+  await app.press("id:media-keys");
+  await app.waitFor("Open Settings");
+  expect(opened).toEqual([]);
+  await app.press("id:media-access");
+  expect(opened).toEqual(["accessibility"]);
+  await app.press("id:media-keys");
+  await app.waitUntil(() => !app.texts().includes("Open Settings"));
+});

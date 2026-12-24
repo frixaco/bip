@@ -1,17 +1,17 @@
 use super::{OWN_WRITE, allowed};
-use crate::Mac;
+use crate::{Accessibility, Mac};
 use block2::RcBlock;
 use objc2::{
-    MainThreadMarker, available,
+    MainThreadMarker,
     rc::{Retained, autoreleasepool},
 };
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSPasteboard, NSRunningApplication, NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSOperationQueue, NSString};
+use objc2_foundation::{NSOperationQueue, NSString};
 use std::{
     cell::Cell,
-    ffi::{CStr, c_void},
+    ffi::c_void,
     ptr,
     sync::{
         Arc, Mutex, Weak,
@@ -112,11 +112,6 @@ impl Receipt {
     }
 }
 
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
-}
-
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
@@ -137,32 +132,8 @@ unsafe extern "C" {
 }
 
 fn trusted() -> bool {
-    // SAFETY: these are non-prompting checks. On 27.3+ a check without
-    // the all-applications option can succeed for an unrelated grant.
-    unsafe {
-        if !CGPreflightPostEventAccess() {
-            return false;
-        }
-        if !available!(macos = 27.3) {
-            return AXIsProcessTrustedWithOptions(ptr::null()) != 0;
-        }
-        // AXUIElement.h declares immutable CFStringRef constants. Resolve
-        // them at runtime so older systems can still load the executable.
-        let symbol = |name: &CStr| {
-            libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr())
-                .cast::<*const NSString>()
-                .as_ref()?
-                .as_ref()
-        };
-        let Some(key) = symbol(c"kAXTrustedCheckOptionTargetBundleIdentifier") else {
-            return false;
-        };
-        let Some(all) = symbol(c"kAXTrustedCheckTargetAllApplications") else {
-            return false;
-        };
-        let options = NSDictionary::from_slices(&[key], &[all]);
-        AXIsProcessTrustedWithOptions(ptr::from_ref(&*options).cast()) != 0
-    }
+    // SAFETY: preflight only, without prompting or posting any events.
+    unsafe { CGPreflightPostEventAccess() && Mac.full_access() }
 }
 
 const COMMAND: u64 = 1 << 20;

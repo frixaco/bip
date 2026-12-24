@@ -1,11 +1,11 @@
 //! Filtering only: neither text nor raw key codes cross the platform boundary.
-use crate::Mac;
+use crate::{Accessibility, Mac};
 use block2::RcBlock;
-use objc2::{MainThreadMarker, available, rc::autoreleasepool};
-use objc2_foundation::{NSDictionary, NSOperationQueue, NSString, ns_string};
+use objc2::{MainThreadMarker, rc::autoreleasepool};
+use objc2_foundation::{NSOperationQueue, ns_string};
 use std::{
     cell::Cell,
-    ffi::{CStr, c_void},
+    ffi::c_void,
     ptr,
     sync::mpsc,
     time::{Duration, Instant},
@@ -33,11 +33,6 @@ type Pending = Cell<Result<Input, &'static str>>;
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
-}
-
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    fn AXIsProcessTrustedWithOptions(options: Ref) -> u8;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -71,34 +66,8 @@ unsafe extern "C" {
     fn CFRelease(object: Ref);
 }
 
-// On 27.3+ the check without a target also accepts chosen apps only. Resolve
-// the new CFString constants dynamically so older systems can still launch.
-fn full_access() -> bool {
-    // SAFETY: AXUIElement.h exports pointers to immutable CFStrings, toll-free
-    // bridged to NSString. Both symbols must exist. No prompt option is set.
-    unsafe {
-        if !available!(macos = 27.3) {
-            return AXIsProcessTrustedWithOptions(ptr::null()) != 0;
-        }
-        let symbol = |name: &CStr| {
-            libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr())
-                .cast::<*const NSString>()
-                .as_ref()?
-                .as_ref()
-        };
-        let Some(key) = symbol(c"kAXTrustedCheckOptionTargetBundleIdentifier") else {
-            return false;
-        };
-        let Some(all) = symbol(c"kAXTrustedCheckTargetAllApplications") else {
-            return false;
-        };
-        let options = NSDictionary::from_slices(&[key], &[all]);
-        AXIsProcessTrustedWithOptions(ptr::from_ref(&*options).cast()) != 0
-    }
-}
-
 fn check_session() -> Result<(), String> {
-    if !full_access() {
+    if !Mac.full_access() {
         return Err("In System Settings, allow bip to control the entire Mac under System & App Protection Override (Accessibility), not just selected apps.".into());
     }
     // SAFETY: CGSession.h's kCGSessionOnConsoleKey is a CFBoolean. Release

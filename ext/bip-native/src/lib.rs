@@ -170,6 +170,8 @@ impl Bip {
         }
         if reason == "extensions" || reason == "config" {
             worker(commands).await?;
+        }
+        if matches!(reason.as_str(), "extensions" | "config" | "accessibility") {
             run_on_main_thread(move || k.register())
                 .await
                 .map_err(|e| e.to_string())?;

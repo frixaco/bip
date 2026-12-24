@@ -36,6 +36,8 @@ enter = "open" # swap Return and ⌘Return
 
 The first search builds a filename index in the background. Later searches use a saved snapshot and follow changes on disk. The scanner skips app packages, photo libraries, caches and `node_modules`. macOS may restrict which folders it can see. `BIP_CONFIG_DIR` and `BIP_DATA_DIR` override the config and local data folders. Either override disables login registration.
 
+For media keys, quit Vorssaint and open the packaged app. In **Dynamic Island**, turn on **Show Dynamic Island** and **Volume and brightness keys**. If **Open Settings** appears, it takes you to **System & App Protection Override** on macOS 27.3 or later, or **Accessibility** on older versions. Use **+** to select `out/Bip Prototype.app`. Review [what full control allows](https://support.apple.com/en-us/149699) before approving it. Return to Bip's Dynamic Island settings to recheck access. With access limited to selected apps, macOS keeps the keys.
+
 Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The prototype leaves ⌘Tab alone pending the [signed switcher test](spikes/4-switcher/README.md). It has no signed update feed, keep-awake mode or Mac restart command.
 
 ## Features

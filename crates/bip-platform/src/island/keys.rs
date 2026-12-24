@@ -3,17 +3,17 @@
 mod levels;
 
 use super::{CFRelease, IslandDisplay, Ref};
-use crate::{Mac, cleaning::InputGuard};
+use crate::{Accessibility, Mac, cleaning::InputGuard};
 use block2::RcBlock;
 use objc2::{
-    Encoding, RefEncode, available, class, msg_send,
+    Encoding, RefEncode, class, msg_send,
     rc::{Retained, autoreleasepool},
     runtime::AnyObject,
 };
 use objc2_app_kit::NSRunningApplication;
-use objc2_foundation::{NSDictionary, NSOperationQueue, NSProcessInfo, NSString, ns_string};
+use objc2_foundation::{NSOperationQueue, NSProcessInfo, ns_string};
 use std::{
-    ffi::{CStr, c_void},
+    ffi::c_void,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
@@ -119,11 +119,6 @@ impl Keys {
 
 type Event = *mut c_void;
 
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    fn AXIsProcessTrustedWithOptions(options: Ref) -> u8;
-}
-
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGGetEventTapList(max: u32, taps: *mut TapInfo, count: &mut u32) -> i32;
@@ -196,32 +191,8 @@ fn uncontested() -> bool {
             .any(|t| t.conflicts(std::process::id() as i32))
 }
 
-fn trusted() -> bool {
-    // SAFETY: AXUIElement.h's two CFString constants are required on 27.3+.
-    // No prompt option, no cached grant, no fallback to chosen apps only.
-    unsafe {
-        if !available!(macos = 27.3) {
-            return AXIsProcessTrustedWithOptions(ptr::null()) != 0;
-        }
-        let symbol = |name: &CStr| {
-            libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr())
-                .cast::<*const NSString>()
-                .as_ref()?
-                .as_ref()
-        };
-        let Some(key) = symbol(c"kAXTrustedCheckOptionTargetBundleIdentifier") else {
-            return false;
-        };
-        let Some(all) = symbol(c"kAXTrustedCheckTargetAllApplications") else {
-            return false;
-        };
-        let options = NSDictionary::from_slices(&[key], &[all]);
-        AXIsProcessTrustedWithOptions(ptr::from_ref(&*options).cast()) != 0
-    }
-}
-
 fn available() -> Result<(), &'static str> {
-    if !trusted() {
+    if !Mac.full_access() {
         return Err("Volume and brightness keys need Accessibility for the entire Mac");
     }
     // Use cleaning's main-thread Carbon probe, including at each press.

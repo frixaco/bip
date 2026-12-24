@@ -1,3 +1,4 @@
+mod accessibility;
 pub mod audio;
 pub mod cleaning;
 pub mod commands;
@@ -13,6 +14,7 @@ pub mod widgets;
 
 use std::path::{Path, PathBuf};
 
+pub use accessibility::Accessibility;
 pub use macos::Mac;
 
 #[derive(Clone)]

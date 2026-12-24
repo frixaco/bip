@@ -417,7 +417,7 @@ The local Mac prototype uses `~/.config/bip-prototype` and reserves ⌃⌥Space 
 
 On the prototype, `island.agents` is a boolean, off until you choose to show Amp threads. `sounds.agents` defaults to true. The login agent is opt-in through the signed package's General settings. Its registration belongs to macOS, not to synced dotfiles. The host-specific filename uses the local name returned by `hostname` without a network lookup.
 
-`island.media_keys` is a boolean, off by default. When enabled, Bip handles volume and brightness only with full Accessibility access, no conflicting key filter and a visible island. A missing heartbeat returns the keys to macOS within 2.5 seconds. `island.widgets` is an array of extension widget IDs and defaults to empty.
+`island.media_keys` is a boolean, off by default. When enabled, Bip handles volume and brightness only with full Accessibility access, no conflicting key filter and a visible island. If access is missing, **Open Settings** in Dynamic Island settings takes you to the permission pane. Bip checks again when that window regains focus and at each press. A missing heartbeat returns the keys to macOS within 2.5 seconds. `island.widgets` is an array of extension widget IDs and defaults to empty.
 
 ## The palette is a full window, and ⌘K lists what you can do with a row
 
@@ -844,6 +844,8 @@ A feature that is switched off runs nothing: no watcher, no event tap, no regist
 | Notifications | session ended, battery cutoff, heat cutoff, bip staying down after five crashes | silent |
 
 On macOS 27.3.1 the packaged prototype's first Home scan prompted separately for Downloads and iCloud Drive. The first file query waited for those decisions. Subsequent queries used the saved index.
+
+On the same Mac, requesting Accessibility with `AXIsProcessTrustedWithOptions` from the signed prototype showed no prompt. The Accessibility settings link opened **System & App Protection Override**, where the owner uses **+** to select Bip Prototype and reviews the scope of access. Bip uses that link directly.
 
 macOS 27.3 changed the Accessibility permission. For an app that is not an assistive tool, System Settings now calls it System & App Protection Override and lets you grant either the entire Mac or only the apps you choose. This document keeps the short name. The old check, `AXIsProcessTrusted`, reportedly says yes as soon as one app is chosen, so bip asks about all applications, with an option that 27.3 added. Developers also report that with chosen apps only, an event tap can be created and then receive nothing, and a synthetic ⌘V reaches only those apps. Cleaning mode, pointer movement and the switcher therefore refuse to start without the full grant and say which choice to make. A paste into an app you did not choose stays on the clipboard. Full Disk Access can be limited to chosen folders in the same way, and file search then misses the others.
 

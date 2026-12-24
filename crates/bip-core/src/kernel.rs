@@ -7,8 +7,8 @@ use crate::{
 };
 use async_channel::{Receiver, Sender};
 use bip_platform::{
-    Desktop, Hotkeys, Mac, Region, island::MediaKeys, launcher::Launcher, pasteboard::Pasteboard,
-    processes::LocalSocket,
+    Accessibility, Desktop, Hotkeys, Mac, Region, island::MediaKeys, launcher::Launcher,
+    pasteboard::Pasteboard, processes::LocalSocket,
 };
 use serde_json::{Value, json};
 use std::{
@@ -35,6 +35,7 @@ pub struct Kernel {
 struct Registration {
     warnings: Vec<String>,
     shortcut_error: Option<String>,
+    needs_accessibility: bool,
 }
 
 static INSTANCE: OnceLock<Result<Kernel, String>> = OnceLock::new();
@@ -139,7 +140,9 @@ impl Kernel {
         }
         let island = self.catalog.read().unwrap().preferences["island"].clone();
         let mut keys = self.media_keys.lock().unwrap();
-        if island["enabled"] != true || island["media_keys"] != true {
+        let enabled = island["enabled"] == true && island["media_keys"] == true;
+        let needs_accessibility = enabled && !Mac.full_access();
+        if !enabled || needs_accessibility {
             keys.take();
         } else if keys.is_none() {
             match Mac.watch_media_keys(move |kind, level, muted| {
@@ -159,6 +162,7 @@ impl Kernel {
         *self.diagnostics.lock().unwrap() = Registration {
             warnings,
             shortcut_error,
+            needs_accessibility,
         };
     }
 
@@ -214,6 +218,7 @@ impl Kernel {
             "values": c.preferences, "sites": sites, "sources": sources, "warning": c.warning,
             "files": c.files.is_some(), "bindings": registration.warnings,
             "shortcutError": registration.shortcut_error, "currency": c.calc.currency,
+            "needsAccessibility": registration.needs_accessibility,
             "headphones": self.headphones.status().ok(),
         })
     }

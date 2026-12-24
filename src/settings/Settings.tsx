@@ -243,7 +243,10 @@ export function Settings() {
           <Option title="Open on"><Choices id="island-open" options={{hover:"Hover",click:"Click"}} value={values()?.island?.open_on ?? "hover"} set={v=>save("island","open_on",v)} /></Option>
           <Option title="Trackpad feedback"><Toggle id="haptics" label="Trackpad feedback" checked={values()?.island?.haptics !== false} set={v=>save("island","haptics",v)} /></Option>
           <Option title="Full-screen apps"><Choices id="fullscreen" options={{hide:"Hide",show:"Show"}} value={values()?.island?.full_screen ?? "hide"} set={v=>save("island","full_screen",v)} /></Option>
-          <Option title="Volume and brightness keys" note="Show levels in the island. Requires full Accessibility access.">
+          <Option title="Volume and brightness keys" note={profile()?.needsAccessibility ? "Needs permission to control the entire Mac." : "Show levels in the island. Requires full Accessibility access."}>
+            <If when={profile()?.needsAccessibility}>
+              <Control id="media-access" label="Open Settings" press={()=>open("accessibility")} />
+            </If>
             <Toggle id="media-keys" label="Volume and brightness keys" checked={!!values()?.island?.media_keys} set={v=>save("island","media_keys",v)} />
           </Option>
           <Option title="Amp threads" note="Read active threads from the local Amp CLI."><Toggle id="agents" label="Amp threads" checked={!!values()?.island?.agents} set={v=>save("island","agents",v)} /></Option>
@@ -264,6 +267,7 @@ export function Settings() {
 
 export function SettingsWindow(p:{close:()=>void}) {
   return <Window id="settings" title="Bip Settings" kind="panel" open={!!section()} onOpenChange={e=>{if(!e.open)p.close();}}
+    onFocusChange={({focused})=>{if(focused && section()==="island" && values()?.island?.media_keys) void refresh("accessibility");}}
     defaultSize={{width:672,height:418}} defaultPosition="center" closeOnBlur={false} closeOnEscape transparent shadow resizable={false} frame="none">
     <Settings />
   </Window>;
