@@ -1,4 +1,4 @@
-import { save } from "./profile";
+import { profile, save, widgets } from "./profile";
 
 const name = (card: string) => card.slice(0, card.lastIndexOf(":"));
 const span = (card: string) => Number(card.slice(card.lastIndexOf(":") + 1));
@@ -8,6 +8,13 @@ export type CardAction = { id: string; label: string; shortcut?: string; run: ()
 export function fitCards(ids: string[]) {
   const wide = ids.length === 3 && ids.includes("ai-usage/limits");
   return ids.map(id => `${id}:${wide ? (id === "ai-usage/limits" ? 6 : 3) : 12 / ids.length}`);
+}
+
+// Arrow navigation and Move Up/Down both follow the center of the source card.
+export function columnAcross(row: string[], x: number, other: string[]) {
+  const center = row.slice(0, x).reduce((sum, card) => sum + span(card), span(row[x]) / 2);
+  let end = 0;
+  return other.findIndex(card => (end += span(card)) >= center);
 }
 
 // Keep every row at twelve columns, including at the ends of a resize.
@@ -21,7 +28,8 @@ export function cardActions(layout: string[][], index: number, select: (index: n
   function add(action: string, label: string, shortcut: string | undefined, rows: string[][], next: number) {
     actions.push({ id: action, label, shortcut, run: async () => {
       await save("launcher", "widgets", rows);
-      select(next);
+      // save reports errors in the footer and resolves even when nothing changed.
+      if (JSON.stringify(widgets()) === JSON.stringify(rows)) select(next);
     } });
   }
   const replace = (cards: string[]) => layout.map((r, i) => i === y ? cards : r).filter(r => r.length);
@@ -46,7 +54,7 @@ export function cardActions(layout: string[][], index: number, select: (index: n
   }
   if (layout.length === 2) {
     const other = layout[1 - y];
-    const dest = Math.min(x, other.length - 1);
+    const dest = columnAcross(row, x, other);
     const rows = layout.map(r => [...r]);
     rows[1-y][dest] = `${id}:${span(other[dest])}`;
     rows[y][x] = `${name(other[dest])}:${span(row[x])}`;
@@ -57,7 +65,7 @@ export function cardActions(layout: string[][], index: number, select: (index: n
   add("remove", "Remove Widget", "ctrl+x", replace(fitCards(rest.map(name))), -1);
   actions.push({ id: "hide-widgets", label: "Hide All Widgets", run: async () => {
     await save("launcher", "widgets_hidden", true);
-    select(-1);
+    if (profile()?.values.launcher?.widgets_hidden) select(-1);
   } });
   return actions;
 }
