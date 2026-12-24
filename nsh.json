@@ -11,6 +11,7 @@
   },
   "macos": {
     "activationPolicy": "accessory",
+    "entitlements": { "com.apple.security.automation.apple-events": true },
     "infoPlist": {
       "LSMinimumSystemVersion": "26.0",
       "NSAudioCaptureUsageDescription": "Bip adjusts the volume of the selected app by processing its audio locally.",

@@ -226,17 +226,21 @@ pub fn run(
         if !args.is_empty() {
             return Err("System actions take no arguments".into());
         }
+        let default_prompt = match target {
+            "restart" => Some("Restart this Mac?"),
+            "shut-down" => Some("Shut down this Mac?"),
+            "log-out" => Some("Log out of this Mac?"),
+            "empty-trash" => Some("Permanently delete everything in the Trash?"),
+            "quit-all" => Some("Quit all applications except Finder and bip?"),
+            _ => None,
+        };
         let ask = context.preferences["actions"]["confirm"]
             .as_array()
-            .map_or(matches!(target, "empty-trash" | "quit-all"), |list| {
+            .map_or(default_prompt.is_some(), |list| {
                 list.iter().any(|v| v == target)
             });
         if ask || confirmation.is_some() {
-            let message = match target {
-                "empty-trash" => "Permanently delete everything in the Trash?".into(),
-                "quit-all" => "Quit all applications except Finder and bip?".into(),
-                _ => format!("{label}?"),
-            };
+            let message = default_prompt.map_or_else(|| format!("{label}?"), String::from);
             if let Some(question) = confirm(platform, confirmation, ("system", target), message)? {
                 return Ok(question);
             }

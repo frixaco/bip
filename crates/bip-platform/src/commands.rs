@@ -21,6 +21,9 @@ use std::{
 pub const SYSTEM_ACTIONS: &[(&str, &str)] = &[
     ("lock", "Lock Screen"),
     ("sleep", "Sleep"),
+    ("restart", "Restart"),
+    ("shut-down", "Shut Down"),
+    ("log-out", "Log Out"),
     ("toggle-appearance", "Toggle System Appearance"),
     ("toggle-bluetooth", "Toggle Bluetooth"),
     ("mute", "Toggle Mute"),
@@ -104,6 +107,25 @@ impl Commands for Mac {
         autoreleasepool(|_| match id {
             "lock" => lock(),
             "sleep" => tool("/usr/bin/pmset", &["sleepnow"]),
+            // Without this option System Events always saves open windows.
+            "restart" => tool(
+                "/usr/bin/osascript",
+                &[
+                    "-e",
+                    "tell application \"System Events\" to restart with state saving preference",
+                ],
+            ),
+            "shut-down" => tool(
+                "/usr/bin/osascript",
+                &[
+                    "-e",
+                    "tell application \"System Events\" to shut down with state saving preference",
+                ],
+            ),
+            "log-out" => tool(
+                "/usr/bin/osascript",
+                &["-e", "tell application \"System Events\" to log out"],
+            ),
             "toggle-bluetooth" => bluetooth(),
             "toggle-appearance" => tool(
                 "/usr/bin/osascript",

@@ -208,6 +208,11 @@ impl Bip {
         Ok(kernel()?.catalog.read().unwrap().find(&id).map(Into::into))
     }
 
+    /// Revoke a pending confirmation when its question is dismissed.
+    pub fn cancel_confirmation(token: String) {
+        bip_core::commands::cancel(&token);
+    }
+
     /// Append the best files without blocking catalog search.
     pub async fn files(
         query: String,

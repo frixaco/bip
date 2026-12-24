@@ -32,23 +32,32 @@ export function Palette(p: Props) {
   let previous = "";
   let running: object | undefined;
 
+  function dismiss() {
+    const result = prompt()?.result;
+    if (result?.kind === "confirm") Bip.cancelConfirmation(result.token);
+    prompt.set(undefined);
+  }
+
   function navigate(id: string, value = "") {
     running = undefined;
     if (!page() && id) previous = query();
     page.set(id);
     query.set(value);
-    prompt.set(undefined);
+    dismiss();
     error.set("");
     revision.update(n => n + 1);
   }
   function back() {
     running = undefined;
     if (prompt()) {
-      prompt.set(undefined);
+      dismiss();
       error.set("");
     } else if (page()) navigate("", previous);
     else p.hide();
   }
+  effect(() => {
+    if (!p.visible && prompt()?.result.kind === "confirm") untracked(back);
+  });
   effect(() => {
     if (!p.reset) return;
     untracked(() => { hiddenOverride.set(undefined); navigate(""); });

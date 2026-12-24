@@ -46,7 +46,9 @@ Bip releases the keys when Vorssaint starts and shows **Paused** beside the swit
 
 On macOS 27.3, click **+** and search for **Bip Prototype**. The build in `out/` may not appear, and the app need not be in Recently Requested. Review [what full control allows](https://support.apple.com/en-us/149699) before choosing **Override System Protections**. **Choose Apps** grants limited access, which leaves the keys with macOS. Return to Bip's Dynamic Island settings to recheck access. An ad hoc rebuild can invalidate an earlier grant.
 
-Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The prototype leaves ⌘Tab alone pending the [signed switcher test](spikes/4-switcher/README.md). It has no signed update feed, keep-awake mode or Mac restart command.
+Restart, Shut Down, Log Out, Empty Trash and Quit All Applications ask for confirmation, including from a hotkey. Escape cancels. If you set `[actions].confirm`, your list replaces the defaults. Test these actions only in a disposable macOS VM.
+
+Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The prototype leaves ⌘Tab alone pending the [signed switcher test](spikes/4-switcher/README.md). It has no signed update feed or keep-awake mode.
 
 ## Features
 

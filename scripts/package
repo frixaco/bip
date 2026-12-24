@@ -35,6 +35,6 @@ cp "${CARGO_TARGET_DIR:-target}/release/bip" "$app/Contents/Helpers/bip"
 # Local builds need a stable identity for privacy grants, not a timestamp server.
 identity=${BIP_SIGN_IDENTITY:--}
 codesign --force --sign "$identity" --timestamp=none --options runtime "$app/Contents/Helpers/bip"
-codesign --force --sign "$identity" --timestamp=none --preserve-metadata=identifier,entitlements,flags,runtime "$app"
+codesign --force --sign "$identity" --timestamp=none --options runtime --preserve-metadata=identifier,entitlements "$app"
 codesign --verify --deep --strict "$app"
 mv "$app" "$out/"

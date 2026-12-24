@@ -51,8 +51,23 @@ fn discovers_only_executable_commands_with_valid_headers() {
     assert_eq!(scripts[0].label, "Test command");
     assert_eq!(scripts[0].target, valid);
     assert_eq!(scripts[0].actions, ["run", "reveal", "edit", "path"]);
-    for id in ["restart", "shut-down", "log-out", "keep-awake"] {
-        assert!(all.iter().all(|r| r.target != id));
+}
+
+#[test]
+fn system_actions_include_mac_session_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = rows(dir.path());
+    for (target, label) in [
+        ("restart", "Restart"),
+        ("shut-down", "Shut Down"),
+        ("log-out", "Log Out"),
+    ] {
+        let id = format!("system:{target}");
+        let row = catalog.iter().find(|r| r.id == id).expect(&id);
+        assert_eq!(row.kind, "System Action");
+        assert_eq!(row.label, label);
+        assert_eq!(row.target, target);
+        assert_eq!(row.actions, ["run"]);
     }
 }
 
@@ -210,21 +225,68 @@ fn token(result: Result<Outcome, String>) -> String {
 static DIALOG: Mutex<()> = Mutex::new(());
 
 #[test]
+fn system_actions_require_one_approval_bound_to_the_requested_target() {
+    let _dialog = DIALOG.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    for (id, other) in [
+        ("restart", "shut-down"),
+        ("shut-down", "log-out"),
+        ("log-out", "restart"),
+        ("quit-all", "empty-trash"),
+        ("empty-trash", "sleep"),
+    ] {
+        let fake = Fake::default();
+        let system = |id: &str, t: Option<&str>| run(&fake, ctx, id, &[], t, &mut |_| {});
+        let canceled = token(system(id, None));
+        cancel(&canceled);
+        assert!(system(id, Some(&canceled)).is_err());
+        let wrong = token(system(id, None));
+        assert!(system(other, Some(&wrong)).is_err());
+        assert!(system(id, Some(&wrong)).is_err());
+        let right = token(system(id, None));
+        assert!(fake.0.borrow().is_empty());
+        assert!(matches!(system(id, Some(&right)), Ok(Outcome::Done { .. })));
+        assert!(system(id, Some(&right)).is_err());
+        assert_eq!(fake.0.borrow().as_slice(), [id]);
+    }
+}
+
+#[test]
+fn system_actions_configured_confirmations_replace_the_defaults() {
+    let _dialog = DIALOG.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let custom = Context {
+        preferences: &json!({"actions":{"confirm":["sleep", "shut-down"]}}),
+        ..ctx
+    };
+    let none = Context {
+        preferences: &json!({"actions":{"confirm":[]}}),
+        ..ctx
+    };
+    let fake = Fake::default();
+    let system = |ctx, id: &str| run(&fake, ctx, id, &[], None, &mut |_| {});
+    for id in ["sleep", "shut-down"] {
+        cancel(&token(system(custom, id)));
+    }
+    assert!(fake.0.borrow().is_empty());
+    system(ctx, "sleep").unwrap();
+    system(custom, "restart").unwrap();
+    system(custom, "log-out").unwrap();
+    system(none, "shut-down").unwrap();
+    assert_eq!(
+        fake.0.borrow().as_slice(),
+        ["sleep", "restart", "log-out", "shut-down"]
+    );
+}
+
+#[test]
 fn consent_is_bound_to_the_invocation_and_only_header_opt_in_is_remembered() {
     let _dialog = DIALOG.lock().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let ctx = context(dir.path());
     let fake = Fake::default();
-    let system = |id: &str, t: Option<&str>| run(&fake, ctx, id, &[], t, &mut |_| {});
-    let canceled = token(system("empty-trash", None));
-    cancel(&canceled);
-    assert!(system("empty-trash", Some(&canceled)).is_err());
-    let wrong = token(system("quit-all", None));
-    assert!(system("empty-trash", Some(&wrong)).is_err());
-    let right = token(system("quit-all", None));
-    assert!(fake.0.borrow().is_empty());
-    system("quit-all", Some(&right)).unwrap();
-    assert!(system("quit-all", Some(&right)).is_err());
     let root = dir.path().canonicalize().unwrap();
     let a = root.join("a");
     let b = root.join("b");
@@ -232,16 +294,12 @@ fn consent_is_bound_to_the_invocation_and_only_header_opt_in_is_remembered() {
     fs::hard_link(&a, &b).unwrap();
     let moved = token(file_action(&fake, "trash", a.to_str().unwrap(), None));
     assert!(file_action(&fake, "trash", b.to_str().unwrap(), Some(&moved)).is_err());
-    let custom = Context {
-        preferences: &json!({"actions":{"confirm":["sleep"]}}),
-        ..ctx
-    };
-    token(run(&fake, custom, "sleep", &[], None, &mut |_| {}));
     let fallback = script(dir.path(), "fallback", ":");
-    let once = token(system(&fallback, None));
-    system(&fallback, Some(&once)).unwrap();
-    token(system(&fallback, None));
-    assert_eq!(fake.0.borrow().as_slice(), ["quit-all", "script"]);
+    let run_fallback = |t: Option<&str>| run(&fake, ctx, &fallback, &[], t, &mut |_| {});
+    let once = token(run_fallback(None));
+    run_fallback(Some(&once)).unwrap();
+    token(run_fallback(None));
+    assert_eq!(fake.0.borrow().as_slice(), ["script"]);
 
     let body = "# bip.inherit_permissions = true\n# bip.argument = Input\nprintf a";
     let target = script(dir.path(), "approved", body);
@@ -260,10 +318,7 @@ fn consent_is_bound_to_the_invocation_and_only_header_opt_in_is_remembered() {
     call("other", None).unwrap();
     script(dir.path(), "approved", body);
     token(call("first", None));
-    assert_eq!(
-        fake.0.borrow().as_slice(),
-        ["quit-all", "script", "script", "script"]
-    );
+    assert_eq!(fake.0.borrow().as_slice(), ["script", "script", "script"]);
 }
 
 #[test]
