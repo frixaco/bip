@@ -2,8 +2,8 @@ use super::{Bundle, Desktop};
 use objc2::{AnyThread, rc::autoreleasepool};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
 use objc2_foundation::{
-    NSArray, NSBundle, NSDataBase64EncodingOptions, NSDictionary, NSLocale, NSPoint, NSRect,
-    NSSize, NSString, ns_string,
+    NSArray, NSBundle, NSData, NSDataBase64EncodingOptions, NSDictionary, NSLocale, NSPoint,
+    NSPropertyListReadOptions, NSPropertyListSerialization, NSRect, NSSize, NSString, ns_string,
 };
 use std::{
     collections::HashSet,
@@ -56,6 +56,45 @@ fn pane_name(name: &str) -> String {
         lower = c.is_ascii_lowercase();
     }
     title
+}
+
+// A pane can have a different name from its controls. For example, the
+// Battery pane's bundle calls itself Power Preferences on macOS 27.
+fn control_titles(data: &NSData, names: &mut Vec<String>) {
+    // SAFETY: the optional output format is null. Check each plist type before use.
+    let Ok(root) = (unsafe {
+        NSPropertyListSerialization::propertyListWithData_options_format_error(
+            data,
+            NSPropertyListReadOptions::Immutable,
+            std::ptr::null_mut(),
+        )
+    }) else {
+        return;
+    };
+    let Some(groups) = root.downcast_ref::<NSDictionary>() else {
+        return;
+    };
+    for group in groups.allValues().to_vec() {
+        let Some(strings) = group
+            .downcast_ref::<NSDictionary>()
+            .and_then(|d| d.objectForKey(ns_string!("localizableStrings")))
+        else {
+            continue;
+        };
+        let Some(entries) = strings.downcast_ref::<NSArray>() else {
+            continue;
+        };
+        for entry in entries.to_vec() {
+            if let Some(title) = entry
+                .downcast_ref::<NSDictionary>()
+                .and_then(|d| d.objectForKey(ns_string!("title")))
+                && let Some(title) = title.downcast_ref::<NSString>()
+                && !title.is_empty()
+            {
+                names.push(title.to_string());
+            }
+        }
+    }
 }
 
 fn bundle(path: PathBuf, settings: bool) -> Option<Bundle> {
@@ -133,10 +172,42 @@ fn bundle(path: PathBuf, settings: bool) -> Option<Bundle> {
             }
         }
     }
+    let mut controls = vec![];
+    if settings {
+        let preferred = NSBundle::preferredLocalizationsFromArray_forPreferences(
+            &info.localizations(),
+            Some(&languages),
+        );
+        let english = ns_string!("en");
+        let language = preferred.firstObject();
+        for locale in language
+            .as_deref()
+            .filter(|s| *s != english)
+            .into_iter()
+            .chain([english])
+        {
+            let Some(files) = info.URLsForResourcesWithExtension_subdirectory_localization(
+                Some(ns_string!("searchTerms")),
+                None,
+                Some(locale),
+            ) else {
+                continue;
+            };
+            for url in files.to_vec() {
+                if let Some(data) = NSData::dataWithContentsOfURL(&url) {
+                    control_titles(&data, &mut controls);
+                }
+            }
+        }
+        controls.retain(|s| s != &name);
+        controls.sort_unstable();
+        controls.dedup();
+    }
     (!id.is_empty() && !name.is_empty()).then_some(Bundle {
         id,
         name,
         alternates,
+        controls,
         path,
         settings,
     })
@@ -240,7 +311,24 @@ impl Desktop for Mac {
 
 #[cfg(test)]
 mod tests {
-    use super::pane_name;
+    use super::{NSData, control_titles, pane_name};
+
+    #[test]
+    fn search_uses_control_titles_but_not_comments_or_unrelated_index_words() {
+        let mut names = vec!["Pane".to_owned()];
+        control_titles(&NSData::with_bytes(b"not a plist"), &mut names);
+        control_titles(
+            &NSData::with_bytes(
+                br#"{ group = { localizableStrings = (
+            { title = "Text replacements"; index = "general, edit"; },
+            { comments = "not a title"; }, { title = ("unexpected"); },
+            { title = "Dictation"; }
+        ); }; }"#,
+            ),
+            &mut names,
+        );
+        assert_eq!(names, ["Pane", "Text replacements", "Dictation"]);
+    }
 
     #[test]
     fn pane_fallback_separates_internal_words_and_preserves_titles() {

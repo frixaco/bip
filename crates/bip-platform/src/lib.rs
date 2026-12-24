@@ -19,6 +19,7 @@ pub struct Bundle {
     pub id: String,
     pub name: String,
     pub alternates: Vec<String>,
+    pub controls: Vec<String>,
     pub path: PathBuf,
     pub settings: bool,
 }

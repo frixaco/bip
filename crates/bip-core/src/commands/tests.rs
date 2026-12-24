@@ -389,6 +389,7 @@ fn open_with_only_dispatches_a_current_handler_for_the_resolved_file() {
         id: "test.editor".into(),
         name: "Editor".into(),
         alternates: vec![],
+        controls: vec![],
         path: "/Editor.app".into(),
         settings: false,
     };

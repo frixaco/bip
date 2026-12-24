@@ -92,7 +92,9 @@ impl Link {
                         row.id.as_str(),
                         "bip.settings"
                             | "files.search"
+                            | "files.settings"
                             | "clipboard.history"
+                            | "clipboard.settings"
                             | "web.search"
                             | "emoji"
                             | "calc.history"

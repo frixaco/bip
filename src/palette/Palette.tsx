@@ -54,6 +54,8 @@ export function Palette(p: Props) {
   const hide = () => p.hide(true);
   function view(id: string) {
     if (id === "bip.settings") return p.settings();
+    if (id === "files.settings") return p.settings("files");
+    if (id === "clipboard.settings") return p.settings("clipboard");
     if (["widgets", "links", "hotkeys", "island", "switcher"].includes(id)) return p.settings(id);
     if (id === "cleaning.start") return p.clean();
     navigate(id);

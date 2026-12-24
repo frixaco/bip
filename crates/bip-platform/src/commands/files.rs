@@ -114,6 +114,7 @@ impl OpenWith for Mac {
                         id,
                         name: manager.displayNameAtPath(&path).to_string(),
                         alternates: vec![],
+                        controls: vec![],
                         path: path.to_string().into(),
                         settings: false,
                     })

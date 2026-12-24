@@ -19,6 +19,7 @@ impl Desktop for Fixture {
             id: format!("app.{name}"),
             name: name.into(),
             alternates: vec![],
+            controls: vec![],
             path: format!("/{name}.app").into(),
             settings: false,
         })
@@ -72,6 +73,11 @@ fn live_sources_share_aliases_ranking_and_hidden_state() {
         id: "settings.calendar".into(),
         name: "Calendar Settings".into(),
         alternates: vec!["Календарь".into(), "Календари".into()],
+        controls: vec![
+            "Calendar".into(),
+            "Show alerts at sunrise".into(),
+            "Show alerts".into(),
+        ],
         path: "/Calendar.appex".into(),
         settings: true,
     };
@@ -87,6 +93,18 @@ fn live_sources_share_aliases_ranking_and_hidden_state() {
     let localized = catalog.search("календарь");
     assert_eq!(localized.len(), 1);
     assert_eq!(localized[0].label, pane.name);
+    let alerts = catalog.search("show alerts");
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].label, "Calendar Settings › Show alerts");
+    assert_eq!(
+        alerts[0].target,
+        "x-apple.systempreferences:settings.calendar"
+    );
+    assert_eq!(catalog.find(&pane.id).unwrap().label, pane.name);
+    assert_eq!(catalog.search("calendar")[0].id, "app.Calendar");
+    for q in ["sh", "shwalrts"] {
+        assert!(!catalog.search(q).iter().any(|r| r.id == pane.id));
+    }
     let safari = catalog.search_both("ыфафкш", Some("safari"));
     assert_eq!(safari[0].id, "app.Safari");
     assert!(safari[0].actions.contains(&"hide"));

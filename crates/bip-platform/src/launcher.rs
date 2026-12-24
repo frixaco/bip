@@ -74,6 +74,7 @@ impl Launcher for Mac {
                         id,
                         name,
                         alternates: vec![],
+                        controls: vec![],
                         path,
                         settings: false,
                     })
@@ -241,6 +242,7 @@ fn bundle_change(path: &Path) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("app") || s.eq_ignore_ascii_case("appex"))
         || path.ends_with("Contents/Info.plist")
         || path.ends_with("InfoPlist.strings")
+        || (path.starts_with(PANES) && path.extension().is_some_and(|s| s == "searchTerms"))
         || !path
             .ancestors()
             .any(|p| p.extension().is_some_and(|s| s == "app" || s == "appex"))

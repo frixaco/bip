@@ -24,6 +24,7 @@ pub struct Row {
 pub struct Catalog {
     entries: Vec<Row>,
     alternates: Vec<(usize, String)>,
+    controls: Vec<(usize, String)>,
     commands: Vec<Row>,
     extensions: Vec<Row>,
     bundles: HashMap<String, PathBuf>,
@@ -67,7 +68,9 @@ pub const SITES: &[(&str, &str, &str)] = &[
 const TOOLS: &[(&str, &str)] = &[
     ("bip.settings", "Bip Settings"),
     ("files.search", "Search Files"),
+    ("files.settings", "File Search Settings"),
     ("clipboard.history", "Clipboard History"),
+    ("clipboard.settings", "Clipboard Settings"),
     ("web.search", "Search the Web"),
     ("emoji", "Search Emoji"),
     ("calc.history", "Calculator History"),
@@ -90,6 +93,7 @@ impl Catalog {
         let mut this = Self {
             entries: vec![],
             alternates: vec![],
+            controls: vec![],
             commands: vec![],
             extensions: vec![],
             bundles: HashMap::new(),
@@ -119,6 +123,7 @@ impl Catalog {
         let active: HashSet<_> = running.iter().map(|b| b.id.clone()).collect();
         self.entries.clear();
         self.alternates.clear();
+        self.controls.clear();
         self.bundles.clear();
         for item in installed.into_iter().chain(running) {
             if self.bundles.contains_key(&item.id) {
@@ -153,6 +158,8 @@ impl Catalog {
             let index = self.entries.len();
             self.alternates
                 .extend(item.alternates.into_iter().map(|name| (index, name)));
+            self.controls
+                .extend(item.controls.into_iter().map(|title| (index, title)));
             self.entries.push(Row {
                 id: item.id,
                 label: item.name,
@@ -438,7 +445,9 @@ impl Catalog {
             .iter()
             .map(|e| e.label.as_str())
             .chain(self.alternates.iter().map(|(_, name)| name.as_str()))
+            .chain(self.controls.iter().map(|(_, title)| title.as_str()))
             .collect();
+        let controls_start = self.entries.len() + self.alternates.len();
         let mut scores = vec![None; self.entries.len()];
         let now = now();
         let alternate = latin.map(|s| s.trim().to_lowercase());
@@ -456,9 +465,13 @@ impl Catalog {
                 },
             )
             .match_list(&names);
+            let short = term.chars().count() < 3;
             for m in matches {
                 let matched = m.index as usize;
-                let i = if matched < self.entries.len() {
+                let control = matched >= controls_start;
+                let i = if control {
+                    self.controls[matched - controls_start].0
+                } else if matched < self.entries.len() {
                     matched
                 } else {
                     self.alternates[matched - self.entries.len()].0
@@ -469,23 +482,31 @@ impl Catalog {
                     4
                 } else if name.starts_with(term) {
                     3
-                } else if name.split_whitespace().any(|w| w.starts_with(term)) {
+                } else if name
+                    .match_indices(term)
+                    .any(|(i, _)| name[..i].ends_with(char::is_whitespace))
+                {
                     2
                 } else if name.contains(term) {
                     1
                 } else {
                     0
                 };
+                // Fuzzy matching entire sentences turns short app queries into unrelated panes.
+                if control && (quality == 0 || short && quality < 4) {
+                    continue;
+                }
                 let score = i64::from(m.score) + self.history.score(&entry.id, &query, now)
                     - i64::from(entry.kind == "System Settings") * 10;
-                scores[i] = scores[i].max(Some((quality, score)));
+                let rank = (quality, !control, score);
+                scores[i] = scores[i].max(Some((rank, control.then_some(names[matched]))));
             }
             if let Some(aliases) = self.preferences["aliases"].as_object() {
                 for (id, alias) in aliases {
                     if alias.as_str().is_some_and(|s| s.to_lowercase() == term)
                         && let Some(i) = self.entries.iter().position(|r| r.id == *id)
                     {
-                        scores[i] = Some((5, 0));
+                        scores[i] = Some(((5, true, 0), None));
                     }
                 }
             }
@@ -494,14 +515,21 @@ impl Catalog {
             .into_iter()
             .zip(&self.entries)
             .filter_map(|(score, row)| {
-                (self.preferences["hidden"][&row.id] != true).then_some((Reverse(score?), row))
+                let (rank, title) = score?;
+                (self.preferences["hidden"][&row.id] != true).then_some((Reverse(rank), row, title))
             })
             .collect();
-        ranked.sort_by_key(|(score, _)| *score);
+        ranked.sort_by_key(|(score, _, _)| *score);
         ranked
-            .iter()
+            .into_iter()
             .take(40)
-            .map(|(_, r)| self.decorate(r, "Results"))
+            .map(|(_, r, title)| {
+                let mut row = self.decorate(r, "Results");
+                if let Some(title) = title {
+                    row.label = format!("{} › {title}", row.label);
+                }
+                row
+            })
             .collect()
     }
 

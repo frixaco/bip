@@ -66,6 +66,13 @@ test("Bip settings opens over a search and returns to that search", async () => 
   expect(app.windowIds()).not.toContain("settings");
   await app.waitFor("System Settings");
   expect(app.texts()).not.toContain("Suggestions");
+  for (const [query, option] of [["file search settings", "Search folders"], ["clipboard settings", "Keep unpinned items"]]) {
+    await app.clear("id:palette");
+    await app.type("id:palette", query);
+    await app.keyboard.press("enter");
+    await app.waitFor(option);
+    await app.press("id:settings-close");
+  }
 });
 
 test("the widget and search action menus follow keyboard focus", async () => {

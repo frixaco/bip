@@ -281,6 +281,7 @@ mod tests {
             path: "/fake/path".into(),
             settings: id == "pane",
             alternates: vec!["alias".into()],
+            controls: vec![],
         };
         let list = apps(
             vec![app("one"), app("two"), app("pane")],
