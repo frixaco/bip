@@ -17,6 +17,22 @@ type Profile = {
     launcher?: { reopen_within?: string; widgets?: string[][]; widgets_hidden?: boolean; usage?: boolean };
     files?: { roots?: string[]; hidden?: boolean; enter?: string };
     clipboard?: { keep?: string };
+    keep_awake?: {
+      display_may_sleep?: boolean;
+      lid_closed?: boolean;
+      display_off_when_lid_closed?: boolean;
+      stop_at_battery?: number;
+      stop_when_hot?: boolean;
+      start_on_power?: boolean;
+      start_on_external_display?: boolean;
+      start_with_apps?: string[];
+      match?: string;
+      unplug_delay?: string;
+      pause_while_locked?: boolean;
+      start_at_launch?: boolean;
+      move_pointer?: boolean;
+      pointer_interval?: string;
+    };
     island?: { enabled?: boolean; open_on?: string; agents?: boolean; media_keys?: boolean; haptics?: boolean; full_screen?: string; widgets?: string[] };
     sounds?: { agents?: boolean };
     calculator?: { currency?: string };
@@ -34,7 +50,8 @@ export const fileRevision = signal(0);
 export const message = signal("");
 export const assignment = signal<ResultRow>();
 export const section = signal("");
-export const widgets = () => profile()?.values.launcher?.widgets ?? [["ai-usage/limits:6", "now-playing:6"]];
+export const defaultWidgets = [["ai-usage/limits:6", "keep-awake:3", "now-playing:3"]];
+export const widgets = () => profile()?.values.launcher?.widgets ?? defaultWidgets;
 
 export function quit() {
   try {
@@ -62,5 +79,5 @@ export const refresh = (reason: string) => update(async () => {
   if (["start", "config", "extensions"].includes(reason)) guests.set((await Extensions.list()).filter(g => g.enabled));
   return state;
 });
-export const save = (group: string, key: string, value: string | boolean | string[] | string[][] | null) =>
+export const save = (group: string, key: string, value: string | number | boolean | string[] | string[][] | null) =>
   update(() => Bip.edit(group, key, value));

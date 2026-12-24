@@ -95,6 +95,7 @@ impl Link {
                             | "files.settings"
                             | "clipboard.history"
                             | "clipboard.settings"
+                            | "keep-awake.settings"
                             | "web.search"
                             | "emoji"
                             | "calc.history"
@@ -225,7 +226,9 @@ mod tests {
 
     fn find(id: &str) -> Option<Row> {
         let (kind, action) = match id {
-            "emoji" | "cleaning.start" => ("Command", "view"),
+            "emoji" | "cleaning.start" | "keep-awake.settings" => ("Command", "view"),
+            "keep-awake" => ("Command", "start"),
+            "keep-awake.stop" => ("Command", "stop"),
             "demo.app" => ("Application", "open"),
             "cmd:demo" | "cmd:second" => ("Script", "run"),
             "system:lock" => ("System Action", "run"),
@@ -271,11 +274,18 @@ mod tests {
 
     #[test]
     fn only_bare_builtin_screens_skip_consent() {
-        for url in ["bip://", "bip://search", "bip://run/emoji"] {
+        for url in [
+            "bip://",
+            "bip://search",
+            "bip://run/emoji",
+            "bip://run/keep-awake.settings",
+        ] {
             assert!(parse(url, find).unwrap().screen_only());
         }
         for url in [
             "bip://run/cleaning.start",
+            "bip://run/keep-awake",
+            "bip://run/keep-awake.stop",
             "bip://run/demo.app",
             "bip://run/cmd:demo",
             "bip://run/system%3Alock",

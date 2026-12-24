@@ -1,10 +1,11 @@
-import { UrlScheme, cleanup, effect, mount, signal } from "nsh";
+import { UrlScheme, cleanup, computed, effect, mount, signal } from "nsh";
 import { Application, Tray, Window, displays } from "nsh/desktop";
 import { Bip, Extensions, type ResultRow } from "bip-native";
 import { backgroundTasks } from "./src/features/extensions";
 import { openLink } from "./src/palette/Links";
 import { Palette } from "./src/palette/Palette";
 import { ScriptHud, hud } from "./src/palette/Prompt";
+import { power, runPower } from "./src/state/power";
 import { assignment, fileRevision, message, profile, quit, refresh, section } from "./src/state/profile";
 import { SettingsWindow } from "./src/settings/Settings";
 import { Cleaning } from "./src/ui/Cleaning";
@@ -67,17 +68,28 @@ function App(p: { interactive: boolean }) {
   async function checkMixer() {
     adjusted.set(!!await Bip.audio("adjusted", "", 0));
   }
+  const countdown = computed(() => power().active ? power().label : "");
+  cleanup(() => Tray.set(null));
+  effect(() => {
+    const label = countdown();
+    if (!label && !adjusted()) return Tray.set(null);
+    Tray.set({
+      title: label ? [{ text: label }] : undefined,
+      tooltip: label ? `Keep Awake · ${label}` : "Bip · Volume Mixer",
+      menu: [
+        { label: "Settings…", onSelect: () => settings() },
+        { label: "Quit Bip", onSelect: quit },
+      ],
+    });
+  });
   effect(() => {
     if (!adjusted()) return;
-    Tray.set({ tooltip: "Bip · Volume Mixer", menu: [
-      { label: "Settings…", onSelect: () => settings() },
-      { label: "Quit Bip", onSelect: quit },
-    ] });
     const timer = setInterval(() => checkMixer().catch(fail), 1000);
-    return () => { clearInterval(timer); Tray.set(null); };
+    return () => clearInterval(timer);
   });
   async function event(value: string) {
     if (value === "copied" || value.startsWith("level:")) return announce(value);
+    if (value === "power") return runPower("status");
     if (value === "island") return revision.update(n => n + 1);
     if (value === "files") return fileRevision.update(n => n + 1);
     if (value === "audio") return checkMixer();
@@ -108,6 +120,7 @@ function App(p: { interactive: boolean }) {
   cleanup(() => { void stop.then(unsubscribe => unsubscribe()); });
   const ready = refresh("start");
   ready.then(checkMixer).catch(fail);
+  ready.then(() => runPower("status")).catch(fail);
   cleanup(UrlScheme.on("open", ({ url }) => {
     if (cleaning()) return;
     ready.then(() => openLink(url)).then(link => {

@@ -2,13 +2,14 @@ import { Scroll, Text, View, computed, effect, keymap, resource, signal, type In
 import { Window } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { fitCards } from "../state/cards";
-import { assignment, guests, message, profile, refresh, save, section, widgets } from "../state/profile";
+import { assignment, defaultWidgets, guests, message, profile, refresh, save, section, widgets } from "../state/profile";
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
 import { Surface } from "../ui";
+import { KeepAwake } from "./KeepAwake";
 
 const sections: Record<string,string> = {
   general: "General", widgets: "Widgets", files: "File Search", hotkeys: "Hotkeys & Aliases",
-  links: "Quicklinks", clipboard: "Clipboard", island: "Dynamic Island", switcher: "App Switcher",
+  links: "Quicklinks", clipboard: "Clipboard", keep_awake: "Keep Awake", island: "Dynamic Island", switcher: "App Switcher",
 };
 const source = (key:string) => profile()?.sources[key] ?? "Default";
 const values = () => profile()?.values;
@@ -110,40 +111,51 @@ function extensionCards(surface: "launcher" | "island") {
   })));
 }
 
-function ExtensionCards(p: { surface: "launcher" | "island" }) {
-  const placed = () => p.surface === "island" ? values()?.island?.widgets ?? [] : widgets().flat().map(c => c.split(":")[0]);
+const widgetId = (card: string) => card.slice(0, card.lastIndexOf(":"));
+
+function WidgetPlacement(p: { surface: "launcher" | "island" }) {
+  const placed = () => p.surface === "island" ? values()?.island?.widgets ?? [] : widgets().flat().map(widgetId);
   function place(id: string, add: boolean) {
     if (p.surface === "island") return save("island", "widgets", add ? [...placed(), id] : placed().filter(c => c !== id));
     const rows = [...widgets()];
-    let i = rows.findIndex(row => add ? row.length < 4 : row.some(c => c.startsWith(`${id}:`)));
+    let i = rows.findIndex(row => add ? row.length < 4 : row.some(c => widgetId(c) === id));
     if (i === -1) {
       if (!add) return;
       if (rows.length === 2) return message.set("Remove a widget first. Both rows are full.");
       i = rows.length;
     }
-    const cards = (rows[i] ?? []).map(c => c.split(":")[0]).filter(c => c !== id);
+    const cards = (rows[i] ?? []).map(widgetId).filter(c => c !== id);
     if (add) cards.push(id);
     rows[i] = fitCards(cards);
     return save("launcher", "widgets", rows.filter(row => row.length));
   }
-  return <Each of={extensionCards(p.surface)} key={o=>o.id}>{card => (
-    <Option title={card().title} note="Extension widget">
-      <Toggle id={`card-${card().id}`} label={card().title} checked={placed().includes(card().id)} set={add=>place(card().id, add)} />
-    </Option>
-  )}</Each>;
+  return <>
+    <If when={p.surface === "launcher"}>
+      <Option title="Keep Awake" note="Start or stop a session from the launcher.">
+        <Toggle id="card-keep-awake" label="Keep Awake" checked={placed().includes("keep-awake")} set={add=>place("keep-awake", add)} />
+      </Option>
+    </If>
+    <Each of={extensionCards(p.surface)} key={o=>o.id}>{card => (
+      <Option title={card().title} note="Extension widget">
+        <Toggle id={`card-${card().id}`} label={card().title} checked={placed().includes(card().id)} set={add=>place(card().id, add)} />
+      </Option>
+    )}</Each>
+  </>;
 }
 
 function Cards() {
   const options:Record<string,string[][]>={
+    Default:defaultWidgets,
     Both:[["ai-usage/limits:6","now-playing:6"]],
     Stacked:[["ai-usage/limits:12"],["now-playing:12"]],
     Limits:[["ai-usage/limits:12"]], Music:[["now-playing:12"]],
   };
-  const labels=Object.fromEntries(Object.keys(options).map(k=>[k,k]));
+  const labels=Object.fromEntries(Object.keys(options).map(k=>[k,k === "Both" ? "Limits + Music" : k]));
   const chosen=()=>Object.keys(options).find(k=>JSON.stringify(options[k])===JSON.stringify(widgets())) ?? "";
   const hidden=()=>!!values()?.launcher?.widgets_hidden;
   function title(id: string) {
     if (id === "ai-usage/limits") return "AI limits";
+    if (id === "keep-awake") return "Keep Awake";
     if (id === "now-playing") return "Now playing";
     return extensionCards("launcher").find(card => card.id === id)?.title ?? id;
   }
@@ -154,7 +166,7 @@ function Cards() {
     <View class="py-3"><Choices id="layout" options={labels} value={chosen()} set={v=>save("launcher","widgets",options[v])} /></View>
     <Each of={widgets()}>{row=><View class="flex-row gap-2 pb-2">
       <Each of={row()}>{card=><View style={{flex:Number(card().split(":").at(-1))}} class="h-[64px] rounded-xl bg-keycap items-center justify-center">
-        <Text class="text-[13px] text-foreground font-medium line-clamp-1">{title(card().split(":")[0])}</Text>
+        <Text class="text-[13px] text-foreground font-medium line-clamp-1">{title(widgetId(card()))}</Text>
       </View>}</Each>
     </View>}</Each>
     <Option title="Read AI limits" note="Read Codex and Antigravity (Gemini) through their local tools.">
@@ -163,7 +175,7 @@ function Cards() {
     <If when={widgets()[0]?.length===2}>
       <Option title="Card order"><Control id="swap" label="Swap cards" press={()=>save("launcher","widgets",[[...widgets()[0]].reverse(), ...widgets().slice(1)])}/></Option>
     </If>
-    <ExtensionCards surface="launcher" />
+    <WidgetPlacement surface="launcher" />
   </View>;
 }
 
@@ -296,6 +308,7 @@ export function Settings() {
         <If when={section()==="hotkeys"}><Bindings links={false} /></If>
         <If when={section()==="links"}><Bindings links /></If>
         <If when={section()==="clipboard"}><ClipboardSettings /></If>
+        <If when={section()==="keep_awake"}><KeepAwake /></If>
         <If when={section()==="island"}>
           <Option title="Show Dynamic Island" note="Keep this off while another notch utility is running."><Toggle id="enable-island" label="Show Dynamic Island" checked={!!values()?.island?.enabled} set={v=>save("island","enabled",v)} /></Option>
           <Option title="Open on"><Choices id="island-open" options={{hover:"Hover",click:"Click"}} value={values()?.island?.open_on ?? "hover"} set={v=>save("island","open_on",v)} /></Option>
@@ -314,7 +327,7 @@ export function Settings() {
           </Option>
           <Option title="Amp threads" note="Read active threads from the local Amp CLI."><Toggle id="agents" label="Amp threads" checked={!!values()?.island?.agents} set={v=>save("island","agents",v)} /></Option>
           <Option title="Agent sounds"><Toggle id="sounds" label="Agent sounds" checked={values()?.sounds?.agents !== false} set={v=>save("sounds","agents",v)} /></Option>
-          <ExtensionCards surface="island" />
+          <WidgetPlacement surface="island" />
         </If>
         <If when={section()==="switcher"}>
           <Option title="⌘Tab stays with macOS" note="The signed switcher probe needs a live test with FinderTab closed before Bip can take over this shortcut." />

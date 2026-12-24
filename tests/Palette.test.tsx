@@ -90,14 +90,21 @@ test("the widget and search action menus follow keyboard focus", async () => {
   await app.keyboard.press("up");
   await app.keyboard.press("right");
   await app.keyboard.press("mod+k");
+  await app.waitFor("Start Keep Awake");
+  await app.waitFor("Keep Awake for 2 Hours");
+  await app.waitFor("Make Larger");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("right");
+  await app.keyboard.press("mod+k");
   await app.waitFor("Refresh Now Playing");
   await app.type("id:action-panel", "refresh");
   await app.keyboard.press("enter");
   await app.keyboard.press("left");
+  await app.keyboard.press("left");
   await app.keyboard.press("mod+k");
   await app.waitFor("Set Up AI Limits");
   expect(app.texts()).not.toContain("Refresh Now Playing");
-  await app.waitFor("Make Larger");
+  await app.waitFor("Make Smaller");
   expect(app.texts()).not.toContain("Show in Finder");
   await app.keyboard.press("escape");
   // AppKit can submit the text field directly, bypassing the Return binding.
@@ -108,6 +115,7 @@ test("the widget and search action menus follow keyboard focus", async () => {
   await app.keyboard.press("mod+k");
   await app.waitFor("Show in Finder");
   expect(app.texts()).not.toContain("Make Larger");
+  expect(app.texts()).not.toContain("Make Smaller");
   await app.keyboard.press("escape");
   await app.keyboard.press("up");
   await app.keyboard.press("mod+k");
@@ -121,6 +129,25 @@ test("the widget and search action menus follow keyboard focus", async () => {
   await app.type("id:palette", "safari");
   await app.waitFor("Safari");
   expect(app.texts()).not.toContain("Now Playing");
+});
+
+test("timed Keep Awake queries and preferences use different actions", async () => {
+  const app = await open("../App.tsx", { platform: "macos" });
+  await app.waitFor("Suggestions");
+  for (const [query, title] of [["keep awake 2h", "Keep Awake · 2h"], ["keep awake until 18:15", "Keep Awake · until 18:15"], ["keep awake extend 15m", "Extend Keep Awake by 15m"]]) {
+    await app.type("id:palette", query);
+    await app.waitFor(title);
+    await app.clear("id:palette");
+  }
+  await app.type("id:palette", "keep awake settings");
+  await app.waitFor("Keep Awake Settings");
+  await app.keyboard.press("enter");
+  await app.waitFor("Allow the display to sleep");
+  await app.type("id:power-until", "26:42");
+  await app.press("id:power-start-until");
+  await app.waitFor("Enter a 24-hour time, like 18:30.");
+  await app.press("id:settings-close");
+  await app.waitFor("Keep Awake Settings");
 });
 
 test("Search Files has its own field and Escape restores the main query", async () => {

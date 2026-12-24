@@ -1,6 +1,7 @@
 import { Text, View, computed, effect, keymap, signal, untracked } from "nsh";
 import { Bip, Extensions, type ResultRow } from "bip-native";
 import { ExtensionView, ManageExtensions } from "../features/extensions";
+import { power, runPower } from "../state/power";
 import { profile, quit, refresh } from "../state/profile";
 import { Surface } from "../ui";
 import { Control } from "../ui/Controls";
@@ -67,6 +68,7 @@ export function Palette(p: Props) {
     if (id === "bip.settings") return p.settings();
     if (id === "files.settings") return p.settings("files");
     if (id === "clipboard.settings") return p.settings("clipboard");
+    if (id === "keep-awake.settings") return p.settings("keep_awake");
     if (["widgets", "links", "hotkeys", "island", "switcher"].includes(id)) return p.settings(id);
     if (id === "cleaning.start") return p.clean();
     navigate(id);
@@ -81,6 +83,12 @@ export function Palette(p: Props) {
       if (action === "quit") return quit();
       if (action === "view") return view(row.id);
       if (action === "insert") return navigate("", row.target);
+      if (["start", "stop", "extend", "toggle"].includes(action)) {
+        await runPower(action, row.target || undefined);
+        if (running !== request) return;
+        hide();
+        return hud.set(`Keep Awake · ${power().label}`);
+      }
       if (action === "extension") {
         const text = await Extensions.invoke(`action:${row.id.slice(4)}`, "");
         if (running !== request) return;

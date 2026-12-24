@@ -2,6 +2,7 @@ import { Image, Scroll, Text, View, cleanup, computed, effect, keymap, reduceMot
 import { Button, Slider, Tooltip } from "nsh/base";
 import { Menu, Window, displays, revealPath, type Display } from "nsh/desktop";
 import { Bip, ExtensionSurface } from "bip-native";
+import { power, runPower } from "../state/power";
 import { profile } from "../state/profile";
 import { resetTime, usageProviders, type Limit } from "../state/limits";
 
@@ -142,6 +143,38 @@ function Favorite(p: { id: string; name: string; press: () => void }) {
   </Button>;
 }
 
+function PowerControls(p: { perform: (action: Promise<unknown>) => void }) {
+  const busy = signal(false);
+  let disposed = false;
+  cleanup(() => { disposed = true; });
+  function send(action: string, value?: string) {
+    if (busy()) return;
+    busy.set(true);
+    p.perform(runPower(action, value).finally(() => { if (!disposed) busy.set(false); }));
+  }
+  const button = `p-2 disabled:opacity-50 ${feedback}`;
+  return <View>
+    <View class="flex-row items-center gap-1 pl-2">
+      <Text class={label}>Keep Awake</Text>
+      <Text class={`flex-1 pl-1 tabular-nums ${note}`}>{power().label}</Text>
+      <If when={power().active && power().lid}><Text class={label}>Lid may close</Text></If>
+      <If when={!power().active}>
+        <Button testID="island-keep-awake-2h" accessibilityLabel="Keep Awake for 2 Hours" class={button}
+          disabled={busy()} onPress={() => send("start", "2h")}><Text class={label}>Start for 2h</Text></Button>
+      </If>
+      <If when={power().active && power().remaining !== null}>
+        <Button testID="island-keep-awake-extend" accessibilityLabel="Extend Keep Awake by 30 Minutes" class={button}
+          disabled={busy()} onPress={() => send("extend", "30m")}><Text class={label}>+30m</Text></Button>
+      </If>
+      <Button testID="island-keep-awake-toggle" accessibilityLabel={power().active ? "Stop Keep Awake" : "Start Keep Awake"}
+        class={button} disabled={busy()} onPress={() => send(power().active ? "stop" : "start")}>
+        <Text class={label}>{power().active ? "Stop" : "Start"}</Text>
+      </Button>
+    </View>
+    <If when={power().active && power().warning}>{text => <Text class={`px-2 ${warning}`}>{text()}</Text>}</If>
+  </View>;
+}
+
 // This subtree (and in particular the process scan) only lives while expanded.
 function Expanded(p: {
   revision: number; items: Activity[]; message: string; close: () => void; settings: () => void;
@@ -181,7 +214,7 @@ function Expanded(p: {
   }
 
   return <View class="flex-1 pb-3">
-    <Scroll class="flex-1" contentClass="gap-1 px-3" fadingEdgeLength={16} testID="island-content" accessibilityLabel="Activity, playback, volume, servers and files">
+    <Scroll class="flex-1" contentClass="gap-1 px-3" fadingEdgeLength={16} testID="island-content" accessibilityLabel="Activity, Keep Awake, playback, volume, servers and files">
       <Each of={p.items} key={item => item.id}>{item => (
         <Button testID={`island-activity-${item().id}`} accessibilityLabel={`${item().title}, ${status(item())}`}
           role={item().agent ? "link" : "button"} accessibilityHint={item().agent ? "Open Amp thread" : null}
@@ -199,6 +232,7 @@ function Expanded(p: {
           </Text>
         </Button>
       )}</Each>
+      <PowerControls perform={p.perform} />
       <If when={p.track}>{track => <View class="flex-row items-center">
         <Button class={`flex-1 h-12 flex-row items-center gap-2 px-2 ${feedback}`} testID="island-media-open"
           tooltip={<Hint text={`${track().title || track().app} · ${track().artist || track().app}`} />}
@@ -337,6 +371,12 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
       const brief = item.agent || item.progress !== null ? `${detail}: ${item.title}` : item.title;
       return { title: item.title, detail, brief };
     });
+    if (slots.length < 2 && power().active) {
+      const { lid, label, remaining, paused } = power();
+      const title = lid ? "Awake · Lid OK" : "Keep Awake";
+      const brief = paused ? "Paused" : remaining === null ? title : `${lid ? "Lid OK" : "Awake"} ${label}`;
+      slots.push({ title, detail: label, brief });
+    }
     for (const entry of providers()) {
       if (entry.limits.error()) continue;
       const used = Math.max(...(entry.limits() ?? []).filter(l => l.reset && l.reset * 1000 > Date.now()).map(l => l.used));
@@ -413,7 +453,8 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
         }} onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)}
         onFileDrop={({ uris }) => { open(); perform(Bip.request({ method: "shelf.add", uris })); }}>
         <If when={expanded()} else={
-          <Button testID="island-open" accessibilityLabel="Open Dynamic Island" class="flex-1 flex-row items-center" onPress={open}>
+          <Button testID="island-open" accessibilityLabel="Open Dynamic Island" accessibilityHint={compact()?.join(", ")}
+            class="flex-1 flex-row items-center" onPress={open}>
             <If when={compact()}>{slots => (
               <>
                 <Text class={`flex-1 text-center px-2 ${label}`}>{slots()[0]}</Text>

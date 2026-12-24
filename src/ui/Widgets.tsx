@@ -1,12 +1,14 @@
 import { Canvas, Image, Scroll, Text, View, computed, effect, keymap, linkedSignal, resource, signal, token, type Resource } from "nsh";
-import { Button, Tooltip } from "nsh/base";
+import { Button, Switch, Tooltip } from "nsh/base";
 import { Bip, ExtensionSurface } from "bip-native";
 import { columnAcross, type CardAction } from "../state/cards";
 import { limitLabel, limitStatus, resetTime, usageProviders, type Limit } from "../state/limits";
+import { power, runPower } from "../state/power";
 
 type Track = { title: string; artist: string; app: string; playing: boolean; artwork?: string };
 const limitsId = "ai-usage/limits";
 const playerId = "now-playing";
+const powerId = "keep-awake";
 const feedback = "hover:bg-keycap focus-visible:bg-accent active:bg-accent";
 const tip = "max-w-72 rounded-md bg-popover px-2 py-1 text-[12px] text-foreground";
 
@@ -83,6 +85,20 @@ function Provider(p: {
       </Scroll>
     </If>
   </View>;
+}
+
+function KeepAwake(p: { compact: boolean; toggle: () => void }) {
+  const detail = () => [power().label, power().active && power().lid && "Lid may close", power().warning].filter(Boolean).join(" · ");
+  return <Switch testID="widget-keep-awake-toggle" accessibilityLabel="Keep Awake" accessibilityHint={detail()}
+    checked={power().active} onChange={p.toggle} tooltip={<Tooltip><Text class={tip}>{detail()}</Text></Tooltip>}
+    class={`flex-1 flex-row-reverse items-center ${p.compact ? "gap-1.5 px-2" : "gap-2.5 px-2.5"} ${feedback}`}
+    trackClass="w-9 h-[22px] rounded-full p-[3px] bg-border checked:bg-primary motion-safe:transition-colors"
+    thumbClass="size-4 rounded-full bg-popover checked:translate-x-[14px] motion-safe:transition-transform">
+    <View class="flex-1 min-w-0">
+      <Text class={`line-clamp-1 font-medium text-foreground ${p.compact ? "text-[12px]" : "text-[14px]"}`}>Keep Awake</Text>
+      <Text class={`line-clamp-1 tabular-nums text-muted-foreground ${p.compact ? "text-[11px]" : "text-[12px]"}`}>{power().label}</Text>
+    </View>
+  </Switch>;
 }
 
 function Player(p: { track?: Track; status: string; checking: boolean; toggling: boolean; compact: boolean; press: (action: string) => void }) {
@@ -176,19 +192,24 @@ export function Widgets(p: {
     if (p.active) return () => { session++; running = false; };
   });
 
-  async function press(action: string) {
+  async function press(action: string, value?: string) {
     if (!p.active || running) return;
     const provider = providers.some(provider => provider.id === action);
     const toggle = action === "play" || action === "pause";
     if (toggle && toggling()) return;
     if (action === "settings" || (provider && !p.connect)) return p.settings();
-    if (!provider && !track()) {
-      if (!media.loading()) media.refetch();
-      return;
-    }
     const started = session;
     running = true;
     try {
+      if (action === "toggle" || action === "start" || action === "extend") {
+        p.error("");
+        await runPower(action, value);
+        return;
+      }
+      if (!provider && !track()) {
+        if (!media.loading()) media.refetch();
+        return;
+      }
       if (provider) await Bip.provider(action);
       else await Bip.media(action);
       if (started !== session) return;
@@ -225,12 +246,22 @@ export function Widgets(p: {
   });
   const activations = signal<Record<number, number>>({});
   function open(id: string) {
+    if (id === powerId) return press("toggle");
     if (id === playerId || id === limitsId) return press(id === playerId ? "open" : providers[0].id);
     const index = p.selected;
     activations.update(all => ({ ...all, [index]: (all[index] ?? 0) + 1 }));
   }
+  // The countdown changes every second, but the action panel and its key bindings don't.
+  const powerMode = computed(() => !power().active ? "off" : power().remaining === null ? "on" : "timed");
   p.onReady(id => {
     const primary = (label: string): CardAction => ({ id: "open", label, shortcut: "enter", run: () => open(id) });
+    if (id === powerId) {
+      const mode = powerMode();
+      const actions = [primary(mode === "off" ? "Start Keep Awake" : "Stop Keep Awake")];
+      if (mode === "off") actions.push({ id: "start", label: "Keep Awake for 2 Hours", run: () => press("start", "2h") });
+      if (mode === "timed") actions.push({ id: "extend", label: "Extend by 30 Minutes", run: () => press("extend", "30m") });
+      return actions;
+    }
     if (id === limitsId) {
       if (!p.connect) return [primary("Set Up AI Limits")];
       return providers.map(({ id, name, shortcut }, i) => i === 0 ? primary(`Open ${name} Usage`) :
@@ -267,6 +298,9 @@ export function Widgets(p: {
           <View style={{ flex: card().span }} testID={`widget-${card().id}`}
             accessibilityState={{ selected: p.selected === card().index }}
             class="min-w-0 overflow-hidden rounded-xl border border-border bg-veil selected:bg-accent selected:border-primary">
+            <If when={p.visible && card().id === powerId}>
+              <KeepAwake compact={card().span < 6} toggle={() => { p.select(card().index); void open(powerId); }} />
+            </If>
             <If when={card().id === playerId}>
               <Player track={track()} status={status()} checking={checking()} toggling={toggling()} compact={card().span < 6}
                 press={action => { p.select(card().index); void press(action); }} />
@@ -296,7 +330,7 @@ export function Widgets(p: {
                 </View>
               </If>
             </If>
-            <If when={p.visible && card().id !== playerId && card().id !== limitsId}>
+            <If when={p.visible && card().id !== playerId && card().id !== limitsId && card().id !== powerId}>
               <ExtensionSurface command={`launcher:${card().id}`} activation={activations()[card().index] ?? 0} class="flex-1" />
             </If>
           </View>

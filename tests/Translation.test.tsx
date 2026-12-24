@@ -8,7 +8,9 @@ test("translation actions use only the current answer and skip calculator histor
     platform: "macos",
     modules: { "bip-native": {
       "Bip.start": { values: {}, bindings: [] },
-      "Bip.request": ({ query }: { query: string }) => {
+      "Bip.request": ({ method, query }: { method: string; query: string }) => {
+        if (method === "power.status") return null;
+        expect(method).toBe("search");
         requests.push(query);
         expect(app.texts()).toContain("Translating…");
         expect(app.texts()).not.toContain("Actions");

@@ -80,6 +80,11 @@ const TOOLS: &[(&str, &str)] = &[
     ("extensions", "Manage Extensions"),
     ("island", "Dynamic Island"),
     ("switcher", "App Switcher"),
+    ("keep-awake", "Keep Awake"),
+    ("keep-awake.toggle", "Toggle Keep Awake"),
+    ("keep-awake.stop", "Stop Keep Awake"),
+    ("keep-awake.extend", "Extend Keep Awake by 30m"),
+    ("keep-awake.settings", "Keep Awake Settings"),
     ("cleaning.start", "Cleaning Mode"),
     ("mixer", "Volume Mixer"),
     ("quit", "Quit Bip"),
@@ -197,8 +202,19 @@ impl Catalog {
                 label: label.into(),
                 kind: "Command",
                 group: "Results",
-                actions: vec![if id == "quit" { "quit" } else { "view" }],
-                target: String::new(),
+                actions: vec![match id {
+                    "quit" => "quit",
+                    "keep-awake" => "start",
+                    "keep-awake.toggle" => "toggle",
+                    "keep-awake.stop" => "stop",
+                    "keep-awake.extend" => "extend",
+                    _ => "view",
+                }],
+                target: if id == "keep-awake.extend" {
+                    "30m".into()
+                } else {
+                    String::new()
+                },
             });
         }
         self.refresh_commands();
@@ -386,6 +402,35 @@ impl Catalog {
             .map(|r| self.decorate(r, "Results"))
     }
 
+    fn power_command(&self, args: &str) -> Option<Row> {
+        use crate::power::Length;
+        let (id, arg) = match args {
+            "stop" => ("keep-awake.stop", None),
+            "toggle" => ("keep-awake.toggle", None),
+            "extend" => ("keep-awake.extend", None),
+            "settings" => ("keep-awake.settings", None),
+            _ => match args.strip_prefix("extend ") {
+                Some(value) => ("keep-awake.extend", Some(value.trim())),
+                None => ("keep-awake", Some(args)),
+            },
+        };
+        if self.preferences["hidden"][id] == true {
+            return None;
+        }
+        let mut row = self.find(id)?;
+        if let Some(value) = arg {
+            let length = Length::parse(value).ok()?;
+            row.label = match (id, length) {
+                ("keep-awake", _) => format!("Keep Awake · {value}"),
+                (_, Length::Seconds(_)) => format!("Extend Keep Awake by {value}"),
+                _ => return None,
+            };
+            row.target = value.to_owned();
+            row.actions.truncate(1);
+        }
+        Some(row)
+    }
+
     pub fn search(&self, input: &str) -> Vec<Row> {
         self.search_both(input, None)
     }
@@ -426,6 +471,18 @@ impl Catalog {
             } else {
                 vec![row]
             };
+        }
+        // Invalid timer arguments must not fuzzy-match a different power action.
+        if let Some(args) = query
+            .strip_prefix("keep awake ")
+            .or_else(|| query.strip_prefix("keep-awake "))
+            .map(str::trim_start)
+            && (matches!(
+                args.split(' ').next(),
+                Some("stop" | "toggle" | "extend" | "settings" | "until" | "forever")
+            ) || args.contains(|c: char| c.is_ascii_digit()))
+        {
+            return self.power_command(args).into_iter().collect();
         }
         let context = self.calculation_context();
         let enabled = self.preferences["calculator"]["enabled"] != false;

@@ -6,6 +6,7 @@
   "schemes": ["bip"],
   "capabilities": {
     "application": true,
+    "notifications": true,
     "statusBar": true,
     "windows": { "levels": ["normal", "floating", "aboveDock", "screenSaver"], "overlay": true }
   },

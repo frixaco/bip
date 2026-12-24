@@ -66,6 +66,29 @@ fn ranks_exact_prefix_word_and_interior_before_fuzzy_hits() {
 }
 
 #[test]
+fn keep_awake_arguments_never_fuzzily_select_a_different_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = load(dir.path());
+    for (input, action, target) in [
+        ("Keep Awake stop", "stop", ""),
+        ("keep-awake toggle", "toggle", ""),
+        ("Keep Awake 2h", "start", "2h"),
+        ("keep awake until 18:30", "start", "until 18:30"),
+        ("keep awake extend  15m", "extend", "15m"),
+    ] {
+        let rows = c.search(input);
+        assert_eq!(rows.len(), 1, "{input}");
+        assert_eq!(rows[0].actions[0], action, "{input}");
+        assert_eq!(rows[0].target, target, "{input}");
+    }
+    for bad in ["0h", "-5m", "extend 0m", "extend 16:00", "until 24:30"] {
+        assert!(c.search(&format!("keep awake {bad}")).is_empty(), "{bad}");
+    }
+    c.edit("hidden", "keep-awake.stop", true.into()).unwrap();
+    assert!(c.search("keep awake stop").is_empty());
+}
+
+#[test]
 fn settings_qualifier_disambiguates_a_pane_from_an_app_or_action() {
     let dir = tempfile::tempdir().unwrap();
     let mut catalog = load(dir.path());
@@ -110,6 +133,7 @@ fn settings_qualifier_disambiguates_a_pane_from_an_app_or_action() {
         ("Widget Settings", "widgets"),
         ("Quicklink Settings", "links"),
         ("Hotkey Settings", "hotkeys"),
+        ("Keep Awake Settings", "keep-awake.settings"),
         ("Dynamic Island Settings", "island"),
         ("App Switcher Settings", "switcher"),
     ] {

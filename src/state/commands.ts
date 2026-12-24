@@ -1,6 +1,10 @@
 export const commands: Record<string, { label: string; mac?: string }> = {
   view: { label: "Open" },
   run: { label: "Run" },
+  start: { label: "Start" },
+  toggle: { label: "Toggle" },
+  stop: { label: "Stop" },
+  extend: { label: "Extend" },
   extension: { label: "Run" },
   insert: { label: "Use in Search" },
   assign: { label: "Set Hotkey or Alias", mac: "shift+mod+," },
