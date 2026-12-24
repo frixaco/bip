@@ -10,6 +10,8 @@ The `prototype` branch runs the [Mac prototype](docs/DESIGN.md) on Apple silicon
 
 With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The first run downloads the pinned NSH 0.10.1 SDK into `target/`. For a local, ad hoc signed app with the `bip` command and optional login agent, run `scripts/package out` in the repository root, then `open "out/Bip Prototype.app"`. Pick a fresh output folder for each build. Run one copy at a time.
 
+For the same signing identity across local builds, set `BIP_SIGN_IDENTITY` to the name or fingerprint of your Developer ID Application certificate when running `scripts/package`. The script signs the helper and app locally, without requesting a timestamp or notarization.
+
 Press ⌃⌥Space to toggle the palette. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
 
 Try a control name like `low power mode` or `screen saver`. Bip shows the matching control beside its System Settings pane when macOS supplies that title. Return opens the pane. Type `lock screen settings` to open the pane instead of locking the Mac. For Bip's own preferences, try `Widget Settings`, `File Search Settings` or `Clipboard Settings`.

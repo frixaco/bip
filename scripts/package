@@ -32,7 +32,9 @@ cp -R .nsh/types/nsh "$sdk/types/"
 cp .nsh/tsconfig.json packages/api/index.ts "$sdk/"
 cp "$plist" "$app/Contents/Library/LaunchAgents/"
 cp "${CARGO_TARGET_DIR:-target}/release/bip" "$app/Contents/Helpers/bip"
-codesign --force --sign - --options runtime "$app/Contents/Helpers/bip"
-codesign --force --sign - --preserve-metadata=identifier,entitlements,flags,runtime "$app"
+# Local builds need a stable identity for privacy grants, not a timestamp server.
+identity=${BIP_SIGN_IDENTITY:--}
+codesign --force --sign "$identity" --timestamp=none --options runtime "$app/Contents/Helpers/bip"
+codesign --force --sign "$identity" --timestamp=none --preserve-metadata=identifier,entitlements,flags,runtime "$app"
 codesign --verify --deep --strict "$app"
 mv "$app" "$out/"

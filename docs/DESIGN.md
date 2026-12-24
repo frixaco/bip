@@ -879,7 +879,7 @@ cargo build --release -p bip-cli     # Linux: the daemon. The QML is copied, not
 
 During development a TSX change reaches the screen in about 120 ms without a restart, by NSH's own number, and a Rust change rebuilds and restarts the app. On Linux, Quickshell reloads QML on save and only a daemon change needs a rebuild.
 
-`scripts/package out` stages an ad hoc signed Mac prototype, adds the command-line helper and the opt-in launch agent, then signs and verifies the app. It has no lid guard. The full app needs two additional files that NSH cannot package directly:
+`scripts/package out` stages the Mac prototype, adds the command-line helper and the opt-in launch agent, then signs and verifies the app. It uses the local signing identity in `BIP_SIGN_IDENTITY` for both the helper and the app, or ad hoc signatures by default. Local builds skip timestamping and notarization. The prototype has no lid guard. The full app needs two additional files that NSH cannot package directly:
 
 1. Run `nsh package --target macos --sign "<identity>"`.
 2. Copy the `bip` command, which is also the lid guard, to `Contents/Helpers/bip`, and the launchd agent's plist to `Contents/Library/LaunchAgents/`. The command cannot go in `Contents/MacOS`, because Mac disks ignore case by default and `bip` would be the same file as the app's own `Bip`.
