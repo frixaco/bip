@@ -39,6 +39,7 @@ struct Registration {
     warnings: Vec<String>,
     shortcut_error: Option<String>,
     needs_accessibility: bool,
+    media_key_error: Option<String>,
 }
 
 static INSTANCE: OnceLock<Result<Kernel, String>> = OnceLock::new();
@@ -148,6 +149,7 @@ impl Kernel {
         let mut keys = self.media_keys.lock().unwrap();
         let enabled = island["enabled"] == true && island["media_keys"] == true;
         let needs_accessibility = enabled && !Mac.full_access();
+        let mut media_key_error = None;
         if !enabled || needs_accessibility {
             keys.take();
         } else if keys.is_none() {
@@ -156,7 +158,7 @@ impl Kernel {
                 self.notify(&format!("level:{kind}:{percent}:{muted}"));
             }) {
                 Ok(guard) => *keys = Some(guard),
-                Err(e) => warnings.push(e),
+                Err(e) => media_key_error = Some(e),
             }
         }
         let shortcut_error = Mac
@@ -169,6 +171,7 @@ impl Kernel {
             warnings,
             shortcut_error,
             needs_accessibility,
+            media_key_error,
         };
     }
 
@@ -225,6 +228,7 @@ impl Kernel {
             "files": c.files.is_some(), "bindings": registration.warnings,
             "shortcutError": registration.shortcut_error, "currency": c.calc.currency,
             "needsAccessibility": registration.needs_accessibility,
+            "mediaKeyError": registration.media_key_error,
             "headphones": self.headphones.status().ok(),
         })
     }

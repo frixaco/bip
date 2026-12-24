@@ -8,6 +8,7 @@ type Profile = {
   currency: string;
   shortcutError?: string;
   needsAccessibility?: boolean;
+  mediaKeyError?: string;
   warning?: string;
   headphones?: { enabled: boolean; pending: boolean; warning?: string };
   bindings: string[];

@@ -288,7 +288,8 @@ export function Settings() {
         <Text class="text-[19px] font-semibold text-foreground">{sections[section()]}</Text>
         <Control id="settings-close" label="Done" press={()=>section.set("")} />
       </View>
-      <Scroll ref={ref=>pane=ref} class="flex-1" keyboardShouldPersistTaps="always" desktop={{windowDrag:false}}>
+      <Scroll ref={ref=>pane=ref} class="flex-1 -mr-3" contentClass="pr-3" fadingEdgeLength={12}
+        testID="settings-pane" accessibilityLabel={sections[section()]} keyboardShouldPersistTaps="always" desktop={{windowDrag:false}}>
         <If when={section()==="general"}><General /></If>
         <If when={section()==="files"}><Files /></If>
         <If when={section()==="widgets"}><Cards /></If>
@@ -300,9 +301,14 @@ export function Settings() {
           <Option title="Open on"><Choices id="island-open" options={{hover:"Hover",click:"Click"}} value={values()?.island?.open_on ?? "hover"} set={v=>save("island","open_on",v)} /></Option>
           <Option title="Trackpad feedback"><Toggle id="haptics" label="Trackpad feedback" checked={values()?.island?.haptics !== false} set={v=>save("island","haptics",v)} /></Option>
           <Option title="Full-screen apps"><Choices id="fullscreen" options={{hide:"Hide",show:"Show"}} value={values()?.island?.full_screen ?? "hide"} set={v=>save("island","full_screen",v)} /></Option>
-          <Option title="Volume and brightness keys" note={profile()?.needsAccessibility ? "Needs permission to control the entire Mac." : "Show levels in the island. Requires full Accessibility access."}>
+          <Option title="Volume and brightness keys" note={profile()?.mediaKeyError || (profile()?.needsAccessibility ?
+            "Needs permission to control the entire Mac." : !values()?.island?.enabled ? "Turn on Dynamic Island to use these keys." :
+            values()?.island?.media_keys ? "Show levels when the island is visible." : "Requires full Accessibility access.")}>
             <If when={profile()?.needsAccessibility}>
               <Control id="media-access" label="Open Settings" press={()=>open("accessibility")} />
+            </If>
+            <If when={profile()?.mediaKeyError}>
+              <Control id="media-retry" label="Check Again" press={()=>refresh("accessibility")} />
             </If>
             <Toggle id="media-keys" label="Volume and brightness keys" checked={!!values()?.island?.media_keys} set={v=>save("island","media_keys",v)} />
           </Option>

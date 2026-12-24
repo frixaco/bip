@@ -30,3 +30,24 @@ test("missing media key access links straight to Settings without opening it aut
   await app.press("id:media-keys");
   await app.waitUntil(() => !app.texts().includes("Open Settings"));
 });
+
+test("a media key conflict can be rechecked without a permission prompt or changing the switch", async () => {
+  const state = { values: { island: { enabled: true, media_keys: true } }, sources: {}, bindings: [] };
+  const reason = "Paused while Vorssaint is running.";
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: { "bip-native": {
+      "Bip.start": { ...state, mediaKeyError: reason },
+      "Bip.refresh": (why: string) => { expect(why).toBe("accessibility"); return state; },
+    } },
+  });
+  await app.waitFor("Suggestions");
+  expect(app.texts()).not.toContain(reason);
+  await app.keyboard.press("mod+,");
+  await app.press("id:settings-island");
+  await app.waitFor(reason);
+  expect(app.texts()).not.toContain("Open Settings");
+  await app.press("id:media-retry");
+  await app.waitFor("Show levels when the island is visible.");
+  expect(app.texts()).not.toContain(reason);
+});

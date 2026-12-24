@@ -171,26 +171,6 @@ impl TapInfo {
     }
 }
 
-fn uncontested() -> bool {
-    for id in [
-        ns_string!("com.vorssaint.utils"),
-        ns_string!("com.vorssaint.utils.dev"),
-    ] {
-        if NSRunningApplication::runningApplicationsWithBundleIdentifier(id).count() != 0 {
-            return false;
-        }
-    }
-    let mut taps = [TapInfo::default(); 128];
-    let mut count = 0;
-    // SAFETY: bounded output array; a full or truncated snapshot isn't proof.
-    let status = unsafe { CGGetEventTapList(taps.len() as u32, taps.as_mut_ptr(), &mut count) };
-    status == 0
-        && (count as usize) < taps.len()
-        && !taps[..count as usize]
-            .iter()
-            .any(|t| t.conflicts(std::process::id() as i32))
-}
-
 fn available() -> Result<(), &'static str> {
     if !Mac.full_access() {
         return Err("Volume and brightness keys need Accessibility for the entire Mac");
@@ -198,10 +178,26 @@ fn available() -> Result<(), &'static str> {
     // Use cleaning's main-thread Carbon probe, including at each press.
     Mac.check_start()
         .map_err(|_| "Secure Input is active or could not be checked")?;
-    if !uncontested() {
-        return Err(
-            "Cannot take volume and brightness keys while another utility may control them",
-        );
+    for id in [
+        ns_string!("com.vorssaint.utils"),
+        ns_string!("com.vorssaint.utils.dev"),
+    ] {
+        if NSRunningApplication::runningApplicationsWithBundleIdentifier(id).count() != 0 {
+            return Err("Paused while Vorssaint is running. Quit it before retrying.");
+        }
+    }
+    let mut taps = [TapInfo::default(); 128];
+    let mut count = 0;
+    // SAFETY: bounded output array; a full or truncated snapshot isn't proof.
+    let status = unsafe { CGGetEventTapList(taps.len() as u32, taps.as_mut_ptr(), &mut count) };
+    if status != 0 || count as usize >= taps.len() {
+        return Err("Couldn’t check whether another utility controls these keys.");
+    }
+    if taps[..count as usize]
+        .iter()
+        .any(|t| t.conflicts(std::process::id() as i32))
+    {
+        return Err("Paused because another utility may control these keys.");
     }
     Ok(())
 }
