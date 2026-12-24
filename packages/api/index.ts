@@ -26,9 +26,25 @@ export type App = { id: string; name: string; running: boolean };
 /** An extension-local activity. Progress is a fraction; `when` is a bundle id. */
 export type Activity = { id: string; title: string; progress?: number; when?: string };
 
+/** Return inserts `value` into the palette. No guest result runs a command. */
+export type SearchHit = { id: string; title: string; value: string };
+
+function handle(run: (query: string) => unknown) {
+  return host.on<{ seq: number; query: string }>("bip.invoke", async ({ seq, query }) => {
+    try {
+      const result = await run(query);
+      host.post("bip.answer", { seq, result: result ?? null });
+    } catch (error) {
+      host.post("bip.answer", { seq, error: String(error) });
+    }
+  });
+}
+
 /** Keys and activity ids use 1–64 lowercase ASCII letters, digits, `-` or `_`. */
 export const bip = {
   state,
+  search: (run: (query: string) => SearchHit[] | Promise<SearchHit[]>) => handle(run),
+  action: (run: () => void | string | Promise<void | string>) => handle(run),
   onPress: (press: () => void) => host.on("bip.press", press),
   /** Persistent JSON, not secrets. Up to 64 keys of 64 KiB each per extension. */
   storage: {

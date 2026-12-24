@@ -1,6 +1,8 @@
 export const commands: Record<string, { label: string; mac?: string }> = {
   view: { label: "Open" },
   run: { label: "Run" },
+  extension: { label: "Run" },
+  insert: { label: "Use in Search" },
   assign: { label: "Set Hotkey or Alias", mac: "shift+mod+," },
   deeplink: { label: "Copy Bip Link" },
   exclude: { label: "Hide from Search", mac: "shift+mod+d" },

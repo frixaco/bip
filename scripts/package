@@ -26,6 +26,10 @@ test -x "$app/Contents/MacOS/$exe"
 
 cargo build --locked --release -p bip-cli
 mkdir -p "$app/Contents/Library/LaunchAgents" "$app/Contents/Helpers"
+sdk="$app/Contents/Resources/ExtensionSDK"
+mkdir -p "$sdk/types"
+cp -R .nsh/types/nsh "$sdk/types/"
+cp .nsh/tsconfig.json packages/api/index.ts "$sdk/"
 cp "$plist" "$app/Contents/Library/LaunchAgents/"
 cp "${CARGO_TARGET_DIR:-target}/release/bip" "$app/Contents/Helpers/bip"
 codesign --force --sign - --options runtime "$app/Contents/Helpers/bip"

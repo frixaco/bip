@@ -21,8 +21,39 @@ struct Manifest {
     command: Vec<Command>,
     #[serde(default)]
     widget: Vec<Widget>,
+    search: Option<Provider>,
+    #[serde(default)]
+    background: Vec<Background>,
     // Never imply that an unimplemented permission was granted.
     access: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Provider {
+    entry: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Background {
+    entry: String,
+    every: String,
+}
+
+fn interval(value: &str) -> Option<u32> {
+    let (amount, units) = value.split_at_checked(value.len().checked_sub(1)?)?;
+    let factor = match units {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        _ => return None,
+    };
+    amount
+        .parse::<u32>()
+        .ok()?
+        .checked_mul(factor)
+        .filter(|seconds| (1..=86400).contains(seconds))
 }
 
 #[derive(Deserialize)]
@@ -46,11 +77,11 @@ fn valid_entry(path: &str) -> bool {
     path.ends_with(".tsx") && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
 }
 
-pub(super) fn slug(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+fn valid_task(path: &str) -> bool {
+    path.ends_with(".ts") && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
 }
+
+pub(super) use bip_core::extensions::valid_key as slug;
 
 fn parse(name: &str, source: &str) -> Result<Manifest, String> {
     let manifest: Manifest = toml_edit::de::from_str(source).map_err(|e| e.to_string())?;
@@ -59,23 +90,39 @@ fn parse(name: &str, source: &str) -> Result<Manifest, String> {
     }
     if manifest.access.is_some() {
         return Err(
-            "[access] needs approval; this prototype runs views without permissions only".into(),
+            "[access] needs approval; this prototype runs only permission-free entries".into(),
         );
     }
     if !slug(name)
         || manifest.name != name
         || manifest.title.trim().is_empty()
-        || (manifest.command.is_empty() && manifest.widget.is_empty())
+        || (manifest.command.is_empty()
+            && manifest.widget.is_empty()
+            && manifest.search.is_none()
+            && manifest.background.is_empty())
     {
-        return Err("Expected a matching folder name, title and a command or widget".into());
+        return Err("Expected a matching folder name, title and at least one entry".into());
+    }
+    if manifest
+        .search
+        .as_ref()
+        .is_some_and(|p| !valid_task(&p.entry))
+        || manifest
+            .background
+            .iter()
+            .any(|b| !valid_task(&b.entry) || interval(&b.every).is_none())
+    {
+        return Err("Use relative .ts task entries and intervals from 1s to 24h".into());
     }
     let mut ids = HashSet::new();
     for command in &manifest.command {
         if !slug(&command.id) || !ids.insert(&command.id) || command.title.trim().is_empty() {
             return Err("Expected unique command IDs and nonempty titles".into());
         }
-        if command.mode != "view" || !valid_entry(&command.entry) {
-            return Err("Only view commands with relative .tsx entries are supported".into());
+        match command.mode.as_str() {
+            "view" if valid_entry(&command.entry) => (),
+            "action" if valid_task(&command.entry) => (),
+            _ => return Err("Expected a relative .tsx view or .ts action".into()),
         }
     }
     ids.clear();
@@ -141,6 +188,12 @@ fn info(name: &str, dir: Option<&Dir>) -> ExtensionInfo {
             row.enabled = !status.disabled;
             row.error = status.error;
             row.title = manifest.title;
+            row.search = manifest.search.is_some();
+            row.background = manifest
+                .background
+                .iter()
+                .map(|job| interval(&job.every).unwrap())
+                .collect();
             for widget in manifest.widget {
                 let route = format!("{name}/{}", widget.id);
                 if widget.surfaces.iter().any(|s| s == "launcher") {
@@ -156,6 +209,7 @@ fn info(name: &str, dir: Option<&Dir>) -> ExtensionInfo {
                 .map(|cmd| ExtensionCommand {
                     id: format!("ext:{name}/{}", cmd.id),
                     title: cmd.title,
+                    action: cmd.mode == "action",
                 })
                 .collect();
         }
@@ -229,11 +283,19 @@ pub(super) fn source(
     };
     let manifest = manifest(dir.as_ref(), name)?;
     let entry = match surface {
-        "ext" => {
+        "search" if id == "search" => manifest.search.ok_or("Unknown search provider")?.entry,
+        "background" => manifest
+            .background
+            .get(id.parse::<usize>().map_err(|_| "Invalid task id")?)
+            .ok_or("Unknown background task")?
+            .entry
+            .clone(),
+        "ext" | "action" => {
+            let mode = if surface == "ext" { "view" } else { "action" };
             manifest
                 .command
                 .into_iter()
-                .find(|c| c.id == id)
+                .find(|c| c.id == id && c.mode == mode)
                 .ok_or("Unknown extension command")?
                 .entry
         }

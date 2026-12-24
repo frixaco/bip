@@ -1,5 +1,5 @@
 import { Text, View, computed, effect, keymap, signal, untracked } from "nsh";
-import { Bip, type ResultRow } from "bip-native";
+import { Bip, Extensions, type ResultRow } from "bip-native";
 import { ExtensionView, ManageExtensions } from "../features/extensions";
 import { profile, quit, refresh } from "../state/profile";
 import { Surface } from "../ui";
@@ -67,6 +67,14 @@ export function Palette(p: Props) {
     try {
       if (action === "quit") return quit();
       if (action === "view") return view(row.id);
+      if (action === "insert") return navigate("", row.target);
+      if (action === "extension") {
+        const text = await Extensions.invoke(`action:${row.id.slice(4)}`, "");
+        if (running !== request) return;
+        hide();
+        if (typeof text === "string") hud.set(text);
+        return;
+      }
       if (action === "assign") return p.settings("hotkeys", row);
       if (action === "fill") return navigate("", `${row.id.slice(5)} `);
       if (action === "save-link" || action === "edit-link") return p.settings("links", row);
@@ -139,7 +147,7 @@ export function Palette(p: Props) {
           <Text class="text-foreground font-medium">{Bip.find(page())?.label}</Text>
         </View>
         <If when={page() === "extensions"} else={<ExtensionView command={page()} />}>
-          <ManageExtensions onOpen={view} onChange={() => refresh("extensions")} />
+          <ManageExtensions onOpen={id => run(Bip.find(id) ?? undefined)} onChange={() => refresh("extensions")} />
         </If>
       </If>
     </If>

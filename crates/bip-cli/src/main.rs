@@ -1,3 +1,5 @@
+mod scaffold;
+
 use bip_core::ipc;
 use bip_platform::{Mac, processes::LocalSocket};
 use serde_json::{Value, json};
@@ -6,6 +8,7 @@ use std::{env, process::ExitCode};
 const HELP: &str = "Usage: bip --version
        bip run <command> [args...]
        bip search <query>
+       bip ext new <name> | reload <name>
        bip config check | schema
        bip island push --id ID --title TITLE [--progress 0..1] [--when BUNDLE_ID]
        bip island end --id ID [--title RESULT]
@@ -22,6 +25,7 @@ fn request(args: &[&str]) -> Result<Value, String> {
         ["search", query @ ..] if !query.is_empty() => {
             json!({"method":"search","query":query.join(" ")})
         }
+        ["ext", "reload", name] => json!({"method":"ext.reload", "name":name}),
         ["config", action @ ("check" | "schema")] => json!({"method":format!("config.{action}")}),
         ["servers", "list"] => json!({"method":"servers.list"}),
         ["servers", "open", id] => json!({"method":"servers.open","id":id}),
@@ -63,6 +67,7 @@ fn request(args: &[&str]) -> Result<Value, String> {
 
 fn run(args: &[&str]) -> Result<(), String> {
     match args {
+        ["ext", "new", name] => scaffold::create(name)?,
         ["--help" | "-h"] => println!("{HELP}"),
         ["--version" | "-V" | "version"] => println!(
             "bip {} (protocol {})",

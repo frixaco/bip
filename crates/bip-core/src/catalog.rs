@@ -201,15 +201,15 @@ impl Catalog {
         }
     }
 
-    pub fn set_extensions(&mut self, commands: Vec<(String, String)>) {
+    pub fn set_extensions(&mut self, commands: Vec<(String, String, bool)>) {
         self.extensions = commands
             .into_iter()
-            .map(|(id, label)| Row {
+            .map(|(id, label, action)| Row {
                 id,
                 label,
                 kind: "Extension",
                 group: "Results",
-                actions: vec!["view"],
+                actions: vec![if action { "extension" } else { "view" }],
                 target: String::new(),
             })
             .collect();
@@ -305,6 +305,9 @@ impl Catalog {
             .into_iter()
             .flatten()
             .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+            .filter(|(_, id)| {
+                !id.starts_with("ext:") || self.extensions.iter().any(|row| row.id == *id)
+            })
             .collect()
     }
 

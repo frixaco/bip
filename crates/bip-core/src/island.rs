@@ -36,6 +36,8 @@ enum Request {
     },
     #[serde(rename = "search")]
     Search { query: String },
+    #[serde(rename = "ext.reload")]
+    Reload { name: String },
     #[serde(rename = "config.check")]
     Check {},
     #[serde(rename = "config.schema")]
@@ -133,6 +135,12 @@ pub fn dispatch(k: &Kernel, request: Value) -> Result<Value, String> {
                     rows.extend(k.files(&query, false, hidden)?);
                 }
                 return Ok(json!(rows));
+            }
+            Request::Reload { name } => {
+                if !crate::extensions::valid_key(&name) {
+                    return Err("Invalid extension name".into());
+                }
+                k.notify(&format!("reload:{name}"));
             }
             Request::Check {} => {
                 catalog()?.config()?;

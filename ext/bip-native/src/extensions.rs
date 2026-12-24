@@ -5,6 +5,7 @@ mod manifest;
 mod runtime;
 #[cfg(target_os = "macos")]
 mod surface;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,8 @@ pub struct ExtensionCommand {
     pub id: String,
     /// Launcher label.
     pub title: String,
+    /// Runs without mounting a command view.
+    pub action: bool,
 }
 
 /// One row of Manage Extensions, including invalid manifests.
@@ -32,8 +35,12 @@ pub struct ExtensionInfo {
     pub title: String,
     /// Whether commands are available in this session.
     pub enabled: bool,
-    /// Validated view commands.
+    /// Validated commands.
     pub commands: Vec<ExtensionCommand>,
+    /// Has a provider that accepts main palette searches.
+    pub search: bool,
+    /// Timer intervals in seconds, in manifest order.
+    pub background: Vec<u32>,
     /// Widget IDs eligible for the launcher's card grid.
     pub launcher: Vec<String>,
     /// Widget IDs eligible for the expanded island.
@@ -77,6 +84,18 @@ impl Extensions {
     /// Rescan manifests without compiling or executing entries.
     pub async fn list() -> Result<Vec<ExtensionInfo>, String> {
         blocking(discover).await.map_err(|e| e.to_string())?
+    }
+
+    /// An offscreen entry can return text, never a launcher command or a path.
+    pub async fn invoke(route: String, query: String) -> Result<JsonValue, String> {
+        tasks::invoke(route, query).await
+    }
+
+    /// Stop a provider when the palette stops accepting queries.
+    pub async fn stop(route: String) -> Result<(), String> {
+        run_on_main_thread(move || tasks::stop(&route))
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Disable live views and commands until enabled again or Bip quits.

@@ -65,7 +65,7 @@ fn activity(owner: &str, method: &str, mut args: Value) -> Result<Value, String>
     Ok(args)
 }
 
-fn valid_key(key: &str) -> bool {
+pub fn valid_key(key: &str) -> bool {
     (1..=64).contains(&key.len())
         && key
             .bytes()

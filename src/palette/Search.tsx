@@ -1,5 +1,6 @@
 import { Image, Text, View, computed, effect, keymap, resource, signal, untracked } from "nsh";
 import { Bip, type ResultRow } from "bip-native";
+import { providerResults } from "../features/extensions";
 import { cardActions } from "../state/cards";
 import { actions } from "../state/commands";
 import { fileRevision, message, profile, widgets } from "../state/profile";
@@ -74,9 +75,14 @@ export function Search(p: {
       if (key && !key.history) response.refetch();
     });
   });
+  const suggestions = providerResults(() => {
+    const group = matches()[0]?.group;
+    return p.visible && !p.page && (!group || group === "Results") ? p.query.trim() : "";
+  });
   const rows = computed(() => {
     const result = response();
-    return result && result.key === request() ? matches().concat(result.hits) : matches();
+    const hits = result && result.key === request() ? result.hits : [];
+    return matches().concat(hits, suggestions());
   });
   const selected = computed(() => rows().find(r => r.id === highlight()) ?? rows()[0]);
   let press: (id: string) => void;

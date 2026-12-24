@@ -1,6 +1,7 @@
 import { UrlScheme, cleanup, effect, mount, signal } from "nsh";
 import { Application, Tray, Window, displays } from "nsh/desktop";
-import { Bip, type ResultRow } from "bip-native";
+import { Bip, Extensions, type ResultRow } from "bip-native";
+import { backgroundTasks } from "./src/features/extensions";
 import { openLink } from "./src/palette/Links";
 import { Palette } from "./src/palette/Palette";
 import { ScriptHud, hud } from "./src/palette/Prompt";
@@ -22,6 +23,7 @@ function position() {
 function App() {
   Application.setQuitMode("explicit");
   cleanup(Application.on("quitRequest", quit));
+  backgroundTasks();
   const visible = signal(true);
   const cleaning = signal(false);
   const revision = signal(0);
@@ -80,6 +82,12 @@ function App() {
     if (value === "island") return revision.update(n => n + 1);
     if (value === "files") return fileRevision.update(n => n + 1);
     if (value === "audio") return checkMixer();
+    if (value.startsWith("reload:")) {
+      const name = value.slice(7);
+      if (!(await Extensions.list()).some(e => e.name === name && e.enabled)) return message.set("Extension unavailable");
+      Extensions.reload(name);
+      return refresh("extensions");
+    }
     if (value === "apps" || value === "config" || value === "headphones") return refresh(value);
     if (cleaning()) return;
     const { id, args } = value.startsWith("run:") ? JSON.parse(value.slice(4)) : { id: value.slice(4), args: [] };

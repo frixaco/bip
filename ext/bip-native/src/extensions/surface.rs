@@ -20,36 +20,36 @@ pub(crate) fn register(components: &Components) {
     if EMBEDDING.get() {
         return;
     }
-    components.register(
-        "bip.extension",
-        Rc::new(|_| {
-            let mtm = MainThreadMarker::new().expect("native components mount on the main thread");
-            EMBEDDING.set(true);
-            let view = AppView::new(
-                mtm,
-                AppOptions {
-                    transparent: true,
-                    ..Default::default()
-                },
-            );
-            EMBEDDING.set(false);
-            // The native component host sets this frame itself. AppKit's
-            // second resize from the initial zero-sized parent collapses it.
-            view.view()
-                .setAutoresizingMask(NSAutoresizingMaskOptions::empty());
-            // Each engine starts with its own theme, not the containing window's.
-            let _ = view.set_theme_overrides(Some(include_str!("../../../../theme.json")));
-            Box::new(Surface {
-                view,
-                mounted: false,
-            })
-        }),
-    );
+    components.register("bip.extension", Rc::new(|_| Box::new(Surface::new())));
 }
 
-struct Surface {
-    view: Rc<AppView>,
+pub(super) struct Surface {
+    pub(super) view: Rc<AppView>,
     mounted: bool,
+}
+
+impl Surface {
+    pub(super) fn new() -> Self {
+        let mtm = MainThreadMarker::new().expect("AppViews are created on the main thread");
+        EMBEDDING.set(true);
+        let view = AppView::new(
+            mtm,
+            AppOptions {
+                transparent: true,
+                ..Default::default()
+            },
+        );
+        EMBEDDING.set(false);
+        // The native component host sets this frame itself. AppKit's second
+        // resize from the initial zero-sized parent collapses it.
+        view.view()
+            .setAutoresizingMask(NSAutoresizingMaskOptions::empty());
+        let _ = view.set_theme_overrides(Some(include_str!("../../../../theme.json")));
+        Self {
+            view,
+            mounted: false,
+        }
+    }
 }
 
 impl Drop for Surface {
@@ -86,6 +86,12 @@ impl NativeComponent for Surface {
         let Some(bundle) = runtime::bundle(name, program) else {
             return self.view.stop();
         };
+        self.load(name, bundle);
+    }
+}
+
+impl Surface {
+    pub(super) fn load(&self, name: &str, bundle: nsh_engine::Bundle) {
         self.view.stop();
         runtime::connect(&self.view.host(), name);
 

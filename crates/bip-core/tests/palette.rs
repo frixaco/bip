@@ -37,6 +37,21 @@ fn load(dir: &Path) -> Catalog {
 }
 
 #[test]
+fn unavailable_extension_commands_release_their_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = load(dir.path());
+    let id = "ext:counter/add";
+    c.edit("hotkeys", "alt+9", id.into()).unwrap();
+    assert!(c.bindings().is_empty());
+    c.set_extensions(vec![(id.into(), "Increment".into(), true)]);
+    assert_eq!(c.bindings()["alt+9"], id);
+    assert_eq!(c.search("increment")[0].actions[0], "extension");
+    c.set_extensions(vec![]);
+    assert!(c.bindings().is_empty());
+    assert!(c.find(id).is_none());
+}
+
+#[test]
 fn ranks_exact_prefix_word_and_interior_before_fuzzy_hits() {
     let dir = tempfile::tempdir().unwrap();
     let c = load(dir.path());

@@ -67,7 +67,7 @@ fn commands() -> Result<(), String> {
         .into_iter()
         .filter(|e| e.enabled)
         .flat_map(|e| e.commands)
-        .map(|c| (c.id, c.title))
+        .map(|c| (c.id, c.title, c.action))
         .collect();
     kernel()?.catalog.write().unwrap().set_extensions(commands);
     Ok(())
@@ -112,12 +112,12 @@ impl Bip {
     /// Connect the view to the resident kernel.
     pub async fn start() -> Result<JsonValue, String> {
         let k = worker(kernel).await?;
+        worker(commands).await?;
         let result = run_on_main_thread(|| kernel()?.register())
             .await
             .map_err(|e| e.to_string())?;
         worker(move || {
             k.update_apps();
-            commands()?;
             let mut state = k.settings();
             if let Err(error) = island::start(k) {
                 state["warning"] = json!(error);
@@ -168,12 +168,12 @@ impl Bip {
         }
         if reason == "config" {
             worker(move || k.reload()).await?;
-            run_on_main_thread(move || k.register())
-                .await
-                .map_err(|e| e.to_string())??;
         }
         if reason == "extensions" || reason == "config" {
             worker(commands).await?;
+            run_on_main_thread(move || k.register())
+                .await
+                .map_err(|e| e.to_string())??;
         }
         worker(move || Ok(k.settings())).await
     }

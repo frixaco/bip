@@ -1,6 +1,6 @@
 import { signal } from "nsh";
 import { Application } from "nsh/desktop";
-import { Bip, type ResultRow } from "bip-native";
+import { Bip, Extensions, type ExtensionInfo, type ResultRow } from "bip-native";
 
 type Profile = {
   files: boolean;
@@ -27,6 +27,7 @@ type Profile = {
 };
 
 export const profile = signal<Profile>();
+export const guests = signal<ExtensionInfo[]>([]);
 export const fileRevision = signal(0);
 export const message = signal("");
 export const assignment = signal<ResultRow>();
@@ -54,6 +55,10 @@ function update(load: () => Promise<unknown>) {
   return pending;
 }
 
-export const refresh = (reason: string) => update(() => reason === "start" ? Bip.start() : Bip.refresh(reason));
+export const refresh = (reason: string) => update(async () => {
+  const state = await (reason === "start" ? Bip.start() : Bip.refresh(reason));
+  if (["start", "config", "extensions"].includes(reason)) guests.set((await Extensions.list()).filter(g => g.enabled));
+  return state;
+});
 export const save = (group: string, key: string, value: string | boolean | string[] | string[][] | null) =>
   update(() => Bip.edit(group, key, value));

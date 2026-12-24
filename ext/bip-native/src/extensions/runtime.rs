@@ -58,6 +58,9 @@ pub(super) fn compile(entry: &str, source: &str) -> Result<JsonValue, String> {
 pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
     let mut grants = Capabilities::default();
     grants.host = vec!["bip.subscribe".into(), "bip.set".into()];
+    if program["task"] == true {
+        grants.host.push("bip.answer".into());
+    }
     grants
         .host
         .extend(extensions::METHODS.iter().map(|s| (*s).into()));

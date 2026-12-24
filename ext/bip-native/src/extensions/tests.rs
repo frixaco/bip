@@ -23,6 +23,26 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
     assert_eq!(row.commands[0].id, "ext:fixture/show");
     assert_eq!(row.launcher, ["fixture/count"]);
     assert_eq!(row.island, ["fixture/count"]);
+    let jobs = format!(
+        "{manifest}\n[search]\nentry='Search.ts'\n[[background]]\nentry='Tick.ts'\nevery='3m'\n[[command]]\nid='run'\ntitle='Report'\nmode='action'\nentry='Run.ts'"
+    );
+    let tasks = scan(&jobs);
+    assert!(tasks.search);
+    assert_eq!(tasks.background, [180]);
+    assert!(!tasks.commands[0].action);
+    assert!(tasks.commands[1].action);
+    fs::write(dir.join("Run.ts"), "hello").unwrap();
+    assert_eq!(
+        manifest::source(root.path(), "fixture", "run", "action")
+            .unwrap()
+            .1,
+        "hello"
+    );
+    assert!(manifest::source(root.path(), "fixture", "run", "ext").is_err());
+    for bad in ["0s", "3ms", "25h", "99999999999h", "λ"] {
+        assert!(!scan(&jobs.replace("3m", bad)).enabled);
+    }
+    assert!(!scan(&jobs.replace("Search.ts", "../Search.ts")).enabled);
     let bad_root = manifest::list(&dir.join("extension.toml"));
     assert!(bad_root.iter().any(|r| r.name == "tally" && r.enabled));
     assert!(bad_root.iter().any(|r| r.error.is_some() && !r.enabled));
