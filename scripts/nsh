@@ -16,4 +16,13 @@ if [ ! -x "$sdk/bin/nsh" ]; then
   tar -xzf "$archive" --strip-components 1 -C "$sdk"
   rm "$archive"
 fi
+if [ "${1:-}" = test ]; then
+  # UI interactions save preferences. Keep test runs out of the live profile.
+  profile=$(mktemp -d "${TMPDIR:-/tmp}/bip-test.XXXXXXXX")
+  trap 'rm -rf "$profile"' EXIT
+  export BIP_CONFIG_DIR="${BIP_CONFIG_DIR:-$profile/config}"
+  export BIP_DATA_DIR="${BIP_DATA_DIR:-$profile/data}"
+  "$sdk/bin/nsh" "$@"
+  exit
+fi
 exec "$sdk/bin/nsh" "$@"

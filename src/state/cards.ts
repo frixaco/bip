@@ -50,6 +50,9 @@ export function cardActions(layout: string[][], index: number, select: (index: n
   actions.push({ id: "settings", label: "Widget Settings", shortcut: "shift+mod+,", run: settings });
   const rest = row.filter((_,i) => i !== x);
   add("remove", "Remove Widget", "ctrl+x", replace(rest.map(c => `${name(c)}:${12/rest.length}`)), -1);
-  add("clear", "Hide All Widgets", undefined, [], -1);
+  actions.push({ id: "hide-widgets", label: "Hide All Widgets", run: async () => {
+    await save("launcher", "widgets_hidden", true);
+    select(-1);
+  } });
   return actions;
 }

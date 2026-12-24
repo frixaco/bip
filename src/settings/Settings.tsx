@@ -1,7 +1,7 @@
 import { Scroll, Text, View, keymap, resource, signal } from "nsh";
 import { Window } from "nsh/desktop";
-import { Bip, Extensions } from "bip-native";
-import { assignment, message, profile, refresh, save, section, widgets } from "../state/profile";
+import { Bip } from "bip-native";
+import { assignment, guests, message, profile, refresh, save, section, widgets } from "../state/profile";
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
 import { Surface } from "../ui";
 
@@ -88,12 +88,14 @@ function Files() {
   </View>;
 }
 
-function ExtensionCards(p: { surface: "launcher" | "island" }) {
-  const catalog = resource(() => Extensions.list());
-  const placed = () => p.surface === "island" ? values()?.island?.widgets ?? [] : widgets().flat().map(c => c.split(":")[0]);
-  const options = () => (catalog() ?? []).filter(e => e.enabled).flatMap(e => e[p.surface].map(id => ({
-    id, title: e[p.surface].length === 1 ? e.title : `${e.title} · ${id.split("/")[1]}`,
+function extensionCards(surface: "launcher" | "island") {
+  return guests().flatMap(e => e[surface].map(id => ({
+    id, title: e[surface].length === 1 ? e.title : `${e.title} · ${id.split("/")[1]}`,
   })));
+}
+
+function ExtensionCards(p: { surface: "launcher" | "island" }) {
+  const placed = () => p.surface === "island" ? values()?.island?.widgets ?? [] : widgets().flat().map(c => c.split(":")[0]);
   function place(id: string, add: boolean) {
     if (p.surface === "island") return save("island", "widgets", add ? [...placed(), id] : placed().filter(c => c !== id));
     const rows = [...widgets()];
@@ -108,7 +110,7 @@ function ExtensionCards(p: { surface: "launcher" | "island" }) {
     rows[i] = cards.map(c => `${c}:${12 / cards.length}`);
     return save("launcher", "widgets", rows.filter(row => row.length));
   }
-  return <Each of={options()} key={o=>o.id}>{card => (
+  return <Each of={extensionCards(p.surface)} key={o=>o.id}>{card => (
     <Option title={card().title} note="Extension widget">
       <Toggle id={`card-${card().id}`} label={card().title} checked={placed().includes(card().id)} set={add=>place(card().id, add)} />
     </Option>
@@ -119,16 +121,24 @@ function Cards() {
   const options:Record<string,string[][]>={
     Both:[["ai-usage/limits:6","now-playing:6"]],
     Stacked:[["ai-usage/limits:12"],["now-playing:12"]],
-    Limits:[["ai-usage/limits:12"]], Music:[["now-playing:12"]], Off:[],
+    Limits:[["ai-usage/limits:12"]], Music:[["now-playing:12"]],
   };
   const labels=Object.fromEntries(Object.keys(options).map(k=>[k,k]));
-  const chosen=()=>Object.keys(options).find(k=>String(options[k])===String(widgets())) ?? "";
+  const chosen=()=>Object.keys(options).find(k=>JSON.stringify(options[k])===JSON.stringify(widgets())) ?? "";
+  const hidden=()=>!!values()?.launcher?.widgets_hidden;
+  function title(id: string) {
+    if (id === "ai-usage/limits") return "AI limits";
+    if (id === "now-playing") return "Now playing";
+    return extensionCards("launcher").find(card => card.id === id)?.title ?? id;
+  }
   return <View>
-    <Option title="Widget layout" note="Cards appear when the search field is empty." />
+    <Option title="Widget layout" note={hidden()?"Hidden. Your layout is saved.":"Cards appear when the search field is empty."}>
+      <Toggle id="show-widgets" label="Show widgets in the launcher" checked={!hidden()} set={show=>save("launcher","widgets_hidden",!show)} />
+    </Option>
     <View class="py-3"><Choices id="layout" options={labels} value={chosen()} set={v=>save("launcher","widgets",options[v])} /></View>
     <Each of={widgets()}>{row=><View class="flex-row gap-2 pb-2">
       <Each of={row()}>{card=><View style={{flex:Number(card().split(":").at(-1))}} class="h-[64px] rounded-xl bg-keycap items-center justify-center">
-        <Text class="text-[13px] text-foreground font-medium line-clamp-1">{card().startsWith("ai-usage/")?"AI limits":card().startsWith("now-playing:")?"Now playing":card().split(":")[0]}</Text>
+        <Text class="text-[13px] text-foreground font-medium line-clamp-1">{title(card().split(":")[0])}</Text>
       </View>}</Each>
     </View>}</Each>
     <Option title="Read AI limits" note="Use the local Codex and Claude tools while the card is visible.">

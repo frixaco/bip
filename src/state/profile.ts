@@ -12,7 +12,7 @@ type Profile = {
   bindings: string[];
   sources: Record<string, string>;
   values: {
-    launcher?: { reopen_within?: string; widgets?: string[][]; usage?: boolean };
+    launcher?: { reopen_within?: string; widgets?: string[][]; widgets_hidden?: boolean; usage?: boolean };
     files?: { roots?: string[]; hidden?: boolean; enter?: string };
     clipboard?: { keep?: string };
     island?: { enabled?: boolean; open_on?: string; agents?: boolean; media_keys?: boolean; haptics?: boolean; full_screen?: string; widgets?: string[] };

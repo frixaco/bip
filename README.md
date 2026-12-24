@@ -16,6 +16,8 @@ Try a control name like `low power mode` or `screen saver`. Bip shows the matchi
 
 Press ⌘, for Bip Settings. In Widgets, enable Tally, close Settings, then use ↑ and the arrow keys to reach the card. Press Return to count, then search for `Open Tally`. The [example extension](extensions/README.md) shares its count between views. Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
 
+With a widget selected, use ⌘K to resize it, move it or hide all widgets. To restore the same layout, clear the search field and choose **Show All Widgets** from ⌘K.
+
 Put executable scripts in `~/.config/bip-prototype/commands/`. Give each a `# bip.title = My Command` header. Use `# bip.argument = Project` to ask for a value, and `# bip.mode = output` for live output or `# bip.mode = hud` to show just the last line. The default is silent.
 
 In File Search, add Home or enter individual folder paths. From the third character, up to five files and folders appear below apps. Open `Search Files` for a longer list and a preview. Return reveals the item in Finder, ⌘Return opens it, and ⇧⌘. toggles hidden items for this search. You can also edit `~/.config/bip-prototype/config.toml` while Bip runs:

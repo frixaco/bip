@@ -3,7 +3,7 @@ import { Bip, type ResultRow } from "bip-native";
 import { providerResults } from "../features/extensions";
 import { cardActions } from "../state/cards";
 import { actions } from "../state/commands";
-import { fileRevision, message, profile, widgets } from "../state/profile";
+import { fileRevision, message, profile, save, widgets } from "../state/profile";
 import { ActionPanel, Footer, Results, type CommandRef } from "../ui";
 import { Control } from "../ui/Controls";
 import { unfocusedRow } from "../ui/tokens";
@@ -46,7 +46,9 @@ export function Search(p: {
   const browse = () => p.page === "files.search";
   const history = () => p.page === "calc.history";
   const web = () => p.page === "web.search";
-  const cards = computed(() => !p.page && !p.query ? widgets() : []);
+  const home = () => !p.page && !p.query;
+  const hiddenCards = () => !!profile()?.values.launcher?.widgets_hidden;
+  const cards = computed(() => home() && !hiddenCards() ? widgets() : []);
   const active = computed(() => p.visible && !panel() && cards().length > 0);
   const rateVersion = signal(0);
   const matches = computed(() => {
@@ -88,15 +90,27 @@ export function Search(p: {
   let press: (id: string) => void;
   const widget = computed(() => cards().flat()[card()] ? cardActions(cards(), card(), card.set,
     id => press(id), () => p.settings("widgets")) : undefined);
-  const choices = computed(() => widget() ?? actions(selected()?.actions ?? []).map(a => {
-    if (a.id === "hidden" && p.hidden) return { ...a, label: "Hide Hidden Files" };
-    if (selected()?.kind === "Quicklink" && (a.id === "favorite" || a.id === "unfavorite")) {
-      return { ...a, label: a.id === "favorite" ? "Pin to Favorites" : "Unpin from Favorites", shortcut: "mod+." };
+  const choices = computed(() => {
+    const items = widget();
+    if (items) return items;
+    const list = actions(selected()?.actions ?? []).map(a => {
+      if (a.id === "hidden" && p.hidden) return { ...a, label: "Hide Hidden Files" };
+      if (selected()?.kind === "Quicklink" && (a.id === "favorite" || a.id === "unfavorite")) {
+        return { ...a, label: a.id === "favorite" ? "Pin to Favorites" : "Unpin from Favorites", shortcut: "mod+." };
+      }
+      return a;
+    });
+    if (home() && hiddenCards() && widgets().length) {
+      list.splice(1, 0, { id: "show-widgets", label: "Show All Widgets", shortcut: undefined });
     }
-    return a;
-  }));
+    return list;
+  });
   function close() { handlers.set(undefined); panel.set(false); field?.focus(); }
   async function run(row?: ResultRow, action?: string) {
+    if (action === "show-widgets") {
+      close();
+      return save("launcher", "widgets_hidden", false);
+    }
     const items = widget();
     if (items) {
       close();

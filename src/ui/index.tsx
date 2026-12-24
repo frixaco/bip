@@ -17,6 +17,8 @@ const paths: Record<string, string> = {
   share: "M5 10H3v11h18V10h-2M12 15V2M7 7l5-5 5 5",
   trash: "M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7",
   larger: "M12 4v16M4 12h16",
+  "show-widgets": "M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z",
+  "hide-widgets": "M3 3l18 18M9 4h12v12M15 20H3V8",
   smaller: "M4 12h16",
   left: "M21 12H3m8-8-8 8 8 8",
   right: "M3 12h18m-8-8 8 8-8 8",

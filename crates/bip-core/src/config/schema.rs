@@ -32,6 +32,7 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
             ("reopen_within", Duration),
             ("favorite_order", Strings),
             ("widgets", Widgets),
+            ("widgets_hidden", Bool),
             ("usage", Bool),
         ],
     ),

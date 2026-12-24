@@ -466,6 +466,8 @@ Cards sit under the empty search field and disappear with the first character yo
 
 You can press a card or a part of it with the pointer. From the keyboard, ↑ from the first result selects the cards, the arrow keys move between them, and Enter presses the selected one.
 
+**Hide All Widgets** in a card's ⌘K menu sets `launcher.widgets_hidden` (boolean, default `false`). It leaves the layout intact and stops the launcher cards. **Show All Widgets** in the empty palette's ⌘K menu restores the same cards, order and widths. The visibility switch in Widgets controls the same setting. Removing a single card still edits `launcher.widgets`.
+
 | Card | What it shows | What a press does |
 | --- | --- | --- |
 | Keep awake | off, or the time left | the whole card is one switch: it starts a session with your default settings, or stops the running one, and animates between the two |

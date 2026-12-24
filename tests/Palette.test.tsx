@@ -93,6 +93,15 @@ test("the widget and search action menus follow keyboard focus", async () => {
   await app.waitFor("Show in Finder");
   expect(app.texts()).not.toContain("Make Larger");
   await app.keyboard.press("escape");
+  await app.keyboard.press("up");
+  await app.keyboard.press("mod+k");
+  await app.press("Hide All Widgets");
+  await app.waitUntil(() => !app.texts().includes("AI limits"));
+  await app.keyboard.press("mod+k");
+  await app.waitFor("Show All Widgets");
+  await app.press("Show All Widgets");
+  await app.waitFor("id:widget-now-playing");
+  await app.waitFor("AI limits");
   await app.type("id:palette", "safari");
   await app.waitFor("Safari");
   expect(app.texts()).not.toContain("Now Playing");
