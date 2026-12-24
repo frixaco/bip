@@ -259,7 +259,8 @@ impl Bip {
                     preview.drain(..preview.len().saturating_sub(64 * 1024));
                     let now = std::time::Instant::now();
                     if last.is_none_or(|t| now.duration_since(t).as_millis() >= 50) {
-                        last = Some(now);
+                        // The start notification must not throttle the first line.
+                        last = (!bytes.is_empty()).then_some(now);
                         let _ = tx.try_send(
                             String::from_utf8_lossy(preview.make_contiguous()).into_owned(),
                         );

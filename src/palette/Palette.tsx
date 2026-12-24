@@ -43,8 +43,10 @@ export function Palette(p: Props) {
   }
   function back() {
     running = undefined;
-    if (prompt()) prompt.set(undefined);
-    else if (page()) navigate("", previous);
+    if (prompt()) {
+      prompt.set(undefined);
+      error.set("");
+    } else if (page()) navigate("", previous);
     else p.hide();
   }
   effect(() => {
@@ -120,8 +122,9 @@ export function Palette(p: Props) {
     } catch (e) {
       if (running !== request) return;
       const task = prompt();
-      if (task?.result.kind === "running") {
-        prompt.set({ ...task, result: { kind: "done", mode: "output", output: task.result.output } });
+      if (action === "run" && row.kind === "Script") {
+        const output = task?.result.kind === "running" ? task.result.output : "";
+        prompt.set({ row, action, args, result: { kind: "done", mode: "output", output } });
       }
       error.set(String(e));
     } finally {

@@ -1,4 +1,4 @@
-import { Scroll, Text, View, effect, keymap, signal } from "nsh";
+import { Scroll, Text, View, effect, keymap, signal, type InputRef } from "nsh";
 import { Window, displays } from "nsh/desktop";
 import { Control, Field } from "../ui/Controls";
 import { Surface } from "../ui";
@@ -31,29 +31,47 @@ export function Prompt(p: {
 }) {
   const labels = () => p.result.kind === "arguments" ? p.result.labels : [];
   const args = signal(labels().map(() => ""));
-  const ready = () => args().every(arg => arg.length > 0);
-  const send = () => { if (ready()) p.submit(args()); };
+  const fields: InputRef[] = [];
+  const missing = () => args().findIndex(arg => !arg.trim());
+  const send = () => {
+    if (missing() < 0) p.submit(args());
+    else fields[missing()]?.focus();
+  };
+  const running = () => p.result.kind === "running";
+  const done = () => p.result.kind === "done";
+  const content = () => p.result.kind === "confirm" ? p.result.message :
+    p.result.kind === "arguments" ? "" : p.result.output || (done() && !p.error ? "No output" : "");
   keymap.bind("escape", p.back, { when: "always" });
+  effect(() => { if (done()) keymap.bind("enter", p.back, { when: "always" }); });
   return <View class="flex-1 px-6 py-5 gap-3">
-    <View class="flex-row items-center justify-between">
-      <Text class="text-[18px] text-foreground font-semibold">{p.title}</Text>
-      <If when={p.result.kind === "running"}><Text class="text-[13px] text-muted-foreground">Running…</Text></If>
+    <View class="flex-row items-center gap-3" desktop={{windowDrag:true}}>
+      <Text class="flex-1 text-[18px] text-foreground font-semibold line-clamp-2">{p.title}</Text>
+      <If when={running() || done()}>
+        <Text class={p.error ? "text-[13px] text-destructive" : "text-[13px] text-muted-foreground"}>
+          {running() ? "Running…" : p.error ? "Failed" : "Finished"}
+        </Text>
+      </If>
     </View>
-    <Scroll class="flex-1" keyboardShouldPersistTaps="always">
-      <Text style={{ userSelect: "text" }} class="text-[14px] text-foreground">{p.result.kind === "confirm" ? p.result.message :
-        p.result.kind === "running" ? p.result.output : p.result.kind === "done" ? p.result.output || (p.error ? "" : "Finished") : ""}</Text>
-      <Each of={labels()}>{(label, index) => <View class="flex-row py-1">
-        <Field id={`arg-${index()}`} label={label()} value={args()[index()]} focus={index() === 0} submit={send}
+    <Scroll testID="prompt-body" accessibilityLabel={p.title} class="flex-1" contentClass="pr-3 gap-3" fadingEdgeLength={12} keyboardShouldPersistTaps="always">
+      <If when={content()}><Text style={{ userSelect: "text" }} class="text-[14px] text-foreground">{content()}</Text></If>
+      <Each of={labels()} key="index">{(label, index) => <View class="flex-row">
+        <Field id={`arg-${index()}`} label={label()} example="" value={args()[index()]} focus={index() === 0}
+          inputRef={ref => fields[index()] = ref} invalid={!!args()[index()] && !args()[index()].trim()}
+          submit={() => index() + 1 < fields.length ? fields[index() + 1].focus() : send()}
           set={v => args.update(a => a.map((s, i) => i === index() ? v : s))} />
       </View>}</Each>
+      <If when={p.error}>
+        <Text style={{ userSelect: "text" }} class="text-destructive text-[13px]">{p.error.replace(/^Error: /, "")}</Text>
+      </If>
     </Scroll>
-    <If when={p.error}><Text class="text-destructive text-[13px]">{p.error}</Text></If>
-    <View class="flex-row justify-end gap-2">
-      <Control id="cancel" label={p.result.kind === "done" ? "Done" : p.result.kind === "running" ? "Dismiss" : "Cancel"} press={p.back} />
+    <View class="flex-row items-center gap-2">
+      <Text class="flex-1 text-[13px] text-muted-foreground line-clamp-1">{running() ? "The script keeps running if you dismiss it." :
+        labels().length ? missing() < 0 ? "Press Return in the last field to run" : `Required: ${labels()[missing()]}` : ""}</Text>
+      <Control id="cancel" label={done() ? "Done" : running() ? "Dismiss" : "Cancel"} press={p.back} />
       <If when={p.result.kind === "confirm"}>
         <Control id="confirm" label="Continue" press={() => { if (p.result.kind === "confirm") p.submit(undefined, p.result.token); }} />
       </If>
-      <If when={labels().length}><Control id="submit" label="Run" disabled={!ready()} press={send} /></If>
+      <If when={labels().length}><Control id="submit" label="Run" disabled={missing() >= 0} press={send} /></If>
     </View>
   </View>;
 }

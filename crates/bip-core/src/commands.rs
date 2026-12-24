@@ -213,7 +213,7 @@ fn grant(data: &Path, target: &str, hash: &[u8], record: bool) -> rusqlite::Resu
 
 /// Pass `None` on the first call. On explicit acceptance only, repeat with
 /// exactly the same target and argv, supplying the returned confirmation token.
-/// The output callback receives raw stdout chunks only in `output` mode.
+/// In `output` mode the callback receives an empty chunk at start, then raw stdout.
 pub fn run(
     platform: &impl Commands,
     context: Context<'_>,
@@ -319,6 +319,9 @@ pub fn run(
         timeout: h.timeout,
     };
     (context.started)();
+    if h.mode == "output" {
+        output(&[]);
+    }
     let text = platform.script(script, &mut |bytes| {
         if h.mode == "output" {
             output(bytes);
