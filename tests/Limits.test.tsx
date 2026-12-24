@@ -2,14 +2,16 @@ import { expect, open, test } from "nsh/test";
 
 test("both usage providers fit beside each other and ⌘2 opens Antigravity", async () => {
   const opened: string[] = [];
+  let used = 4;
   const app = await open("../App.tsx", {
     platform: "macos",
+    clock: {},
     modules: { "bip-native": {
       "Bip.start": { values: { launcher: { usage: true } }, bindings: [] },
       "Bip.widget": (source: string) => {
         if (source === "codex") return [{ name: "7d", used: 80, reset: 1893456000 }];
         if (source === "antigravity") return [
-          { name: "5h", used: 0, reset: null }, { name: "7d", used: 100, reset: 1893542400 },
+          { name: "5h", used: 0, reset: null }, { name: "7d", used, reset: 1893542400 },
         ];
         throw new Error("No current player");
       },
@@ -18,6 +20,15 @@ test("both usage providers fit beside each other and ⌘2 opens Antigravity", as
   });
   await app.waitFor("Suggestions");
   await app.waitFor("Not started");
+  expect(app.texts()).toContain("7d 4%");
+  for (const next of [5, 100]) {
+    const previous = used;
+    used = next;
+    await app.clock!.fastForward(180000);
+    await app.waitFor(`7d ${next}%`);
+    expect(app.texts()).not.toContain(`7d ${previous}%`);
+    expect(app.texts()).toContain("7d 80%");
+  }
   const weekly = app.layout("id:widget-codex-7d")!;
   const short = app.layout("id:widget-antigravity-5h")!;
   const long = app.layout("id:widget-antigravity-7d")!;
@@ -25,6 +36,9 @@ test("both usage providers fit beside each other and ⌘2 opens Antigravity", as
   expect(short.y).toBe(long.y);
   expect(weekly.x + weekly.width <= short.x && short.x + short.width <= long.x).toBe(true);
   expect([weekly, short, long].some(item => item.clipped || item.hidden)).toBe(false);
+  await app.hover("id:widget-antigravity-7d");
+  await app.clock!.runFor(1200);
+  expect(app.texts().some(t => t.startsWith("Resets "))).toBe(true);
   await app.keyboard.press("up");
   await app.keyboard.press("mod+k");
   await app.waitFor("Open Antigravity Usage");

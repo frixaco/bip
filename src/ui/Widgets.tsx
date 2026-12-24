@@ -1,5 +1,5 @@
 import { Canvas, Image, Scroll, Text, View, computed, effect, keymap, resource, signal, token, type Resource } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
 import { Bip, ExtensionSurface } from "bip-native";
 import type { CardAction } from "../state/cards";
 import { resetTime, usageProviders, type Limit } from "../state/limits";
@@ -63,7 +63,9 @@ function Provider(p: {
         <Each of={p.usage()} key={limit => `${limit.name}:${limit.reset}`}>{limit => (
           <Button testID={`widget-${p.id}-${limit().name}`} onPress={p.open}
             accessibilityLabel={`${p.name} ${limit().name}: ${limit().used}% used, ${limit().reset ? "resets " : ""}${resetTime(limit().reset)}`}
-            tooltip={limit().reset ? `Resets ${resetTime(limit().reset)}` : "Not started"}
+            tooltip={<Tooltip><Text class="rounded-md bg-popover px-2 py-1 text-[12px] text-foreground">
+              {limit().reset ? `Resets ${resetTime(limit().reset)}` : "Not started"}
+            </Text></Tooltip>}
             class={`grow shrink-0 ${p.compact ? "min-w-[35px]" : "min-w-[70px]"} items-center justify-center gap-0.5 pb-1 ${feedback}`}>
             <View class="flex-row items-center gap-1">
               <Ring limit={limit()} />
