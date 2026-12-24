@@ -101,7 +101,7 @@ export function Results(p: CommandProps) {
 export function Footer(p: { primary?: string; onRun: () => void; onActions: () => void; message: string }) {
   return (
     <View class="h-[46px] px-[15px] flex-row items-center border-t border-border">
-      <View class="flex-1 flex-row items-center gap-2 pl-1">
+      <View class="flex-1 flex-row items-center gap-2 pl-1" desktop={{windowDrag:true}}>
         <View class="h-[16px] flex-row items-center gap-[2px]">
           <Each of={[8, 16, 12, 6]}>{h => <View class="w-[3px] rounded-full bg-primary" style={{height: h()}} />}</Each>
         </View>

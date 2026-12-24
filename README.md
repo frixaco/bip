@@ -14,7 +14,9 @@ Press ⌃⌥Space to toggle the palette. Type an app or System Settings pane, us
 
 Try a control name like `low power mode` or `screen saver`. Bip shows the matching control beside its System Settings pane when macOS supplies that title. Return opens the pane. Type `lock screen settings` to open the pane instead of locking the Mac. For Bip's own preferences, try `Widget Settings`, `File Search Settings` or `Clipboard Settings`.
 
-Press ⌘, for Bip Settings. In Widgets, enable Tally, close Settings, then use ↑ and the arrow keys to reach the card. Press Return to count, then search for `Open Tally`. The [example extension](extensions/README.md) shares its count between views. Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
+Press ⌘, for Bip Settings. Drag the header or empty sidebar space to move it. Settings remembers its position. To move the palette, drag the left side of its footer.
+
+In Widgets, enable Tally, close Settings, then use ↑ and the arrow keys to reach the card. Press Return to count, then search for `Open Tally`. The [example extension](extensions/README.md) shares its count between views. Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
 
 Try `15% tip on $8` for the total or `25% off $75 split 3` for each person's share. Bip also understands `7 min/mile to min/km`, `c4 to hz` and `weeks left in this year`. To translate with installed Mac languages, type `今は今 in english` or `"good night" into french`. Return copies the answer and ⌘Return pastes it.
 
@@ -36,7 +38,7 @@ enter = "open" # swap Return and ⌘Return
 
 The first search builds a filename index in the background. Later searches use a saved snapshot and follow changes on disk. The scanner skips app packages, photo libraries, caches and `node_modules`. macOS may restrict which folders it can see. `BIP_CONFIG_DIR` and `BIP_DATA_DIR` override the config and local data folders. Either override disables login registration.
 
-For media keys, quit Vorssaint and open the packaged app. In **Dynamic Island**, turn on **Show Dynamic Island** and **Volume and brightness keys**. If **Open Settings** appears, it takes you to **System & App Protection Override** on macOS 27.3 or later, or **Accessibility** on older versions. Use **+** to select `out/Bip Prototype.app`. Review [what full control allows](https://support.apple.com/en-us/149699) before approving it. Return to Bip's Dynamic Island settings to recheck access. With access limited to selected apps, macOS keeps the keys.
+For media keys, quit Vorssaint and open the packaged app. In **Dynamic Island**, turn on **Show Dynamic Island** and **Volume and brightness keys**. If **Open Settings** appears, it takes you to **System & App Protection Override** on macOS 27.3 or later, or **Accessibility** on older versions. Use **+** to select `out/Bip Prototype.app`. Review [what full control allows](https://support.apple.com/en-us/149699) before approving it. Return to Bip's Dynamic Island settings to recheck access. With access limited to selected apps, macOS keeps the keys. After an ad hoc rebuild, macOS may require you to approve the new build again.
 
 Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The prototype leaves ⌘Tab alone pending the [signed switcher test](spikes/4-switcher/README.md). It has no signed update feed, keep-awake mode or Mac restart command.
 

@@ -219,7 +219,7 @@ function ClipboardSettings() {
 
 export function Settings() {
   keymap.bind("mod+w",()=>section.set(""),{when:"always"});
-  return <Surface><View class="flex-1 flex-row">
+  return <Surface><View class="flex-1 flex-row" desktop={{windowDrag:true}}>
     <View class="w-[175px] px-3 py-4 border-r border-border gap-1">
       <Text class="px-2.5 pb-3 text-[16px] font-semibold text-foreground">Bip Settings</Text>
       <Each of={Object.keys(sections)}>{id=><Control wide id={`settings-${id()}`} label={sections[id()]} selected={section()===id()} press={()=>section.set(id())} />}</Each>
@@ -231,7 +231,7 @@ export function Settings() {
         <Text class="text-[19px] font-semibold text-foreground">{sections[section()]}</Text>
         <Control id="settings-close" label="Done" press={()=>section.set("")} />
       </View>
-      <Scroll class="flex-1" keyboardShouldPersistTaps="always">
+      <Scroll class="flex-1" keyboardShouldPersistTaps="always" desktop={{windowDrag:false}}>
         <If when={section()==="general"}><General /></If>
         <If when={section()==="files"}><Files /></If>
         <If when={section()==="widgets"}><Cards /></If>
@@ -266,9 +266,10 @@ export function Settings() {
 }
 
 export function SettingsWindow(p:{close:()=>void}) {
-  return <Window id="settings" title="Bip Settings" kind="panel" open={!!section()} onOpenChange={e=>{if(!e.open)p.close();}}
+  return <Window id="settings" title="Bip Settings" kind="normal" open={!!section()} onOpenChange={e=>{if(!e.open)p.close();}}
     onFocusChange={({focused})=>{if(focused && section()==="island" && values()?.island?.media_keys) void refresh("accessibility");}}
-    defaultSize={{width:672,height:418}} defaultPosition="center" closeOnBlur={false} closeOnEscape transparent shadow resizable={false} frame="none">
+    defaultSize={{width:672,height:418}} defaultPosition="center" restoreBounds closeOnEscape
+    transparent shadow resizable={false} maximizable={false} frame="none">
     <Settings />
   </Window>;
 }

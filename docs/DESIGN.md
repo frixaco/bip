@@ -813,7 +813,9 @@ Materials differ per OS, and bip accepts the difference. Until bip's own design 
 
 Bip is light or dark as the system is, and changes with it. Your `theme.toml` overrides tokens. NSH's `setTheme` replaces the whole theme, so bip merges your overrides over a copy of the built-in one and applies the result on reload. Extensions get the same controls through `ui` in `@bip/api`, and the API's runtime applies the same merged theme inside each extension engine, so a card you write matches the shell.
 
-In the prototype, the palette keeps a fixed frame. Typing replaces cards with rows immediately, and arrow keys move selection without waiting on animation. Settings uses a sidebar and a detail pane. Hover and selection change the background of a control in place. Files and history keep their list and preview side by side. Only the island grows and contracts; Reduce Motion skips that transition.
+In the prototype, the palette keeps a fixed size. Drag the left side of its footer to move it until the next time it opens. Bip Settings is an ordinary window so System Settings can come to the front. Drag its header or the empty space in the sidebar to move it. It remembers its position when reopened.
+
+Typing replaces cards with rows immediately, and arrow keys move selection without waiting on animation. Hover and selection change the background of a control in place. Files and history keep their list and preview side by side. Only the island grows and contracts; Reduce Motion skips that transition.
 
 None of the rules above reach Linux, because QML has no `src/ui` and Nex's code does not apply there. The token names and values do. The daemon serves the merged theme as state over the socket, and one `Theme` object in bip's QML exposes it, so the Linux surfaces and your extension QML read the same tokens and follow `theme.toml`. The controls themselves are written again in QML.
 
@@ -845,7 +847,7 @@ A feature that is switched off runs nothing: no watcher, no event tap, no regist
 
 On macOS 27.3.1 the packaged prototype's first Home scan prompted separately for Downloads and iCloud Drive. The first file query waited for those decisions. Subsequent queries used the saved index.
 
-On the same Mac, requesting Accessibility with `AXIsProcessTrustedWithOptions` from the signed prototype showed no prompt. The Accessibility settings link opened **System & App Protection Override**, where the owner uses **+** to select Bip Prototype and reviews the scope of access. Bip uses that link directly.
+On the same Mac, requesting Accessibility with `AXIsProcessTrustedWithOptions` from the signed prototype showed no prompt. The Accessibility settings link opened **System & App Protection Override**, where the owner uses **+** to select Bip Prototype and reviews the scope of access. Bip uses that link directly. The approved app passed the full-access check. An ad hoc rebuild at the same path with the same bundle ID and a different code hash did not retain the grant.
 
 macOS 27.3 changed the Accessibility permission. For an app that is not an assistive tool, System Settings now calls it System & App Protection Override and lets you grant either the entire Mac or only the apps you choose. This document keeps the short name. The old check, `AXIsProcessTrusted`, reportedly says yes as soon as one app is chosen, so bip asks about all applications, with an option that 27.3 added. Developers also report that with chosen apps only, an event tap can be created and then receive nothing, and a synthetic ⌘V reaches only those apps. Cleaning mode, pointer movement and the switcher therefore refuse to start without the full grant and say which choice to make. A paste into an app you did not choose stays on the clipboard. Full Disk Access can be limited to chosen folders in the same way, and file search then misses the others.
 
