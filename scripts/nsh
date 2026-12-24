@@ -16,6 +16,15 @@ if [ ! -x "$sdk/bin/nsh" ]; then
   tar -xzf "$archive" --strip-components 1 -C "$sdk"
   rm "$archive"
 fi
+if [ "${1:-}" = run ]; then
+  # Isolate local dev runs from the installed Bip app's config, socket, data,
+  # launch agent, and closed-lid guard unless the caller overrides them.
+  dev_root="$(dirname "$0")/../target/dev-profile"
+  mkdir -p "$dev_root/config" "$dev_root/data"
+  export BIP_CONFIG_DIR="${BIP_CONFIG_DIR:-$dev_root/config}"
+  export BIP_DATA_DIR="${BIP_DATA_DIR:-$dev_root/data}"
+  exec "$sdk/bin/nsh" "$@"
+fi
 if [ "${1:-}" = test ]; then
   # UI interactions save preferences. Keep test runs out of the live profile.
   profile=$(mktemp -d "${TMPDIR:-/tmp}/bip-test.XXXXXXXX")

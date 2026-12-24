@@ -1,8 +1,11 @@
 //! Compile only the checked in-memory graph. No filesystem loader runs in JS.
 
 use super::modules::Module;
-use bip_core::extensions;
-use nsh_core::{JsonValue, access::Capabilities};
+use bip_core::extensions::{self, Access};
+use nsh_core::{
+    JsonValue,
+    access::{Capabilities, HostPattern},
+};
 use nsh_engine::{Bundle, Chunk, HostCall, HostChannel, HostSender, Policy};
 use serde_json::json;
 use std::{
@@ -15,8 +18,9 @@ use std::{
 };
 
 const API: &str = include_str!("../../../../packages/api/index.ts");
+const THEME: &str = include_str!("../../../../theme.json");
 
-pub(super) fn compile(sources: &[Module]) -> Result<JsonValue, String> {
+pub(super) fn compile(sources: &[Module], access: &Access) -> Result<JsonValue, String> {
     let mut chunks = Vec::with_capacity(sources.len());
     for Module { path, source } in sources {
         let js =
@@ -25,10 +29,19 @@ pub(super) fn compile(sources: &[Module]) -> Result<JsonValue, String> {
     }
     static API_CODE: OnceLock<Result<String, String>> = OnceLock::new();
     let api = API_CODE.get_or_init(|| nsh_bundler::compile_module("index.ts", API, &[]));
-    Ok(json!({ "chunks": chunks, "api": api.as_ref().map_err(Clone::clone)? }))
+    Ok(json!({
+        "chunks": chunks,
+        "api": api.as_ref().map_err(Clone::clone)?,
+        "access": access,
+    }))
+}
+
+pub(super) fn access_of(program: &JsonValue) -> Access {
+    serde_json::from_value(program["access"].clone()).unwrap_or_default()
 }
 
 pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
+    let access = access_of(program);
     let mut grants = Capabilities::default();
     grants.host = vec!["bip.subscribe".into(), "bip.set".into()];
     if program["task"] == true {
@@ -36,8 +49,30 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
     }
     grants
         .host
-        .extend(extensions::METHODS.iter().map(|s| (*s).into()));
-    let mut chunks = vec![Chunk::source("@bip/api", program["api"].as_str()?.into())];
+        .extend(extensions::BASE_METHODS.iter().map(|s| (*s).into()));
+    if !access.exec.is_empty() {
+        grants.host.push("bip.exec".into());
+    }
+    if access.secrets {
+        grants.host.extend([
+            "bip.secrets.get".into(),
+            "bip.secrets.set".into(),
+            "bip.secrets.remove".into(),
+        ]);
+    }
+    if !access.net.is_empty() {
+        let patterns: Vec<HostPattern> = access
+            .net
+            .iter()
+            .map(|h| HostPattern::new(h).ok())
+            .collect::<Option<Vec<_>>>()?;
+        grants.network.hosts = patterns.clone();
+        grants.webview = Some(patterns);
+    }
+    let mut chunks = vec![
+        Chunk::source("@bip/theme", format!("export default {THEME};")),
+        Chunk::source("@bip/api", program["api"].as_str()?.into()),
+    ];
     for (id, code) in program["chunks"].as_array()?.iter().enumerate() {
         chunks.push(Chunk::source(
             format!("@bip/module/{id}"),
@@ -45,8 +80,11 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
         ));
     }
     Some(
-        Bundle::source("import '@bip/module/0';".into())
-            .with_chunks(chunks)
+        Bundle::source(
+            "import { setTheme } from 'nsh'; import theme from '@bip/theme'; setTheme(theme); import '@bip/module/0';"
+                .into(),
+        )
+        .with_chunks(chunks)
             .with_app_id(Some(&format!("com.frixaco.bip.ext.{name}")))
             .with_policy(Policy {
                 harden: true,
@@ -70,11 +108,11 @@ fn available(scope: &str, call: &HostCall) -> bool {
     !call.sender().is_closed() && super::manifest::slug(scope) && !super::status(scope).disabled
 }
 
-type GuestCall = fn(&str, &str, JsonValue) -> Result<JsonValue, String>;
+type GuestCall = Box<dyn Fn(&str, &str, JsonValue) -> Result<JsonValue, String> + Send + Sync>;
 
 // NSH delivers calls on the engine thread. Start one bounded FIFO on first
 // use; replacing the handlers drops its senders and retires the worker.
-fn worker(scope: String, run: GuestCall) -> Result<SyncSender<HostCall>, String> {
+fn worker(scope: String, run: Arc<GuestCall>) -> Result<SyncSender<HostCall>, String> {
     let (tx, rx) = sync_channel::<HostCall>(16);
     std::thread::Builder::new()
         .name("bip-extension".into())
@@ -93,22 +131,28 @@ fn worker(scope: String, run: GuestCall) -> Result<SyncSender<HostCall>, String>
     Ok(tx)
 }
 
-pub(super) fn connect(channel: &HostChannel, name: &str) {
-    connect_with(channel, name, |owner, method, args| {
-        extensions::call(crate::kernel()?, owner, method, args)
+pub(super) fn connect(channel: &HostChannel, name: &str, access: Access) {
+    connect_with(channel, name, move |owner, method, args| {
+        extensions::call(crate::kernel()?, owner, &access, method, args)
     });
 }
 
-pub(super) fn connect_with(channel: &HostChannel, name: &str, run: GuestCall) {
+pub(super) fn connect_with(
+    channel: &HostChannel,
+    name: &str,
+    run: impl Fn(&str, &str, JsonValue) -> Result<JsonValue, String> + Send + Sync + 'static,
+) {
+    let run: Arc<GuestCall> = Arc::new(Box::new(run));
     let queue = Arc::new(OnceLock::new());
     for &method in extensions::METHODS {
         let queue = queue.clone();
+        let run = run.clone();
         let scope = name.to_owned();
         channel.handle(method, move |call| {
             if call.is_post() || !available(&scope, &call) {
                 return call.reject("Extension unavailable");
             }
-            let tx = match queue.get_or_init(|| worker(scope.clone(), run)) {
+            let tx = match queue.get_or_init(|| worker(scope.clone(), run.clone())) {
                 Ok(tx) => tx,
                 Err(error) => return call.reject(error),
             };

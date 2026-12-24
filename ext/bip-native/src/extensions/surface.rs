@@ -86,14 +86,19 @@ impl NativeComponent for Surface {
         let Some(bundle) = runtime::bundle(name, program) else {
             return self.view.stop();
         };
-        self.load(name, bundle);
+        self.load(name, runtime::access_of(program), bundle);
     }
 }
 
 impl Surface {
-    pub(super) fn load(&self, name: &str, bundle: nsh_engine::Bundle) {
+    pub(super) fn load(
+        &self,
+        name: &str,
+        access: bip_core::extensions::Access,
+        bundle: nsh_engine::Bundle,
+    ) {
         self.view.stop();
-        runtime::connect(&self.view.host(), name);
+        runtime::connect(&self.view.host(), name, access);
 
         // Only AppKit's main thread loads views. No await or JS runs here.
         // Restore the exact sets of Bip's generated macos-{host,app}

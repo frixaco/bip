@@ -21,7 +21,7 @@ import prettyBytes from "pretty-bytes";
 export const format = (bytes: number) => prettyBytes(bytes, { binary: true });
 ```
 
-Bip never installs packages. It compiles `.ts`, `.tsx`, `.js`, `.jsx` and `.mjs` in memory, up to 128 files and 4 MiB per entry, with a 256 KiB limit per file. Imports and symlinks cannot lead outside the extension. Use ES modules without Node built-ins, CommonJS or dynamic imports. Packages share the extension's permissions. Bip refuses `[access]` until there is a consent flow.
+Bip never installs packages. It compiles `.ts`, `.tsx`, `.js`, `.jsx` and `.mjs` in memory, up to 128 files and 4 MiB per entry, with a 256 KiB limit per file. Imports and symlinks cannot lead outside the extension. Use ES modules without Node built-ins, CommonJS or dynamic imports. Packages share the extension's permissions. Extensions that declare `[access]` (`exec`, `net`, `secrets`, `inherit_permissions`) stay disabled until you click **Approve** in **Manage Extensions**, and any change to `[access]` requires re-approval.
 
 ## Actions, search and background tasks
 

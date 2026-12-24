@@ -11,6 +11,8 @@ pub mod pasteboard;
 pub mod power;
 pub mod processes;
 pub mod rates;
+pub mod secrets;
+pub mod shell_env;
 pub mod switcher;
 pub mod translation;
 pub mod widgets;
@@ -49,6 +51,7 @@ pub trait Platform:
     + processes::LocalSocket
     + processes::Processes
     + rates::Rates
+    + secrets::Secrets
     + switcher::Switcher
     + translation::Translation
     + widgets::Widgets
@@ -80,6 +83,7 @@ impl<T> Platform for T where
         + processes::LocalSocket
         + processes::Processes
         + rates::Rates
+        + secrets::Secrets
         + switcher::Switcher
         + translation::Translation
         + widgets::Widgets

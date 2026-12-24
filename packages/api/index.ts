@@ -1,7 +1,7 @@
 import { host, signal, type HostValue } from "nsh";
 
-export { Canvas, List, mount, signal, Text, View } from "nsh";
-export { Button, Input } from "nsh/base";
+export { Canvas, Image, List, Scroll, Text, View, cleanup, computed, effect, mount, signal, token } from "nsh";
+export { Button, Input, Slider, Switch } from "nsh/base";
 
 // This module is a chunk in the extension's VM. The host owns the namespace:
 // callers never send an extension id, path, or another engine's channel.
@@ -40,6 +40,32 @@ export type Activity = { id: string; title: string; progress?: number; when?: st
 /** Return inserts `value` into the palette. No guest result runs a command. */
 export type SearchHit = { id: string; title: string; value: string };
 
+/** Options for `bip.exec`. Requires `[access].exec` in `extension.toml`. */
+export type ExecOptions = {
+  /** UTF-8 bytes written to the process's stdin before closing it (max 1 MiB). */
+  stdin?: string;
+  /** Maximum runtime in milliseconds (100–60000, default 15000). */
+  timeoutMs?: number;
+};
+
+/** Result returned by `bip.exec`. */
+export type ExecResult = {
+  status: number;
+  stdout: string;
+  stderr: string;
+};
+
+/** Semantic class presets matching Bip's active theme tokens. */
+export const ui = {
+  surface: "flex-1 bg-background",
+  row: "flex-row items-center gap-2 px-2 py-1.5 border-b border-border",
+  button: "h-7 px-2 items-center justify-center border border-border bg-background focus-visible:bg-accent disabled:opacity-50",
+  input: "h-7 px-2 border border-border bg-background text-[12px] text-foreground placeholder:text-muted-foreground",
+  title: "text-[13px] text-foreground",
+  muted: "text-[11px] text-muted-foreground",
+  error: "text-[12px] text-destructive",
+} as const;
+
 function handle(run: (query: string) => unknown) {
   return host.on<{ seq: number; query: string }>("bip.invoke", async ({ seq, query }) => {
     try {
@@ -57,6 +83,14 @@ export const bip = {
   search: (run: (query: string) => SearchHit[] | Promise<SearchHit[]>) => handle(run),
   action: (run: () => void | string | Promise<void | string>) => handle(run),
   onPress: (press: () => void) => host.on("bip.press", press),
+  /** Run an executable declared in `[access].exec` using the user's login-shell environment. */
+  exec: (program: string, args: string[] = [], options: ExecOptions = {}) =>
+    host.call<ExecResult>("bip.exec", {
+      program,
+      args,
+      ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
+      ...(options.timeoutMs !== undefined ? { timeout_ms: options.timeoutMs } : {}),
+    }),
   /** Persistent JSON, not secrets. Up to 64 keys of 64 KiB each per extension. */
   storage: {
     /** A missing key returns undefined, distinct from a stored null. */
@@ -65,6 +99,14 @@ export const bip = {
     },
     set: (key: string, value: HostValue) => host.call<void>("bip.storage.set", { key, value }),
     remove: (key: string) => host.call<void>("bip.storage.remove", { key }),
+  },
+  /** Per-extension OS keychain secrets. Requires `[access].secrets = true` in `extension.toml`. */
+  secrets: {
+    async get(key: string): Promise<string | undefined> {
+      return (await host.call<{ value: string } | null>("bip.secrets.get", { key }))?.value;
+    },
+    set: (key: string, value: string) => host.call<void>("bip.secrets.set", { key, value }),
+    remove: (key: string) => host.call<void>("bip.secrets.remove", { key }),
   },
   apps: {
     /** Installed and running apps, once per bundle id. */

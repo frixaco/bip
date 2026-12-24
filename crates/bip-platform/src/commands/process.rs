@@ -1,10 +1,15 @@
-use super::{Commands, Mac, Script};
+use super::{Commands, ExecOutput, ExecSpec, Mac, Script};
+use crate::shell_env;
 use std::{
     collections::{BTreeMap, VecDeque},
     env,
-    ffi::{CString, OsStr, c_char},
-    io::{self, PipeReader, Read},
-    os::{fd::AsRawFd, unix::process::ExitStatusExt},
+    ffi::{CString, OsStr, OsString, c_char},
+    io::{self, PipeReader, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::PermissionsExt, process::ExitStatusExt},
+    },
+    path::PathBuf,
     process::ExitStatus,
     ptr,
     time::{Duration, Instant},
@@ -37,32 +42,48 @@ fn pointers(strings: &[CString]) -> Vec<*mut c_char> {
         .collect()
 }
 
-fn environment(overrides: &serde_json::Value) -> io::Result<Vec<CString>> {
-    let mut vars: BTreeMap<_, _> = env::vars_os().collect();
-    for (name, value) in overrides.as_object().into_iter().flatten() {
-        if name.is_empty() || name.contains('=') {
-            return Err(io::Error::other("Invalid [env] variable name"));
-        }
-        let value = value.as_str().ok_or(io::ErrorKind::InvalidInput)?;
-        vars.insert(name.into(), value.into());
-    }
-    let exe = env::current_exe()?;
-    if let Some(dir) = exe.parent().filter(|p| p.ends_with("Contents/MacOS")) {
-        let helper = dir.with_file_name("Helpers");
-        let paths = vars
-            .get(OsStr::new("PATH"))
-            .into_iter()
-            .flat_map(env::split_paths);
-        let path = env::join_paths([helper].into_iter().chain(paths)).map_err(io::Error::other)?;
-        vars.insert("PATH".into(), path);
-    }
-    vars.into_iter()
-        .map(|(mut key, value)| {
-            key.push("=");
-            key.push(value);
-            Ok(CString::new(key.as_encoded_bytes())?)
+fn env_cstrings(vars: &BTreeMap<OsString, OsString>) -> io::Result<Vec<CString>> {
+    vars.iter()
+        .map(|(key, value)| {
+            let mut entry = key.clone();
+            entry.push("=");
+            entry.push(value);
+            Ok(CString::new(entry.as_encoded_bytes())?)
         })
         .collect()
+}
+
+fn environment(overrides: &serde_json::Value) -> io::Result<Vec<CString>> {
+    env_cstrings(&shell_env::merged(overrides)?)
+}
+
+fn resolve_program(program: &str, vars: &BTreeMap<OsString, OsString>) -> io::Result<PathBuf> {
+    if program.is_empty() || program.contains('/') || program.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Program must be a command name without path separators",
+        ));
+    }
+    let path_var = vars
+        .get(OsStr::new("PATH"))
+        .cloned()
+        .unwrap_or_else(|| OsString::from("/usr/bin:/bin"));
+    for dir in env::split_paths(&path_var) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(program);
+        if candidate
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        {
+            return Ok(candidate);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("Program not found on PATH: {program}"),
+    ))
 }
 
 fn spawn(script: &Script<'_>, stdout: i32, stderr: i32) -> io::Result<Child> {
@@ -244,4 +265,127 @@ pub(super) fn run(script: Script<'_>, output: &mut dyn FnMut(&[u8])) -> io::Resu
         )));
     }
     Ok(String::from_utf8_lossy(text.make_contiguous()).into_owned())
+}
+
+pub(super) fn exec(spec: ExecSpec<'_>) -> io::Result<ExecOutput> {
+    let vars = shell_env::merged(spec.env)?;
+    let executable = resolve_program(spec.program, &vars)?;
+    let args = std::iter::once(executable.as_os_str().as_bytes())
+        .chain(spec.args.iter().map(String::as_bytes))
+        .map(CString::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    let env = env_cstrings(&vars)?;
+    let argv = pointers(&args);
+    let envp = pointers(&env);
+
+    let (mut stdout, out_w) = pipe()?;
+    let (mut stderr, err_w) = pipe()?;
+    let stdin_pipe = if spec.stdin.is_some() {
+        Some(io::pipe()?)
+    } else {
+        None
+    };
+
+    let mut attr = ptr::null_mut();
+    let mut files = ptr::null_mut();
+    let mut pid = 0;
+    // SAFETY: all strings, pointer arrays, and pipe descriptors live through posix_spawn.
+    let mut child = unsafe {
+        checked(libc::posix_spawnattr_init(&mut attr))?;
+        if let Err(error) = checked(libc::posix_spawn_file_actions_init(&mut files)) {
+            libc::posix_spawnattr_destroy(&mut attr);
+            return Err(error);
+        }
+        let result: io::Result<Child> = (|| {
+            let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_SETPGROUP;
+            checked(libc::posix_spawnattr_setflags(&mut attr, flags as i16))?;
+            checked(libc::posix_spawnattr_setpgroup(&mut attr, 0))?;
+            if !spec.inherit_permissions {
+                let set = disclaim()
+                    .ok_or_else(|| io::Error::other("Cannot disavow bip's permissions"))?;
+                checked(set(&mut attr, 1))?;
+            }
+            if let Some((ref in_r, _)) = stdin_pipe {
+                checked(libc::posix_spawn_file_actions_adddup2(
+                    &mut files,
+                    in_r.as_raw_fd(),
+                    0,
+                ))?;
+            } else {
+                checked(libc::posix_spawn_file_actions_addopen(
+                    &mut files,
+                    0,
+                    c"/dev/null".as_ptr(),
+                    libc::O_RDONLY,
+                    0,
+                ))?;
+            }
+            checked(libc::posix_spawn_file_actions_adddup2(
+                &mut files,
+                out_w.as_raw_fd(),
+                1,
+            ))?;
+            checked(libc::posix_spawn_file_actions_adddup2(
+                &mut files,
+                err_w.as_raw_fd(),
+                2,
+            ))?;
+            checked(libc::posix_spawn(
+                &mut pid,
+                argv[0],
+                &files,
+                &attr,
+                argv.as_ptr(),
+                envp.as_ptr(),
+            ))?;
+            Ok(Child(pid))
+        })();
+        libc::posix_spawn_file_actions_destroy(&mut files);
+        libc::posix_spawnattr_destroy(&mut attr);
+        result
+    }?;
+    drop((out_w, err_w));
+    if let (Some(bytes), Some((in_r, mut in_w))) = (spec.stdin, stdin_pipe) {
+        drop(in_r);
+        let bytes = bytes.to_vec();
+        let _ = std::thread::Builder::new()
+            .name("bip-exec-stdin".into())
+            .spawn(move || {
+                let _ = in_w.write_all(&bytes);
+            });
+    }
+
+    const LIMIT: usize = 1024 * 1024;
+    let (mut text, mut errors) = (VecDeque::new(), VecDeque::new());
+    let start = Instant::now();
+    let mut read = || -> io::Result<bool> {
+        Ok(drain(&mut stdout, &mut text, LIMIT, &mut |_| {})?
+            | drain(&mut stderr, &mut errors, LIMIT, &mut |_| {})?)
+    };
+    let status = loop {
+        if let Some(status) = child.wait(libc::WNOHANG)? {
+            break status;
+        }
+        if start.elapsed() >= spec.timeout {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("Program timed out after {:?}", spec.timeout),
+            ));
+        }
+        if !read()? {
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    };
+    for _ in 0..64 {
+        if !read()? {
+            break;
+        }
+    }
+    Ok(ExecOutput {
+        status: status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)),
+        stdout: String::from_utf8_lossy(text.make_contiguous()).into_owned(),
+        stderr: String::from_utf8_lossy(errors.make_contiguous()).into_owned(),
+    })
 }

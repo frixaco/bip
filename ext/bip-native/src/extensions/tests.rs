@@ -1,4 +1,5 @@
 use super::{Extensions, manifest, modules, runtime};
+use bip_core::extensions::Access;
 use nsh_engine::{Bundle, EngineConfig};
 use nsh_testing::Headless;
 use serde_json::{Value, json};
@@ -42,13 +43,15 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
     let manifest = SAMPLE_MANIFEST.to_string();
     let scan = |toml: &str| {
         fs::write(dir.join("extension.toml"), toml).unwrap();
-        manifest::list(root.path())
+        manifest::list_with(root.path(), |_, _| false)
             .into_iter()
             .find(|r| r.name == "fixture")
             .unwrap()
     };
     let row = scan(&manifest);
     assert!(row.enabled);
+    assert!(row.approved);
+    assert!(row.permissions.is_empty());
     assert_eq!(row.commands[0].id, "ext:fixture/show");
     assert_eq!(row.launcher, ["fixture/count"]);
     assert_eq!(row.island, ["fixture/count"]);
@@ -62,15 +65,18 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
     assert!(tasks.commands[1].action);
     fs::write(dir.join("Run.ts"), "hello").unwrap();
     assert_eq!(
-        manifest::source(root.path(), "fixture", "run", "action").unwrap()[0].source,
+        manifest::source_with(root.path(), "fixture", "run", "action", |_, _| false)
+            .unwrap()
+            .0[0]
+            .source,
         "hello"
     );
-    assert!(manifest::source(root.path(), "fixture", "run", "ext").is_err());
+    assert!(manifest::source_with(root.path(), "fixture", "run", "ext", |_, _| false).is_err());
     for bad in ["0s", "3ms", "25h", "99999999999h", "λ"] {
         assert!(!scan(&jobs.replace("3m", bad)).enabled);
     }
     assert!(!scan(&jobs.replace("Search.ts", "../Search.ts")).enabled);
-    let bad_root = manifest::list(&dir.join("extension.toml"));
+    let bad_root = manifest::list_with(&dir.join("extension.toml"), |_, _| false);
     assert!(bad_root.iter().any(|r| r.error.is_some() && !r.enabled));
     assert!(scan("name = [").error.unwrap().contains("line 1"));
     assert!(
@@ -79,21 +85,39 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
             .unwrap()
             .contains("Unsupported API 2")
     );
+    // Valid [access] table parses cleanly, lists permissions, stays disabled until approved,
+    // and blocks loading source until approval is granted.
+    let privileged = format!("{manifest}\n[access]\nexec=['codex', 'agy']\nnet=['api.ampcode.com']\nsecrets=true");
+    let gated = scan(&privileged);
+    assert!(gated.error.is_none());
+    assert!(!gated.approved);
+    assert!(!gated.enabled);
+    assert_eq!(gated.permissions.len(), 3);
+    fs::write(dir.join("View.tsx"), "export {};").unwrap();
     assert!(
-        scan(&format!("{manifest}\n[access]\nclipboard=true"))
-            .error
-            .unwrap()
+        manifest::source_with(root.path(), "fixture", "show", "ext", |_, _| false)
+            .unwrap_err()
             .contains("approval")
     );
+    let (_, approved_access) =
+        manifest::source_with(root.path(), "fixture", "show", "ext", |_, _| true).unwrap();
+    assert_eq!(approved_access.exec, ["codex", "agy"]);
+    assert_eq!(approved_access.net, ["api.ampcode.com"]);
+    assert!(approved_access.secrets);
+    // Invalid [access] entries are rejected.
+    assert!(scan(&format!("{manifest}\n[access]\nexec=['/bin/sh']")).error.is_some());
+    assert!(scan(&format!("{manifest}\n[access]\ninherit_permissions=true")).error.is_some());
+    assert!(scan(&format!("{manifest}\n[access]\nnet=['bad host']")).error.is_some());
     assert!(
         scan(&manifest.replace("View.tsx", "../escape.tsx"))
             .commands
             .is_empty()
     );
     scan(&manifest);
+    fs::remove_file(dir.join("View.tsx")).unwrap();
     fs::write(root.path().join("outside.tsx"), "outside").unwrap();
     std::os::unix::fs::symlink("../outside.tsx", dir.join("View.tsx")).unwrap();
-    assert!(manifest::source(root.path(), "fixture", "show", "ext").is_err());
+    assert!(manifest::source_with(root.path(), "fixture", "show", "ext", |_, _| true).is_err());
     Extensions::set_enabled("fixture".into(), false);
     assert!(!scan(&manifest).enabled);
     Extensions::set_enabled("fixture".into(), true);
@@ -136,8 +160,9 @@ fn a_view_can_import_local_modules_and_installed_esm_within_its_own_folder() {
     let helper = package.join("label.js");
     fs::write(&helper, "export default n => `Read ${n} pages`;").unwrap();
     let compile = || {
-        let sources = manifest::source(root.path(), "reader", "show", "ext")?;
-        runtime::compile(&sources)
+        let (sources, access) =
+            manifest::source_with(root.path(), "reader", "show", "ext", |_, _| true)?;
+        runtime::compile(&sources, &access)
     };
     let run = |text: &str| {
         let program = compile().unwrap();
@@ -238,6 +263,32 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     assert!(!access.allows_webviews());
     assert!(!access.allows_websocket("wss://example.org"));
     assert!(Bundle::default().policy.access().allows_clipboard());
+
+    // Approved [access] grants ONLY the declared host methods and network hosts,
+    // while keeping NSH's clipboard, process, fs, and application capabilities off.
+    let sources = modules::load(None, "View.tsx".into(), COUNTER_VIEW.into()).unwrap();
+    let privileged_program = runtime::compile(
+        &sources,
+        &Access {
+            exec: vec!["codex".into()],
+            net: vec!["api.ampcode.com".into()],
+            secrets: true,
+            clipboard: true,
+            inherit_permissions: false,
+        },
+    )
+    .unwrap();
+    let privileged = runtime::bundle("priv", &privileged_program).unwrap();
+    let p_access = privileged.policy.access();
+    assert!(p_access.allows_host("bip.exec"));
+    assert!(p_access.allows_host("bip.secrets.get"));
+    assert!(p_access.allows_host("bip.secrets.set"));
+    assert!(p_access.allows_host("bip.secrets.remove"));
+    assert!(p_access.allows_http("GET", "https://api.ampcode.com/v1/threads"));
+    assert!(!p_access.allows_http("GET", "https://evil.example.org/"));
+    assert!(!p_access.allows_clipboard());
+    assert!(!p_access.allows_process("codex"));
+    assert!(!p_access.allows_application());
 }
 
 #[test]
@@ -260,6 +311,11 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
               await bip.power.release();
               await bip.island.push({ id: "job", title: name, progress: 0.4, when: id });
               await bip.island.end("job", "Finished");
+              const exec = await bip.exec("codex", ["--version"], { stdin: "hi", timeoutMs: 5000 });
+              await bip.secrets.set("token", exec.stdout);
+              const secret = await bip.secrets.get("token");
+              await bip.secrets.remove("token");
+              if (secret !== "ok") throw Error("secret");
               result.set(name);
             } catch (e) { result.set(e.message); }
           }
@@ -268,7 +324,15 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
         mount(Probe);
     "#;
     let sources = modules::load(None, "Probe.tsx".into(), source.into()).unwrap();
-    let program = runtime::compile(&sources).unwrap();
+    let program = runtime::compile(
+        &sources,
+        &Access {
+            exec: vec!["codex".into()],
+            secrets: true,
+            ..Access::default()
+        },
+    )
+    .unwrap();
     let config = EngineConfig {
         ui_sets: vec![nsh_base::registry()],
         ..EngineConfig::new(runtime::bundle("probe", &program).unwrap())
@@ -298,6 +362,19 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
                 json!({"id":"job","title":"Demo","progress":0.4,"when":"org.demo"})
             ),
             "bip.island.end" => assert_eq!(args, json!({"id":"job","title":"Finished"})),
+            "bip.exec" => {
+                assert_eq!(
+                    args,
+                    json!({"program":"codex","args":["--version"],"stdin":"hi","timeout_ms":5000})
+                );
+                return Ok(json!({"status":0,"stdout":"ok","stderr":""}));
+            }
+            "bip.secrets.set" => assert_eq!(args, json!({"key":"token","value":"ok"})),
+            "bip.secrets.get" => {
+                assert_eq!(args, json!({"key":"token"}));
+                return Ok(json!({"value":"ok"}));
+            }
+            "bip.secrets.remove" => assert_eq!(args, json!({"key":"token"})),
             _ => return Err("Unexpected guest call".into()),
         }
         Ok(Value::Null)
@@ -314,7 +391,7 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
 
 fn counter_bundle(scope: &str) -> Bundle {
     let sources = modules::load(None, "View.tsx".into(), COUNTER_VIEW.into()).unwrap();
-    let program = runtime::compile(&sources).unwrap();
+    let program = runtime::compile(&sources, &Access::default()).unwrap();
     runtime::bundle(scope, &program).unwrap()
 }
 
@@ -323,7 +400,7 @@ fn start(scope: &str, bundle: Bundle) -> Headless {
         ui_sets: vec![nsh_base::registry()],
         ..EngineConfig::new(bundle)
     };
-    runtime::connect(&config.host, scope);
+    runtime::connect(&config.host, scope, Access::default());
     Headless::start(config).unwrap()
 }
 

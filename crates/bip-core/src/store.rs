@@ -114,10 +114,17 @@ impl StateDb {
                  CREATE TABLE IF NOT EXISTS script_grants(path TEXT PRIMARY KEY, hash BLOB NOT NULL);
                  CREATE TABLE IF NOT EXISTS link_grants(invocation BLOB PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS ext_storage(owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, key)) WITHOUT ROWID;
-                 PRAGMA user_version = 1;
+                 CREATE TABLE IF NOT EXISTS ext_grants(owner TEXT PRIMARY KEY, digest BLOB NOT NULL);
+                 PRAGMA user_version = 2;
                  COMMIT;",
             )?,
-            1 => {}
+            1 => db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS ext_grants(owner TEXT PRIMARY KEY, digest BLOB NOT NULL);
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?,
+            2 => {}
             _ => {
                 return Err(rusqlite::Error::ToSqlConversionFailure(
                     "Unsupported Bip state database schema".into(),

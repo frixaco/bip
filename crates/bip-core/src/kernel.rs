@@ -75,6 +75,7 @@ impl Registration {
 
 impl<P: Platform> Kernel<P> {
     pub fn open(platform: P, config: PathBuf, data: PathBuf) -> Result<Self, String> {
+        platform.warm_env();
         fs::create_dir_all(&config).map_err(|e| e.to_string())?;
         let mut catalog = Catalog::load(&platform, data.clone(), config.join("config.toml"))?;
         catalog.calc.time_zone = platform.zone();

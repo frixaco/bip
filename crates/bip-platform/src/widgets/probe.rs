@@ -74,7 +74,12 @@ fn check(code: i32) -> io::Result<()> {
 }
 
 fn spawn(tool: &str, args: &[&str], deadline: Instant) -> io::Result<(PipeWriter, Output)> {
-    let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+    let vars = crate::shell_env::merged(&serde_json::Value::Null).unwrap_or_default();
+    let mut paths: Vec<_> = vars
+        .get(std::ffi::OsStr::new("PATH"))
+        .map(env::split_paths)
+        .into_iter()
+        .flatten()
         .filter(|p| p.is_absolute())
         .collect();
     if let Some(home) = env::home_dir() {
@@ -93,8 +98,8 @@ fn spawn(tool: &str, args: &[&str], deadline: Instant) -> io::Result<(PipeWriter
     let path = env::join_paths(paths).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut envp = vec![CString::new(format!("PATH={}", path.to_string_lossy()))?];
     for key in ["HOME", "TMPDIR", "USER", "LANG", "CODEX_HOME"] {
-        if let Ok(value) = env::var(key) {
-            envp.push(CString::new(format!("{key}={value}"))?);
+        if let Some(value) = vars.get(std::ffi::OsStr::new(key)) {
+            envp.push(CString::new(format!("{key}={}", value.to_string_lossy()))?);
         }
     }
     let pointers = |strings: &[CString]| {

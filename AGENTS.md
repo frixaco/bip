@@ -46,7 +46,7 @@ The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab
 
 `scripts/nsh` fetches the pinned Apple silicon SDK (v0.10.1) into `target/`. Use it in place of a global `nsh`.
 
-- `scripts/nsh run` opens Bip locally. Its toggle shortcut is configured in `[hotkeys]` (`bip.toggle`).
+- `scripts/nsh run` opens Bip locally using an isolated dev profile (`target/dev-profile/{config,data}` unless `BIP_CONFIG_DIR`/`BIP_DATA_DIR` are set), so it never touches the installed app's data, socket, launch agent, or closed-lid guard. Its toggle shortcut is configured in `[hotkeys]` (`bip.toggle`).
 - `scripts/check-boundaries` enforces the crate, styling, and OS-isolation rules above.
 - `cargo test --workspace` runs the Rust tests. `scripts/nsh check` checks the bridge and TSX, and `scripts/nsh build` bundles the UI.
 - `scripts/nsh test tests/Palette.test.tsx` runs the UI tests. Add `--target macos --headless` for AppKit rendering.

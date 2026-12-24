@@ -42,12 +42,32 @@ pub struct Script<'a> {
     pub timeout: Duration,
 }
 
+pub struct ExecSpec<'a> {
+    pub program: &'a str,
+    pub args: &'a [String],
+    pub env: &'a serde_json::Value,
+    pub stdin: Option<&'a [u8]>,
+    pub inherit_permissions: bool,
+    pub timeout: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
 pub trait Commands {
+    fn warm_env(&self) {}
     fn executable(&self, path: &Path) -> io::Result<fs::File>;
     fn digest(&self, bytes: &[u8]) -> [u8; 32];
     fn confirmation_token(&self) -> String;
     fn can_disclaim(&self) -> bool;
     fn script(&self, script: Script<'_>, output: &mut dyn FnMut(&[u8])) -> Result<String, String>;
+    fn exec(&self, _spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
+        Err("Program execution unavailable".into())
+    }
     fn system_action(&self, id: &str) -> Result<(), String>;
     /// Identify a file or folder without following links anywhere in its path.
     fn trash_identity(&self, path: &Path) -> Result<(u64, u64), String>;
@@ -59,6 +79,10 @@ pub trait Commands {
 }
 
 impl Commands for Mac {
+    fn warm_env(&self) {
+        crate::shell_env::warm();
+    }
+
     fn executable(&self, path: &Path) -> io::Result<fs::File> {
         // Even a FIFO accidentally placed in commands/ must not hang discovery.
         let file = fs::OpenOptions::new()
@@ -101,6 +125,10 @@ impl Commands for Mac {
 
     fn script(&self, script: Script<'_>, output: &mut dyn FnMut(&[u8])) -> Result<String, String> {
         process::run(script, output).map_err(|e| e.to_string())
+    }
+
+    fn exec(&self, spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
+        process::exec(spec).map_err(|e| e.to_string())
     }
 
     fn system_action(&self, id: &str) -> Result<(), String> {

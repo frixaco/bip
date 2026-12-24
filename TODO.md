@@ -30,10 +30,10 @@ The UI in `src/`, `App.tsx`, and `theme.json` has been stripped to a flat monoch
 Items where `docs/DESIGN.md` specifies behavior not yet built (or diverging from the prototype-derived code on `main`).
 
 ### Core, Config, Hotkeys & CLI
-- [ ] `M1-01b` **Dev vs prod bundle ID isolation**: use a separate bundle ID / profile for local dev builds (`scripts/nsh run`) so dev work never shares permissions or data with installed `Bip.app`.
+- [x] `M1-01b` **Dev vs prod profile isolation**: `scripts/nsh run` isolates to `target/dev-profile/{config,data}` by default (keeping installed `Bip.app`'s config, socket, data, launch agent, and closed-lid guard untouched).
 - [ ] `M1-06b` **Socket subscriptions & event push**: extend `crates/bip-core/src/ipc.rs` beyond request/response so socket clients can subscribe to live `api::Event` streams (required for parity with NSH bridge and for `M6` Linux Quickshell).
-- [ ] `M1-09` **Login shell environment (`-ilc`)**: load the user's login shell environment once at launch in the background (without blocking startup) and merge `[env]` overrides on top for scripts and extension `exec`.
-- [ ] `M1-10b` **Align data directory path**: decide between `~/Library/Application Support/com.frixaco.bip` (current code) and `~/Library/Application Support/bip` (`DESIGN.md`) and align code + docs.
+- [x] `M1-09` **Login shell environment (`-ilc`)**: `crates/bip-platform/src/shell_env.rs` loads the user's login shell environment once asynchronously at launch (with process-group timeout and `[env]` overrides) for scripts, probes, and extension `bip.exec`.
+- [x] `M1-10b` **Align data directory path**: standardized on `~/Library/Application Support/com.frixaco.bip` in both code and `docs/DESIGN.md`.
 - [ ] `M1-12b` **Offline `bip config check` & `bip config schema`**: allow `crates/bip-cli` to validate config and print schema directly without requiring a running Bip instance.
 - [ ] `M1-40b` **Hotkey conflict detection & ⌘K shortcut suppression (`M1-41`)**: test macOS `RegisterEventHotKey` exclusive/conflict behavior when another app holds a chord, show conflict warnings/toasts, and hide conflicting ⌘K action shortcuts when `[hotkeys]` claims them.
 - [ ] `M1-43b` **Script `# bip.icon` header**: parse and render `# bip.icon` from script headers.
@@ -46,8 +46,8 @@ Items where `docs/DESIGN.md` specifies behavior not yet built (or diverging from
 ### Extensions (`M3`)
 - [ ] `M3-04` **Engine idle shutdown & resource limits (`M3-07`)**: stop idle extension engines after 30s, verify 2s call timeout and 256 MB heap isolation, and verify memory returns to baseline after repeated openings.
 - [ ] `M3-06` **State-preserving module patches (optional)**: evaluate NSH `dev` feature safety/overhead in a packaged build; keep whole-extension reload if unsuitable.
-- [ ] `M3-09` **`[access]` consent flow & NSH capability enforcement (`M3-10`)**: replace the current hard rejection of `[access]` in `ext/bip-native/src/extensions/manifest.rs` with one-time user approval, kernel permission checks, and generated NSH `Capabilities` (`network.hosts`, `webview.hosts`, host methods). Unify `[window_access]` into `[access]` if desired.
-- [ ] `M3-12` **Complete `@bip/api` surface (`M3-13`–`M3-21`)**: add `exec`/`spawn` (with `responsibility_spawnattrs_setdisclaim` + optional `inherit_permissions`), `fs`, `secrets` (OS keychain), `clipboard`, `launcher` (push view/toast/HUD/close/⌘K actions), `hotkeys` (`ext:<name>/<cmd>`), `audio`, and `ui` (shared Bip controls + theme).
+- [x] `M3-09` **`[access]` consent flow & NSH capability enforcement (`M3-10`)**: `extension.toml` `[access]` (`exec`, `net`, `secrets`, `clipboard`, `inherit_permissions`), digest-verified `ext_grants` persistence in `StateDb` v2, Manage Extensions Approve/Revoke controls, and NSH `Capabilities` generation (`network.hosts`, `webview`, gated `host` methods).
+- [ ] `M3-12` **Complete remaining `@bip/api` surface (`M3-13`, `M3-15`, `M3-17`, `M3-20`, `M3-38`)**: `bip.exec` (with login-shell env + `responsibility_spawnattrs_setdisclaim`), `bip.secrets` (Keychain), and theme propagation (`@bip/theme` + `ui` token presets) are implemented; still remaining: `fs`, `clipboard`, `launcher` (push view/toast/HUD/close/⌘K actions), `hotkeys`, `audio`, and full styled `ui` components after `UI-03`.
 - [ ] `M3-24b` **Manage Extensions polish**: show live engine state/memory/logs and add extension removal.
 - [ ] `M3-45` **First-party extensions (`M3-50`, `M3-51`)**: move AI Usage (Codex + Antigravity; optionally Claude) and Amp into first-party `@bip/api` extensions in `extensions/`, add Amp `awaiting_approval` API support (token in keychain), and gate `web_search` Claude/ChatGPT choices if desired.
 - [ ] `M3-29` **Floating widget panels (decision)**: confirm with owner whether to keep out of scope or design placement.

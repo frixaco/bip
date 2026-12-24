@@ -141,6 +141,22 @@ export function ManageExtensions(p: {
     }
   }
 
+  async function changeAccess(row: ExtensionInfo, allow: boolean) {
+    if (busy()) return;
+    pending.set(true);
+    failure.set("");
+    try {
+      if (allow) await Extensions.approve(row.name);
+      else await Extensions.revoke(row.name);
+      await p.onChange?.();
+      if (!disposed) catalog.refetch();
+    } catch (e) {
+      if (!disposed) failure.set(`Couldn’t update permissions: ${diagnostic(e)}`);
+    } finally {
+      if (!disposed) pending.set(false);
+    }
+  }
+
   return (
     <View class="flex-1">
       <View class="flex-row items-center px-4 py-2 border-b border-border">
@@ -166,15 +182,33 @@ export function ManageExtensions(p: {
               <View class="flex-1 min-w-0 gap-0.5">
                 <Text role="header" class="line-clamp-1 text-[13px] text-foreground">{row().title}</Text>
                 <Text class="text-[11px] text-muted-foreground">
-                  {details() ? `${row().enabled ? "Enabled" : "Disabled"} · ${details()}` : "Unavailable · Fix the issue below, then refresh"}
+                  {details()
+                    ? !row().approved
+                      ? `Needs approval · ${details()}`
+                      : `${row().enabled ? "Enabled" : "Disabled"} · ${details()}`
+                    : "Unavailable · Fix the issue below, then refresh"}
                 </Text>
               </View>
               <If when={details()}>
-                <If when={row().enabled}><Reload name={row().name} disabled={blocked()} /></If>
-                <Control id={`toggle-${row().name}`} label={row().enabled ? "Disable" : "Enable"} subject={row().title}
-                  disabled={blocked()} press={() => refresh(row())} />
+                <If when={!row().approved} else={<>
+                  <If when={row().permissions.length}>
+                    <Control id={`revoke-${row().name}`} label="Revoke" subject={row().title}
+                      disabled={blocked()} press={() => changeAccess(row(), false)} />
+                  </If>
+                  <If when={row().enabled}><Reload name={row().name} disabled={blocked()} /></If>
+                  <Control id={`toggle-${row().name}`} label={row().enabled ? "Disable" : "Enable"} subject={row().title}
+                    disabled={blocked()} press={() => refresh(row())} />
+                </>}>
+                  <Control id={`approve-${row().name}`} label="Approve" subject={row().title}
+                    disabled={blocked()} press={() => changeAccess(row(), true)} />
+                </If>
               </If>
             </View>
+            <If when={row().permissions.length}>
+              <Text class="text-[11px] text-muted-foreground">
+                {`${row().approved ? "Granted" : "Requests"}: ${row().permissions.join(" · ")}`}
+              </Text>
+            </If>
             <If when={row().error}>
               <Text class="text-xs text-destructive select-text">{details() ? `Last error: ${diagnostic(row().error)}` : row().error}</Text>
             </If>

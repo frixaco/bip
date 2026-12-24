@@ -106,8 +106,8 @@ async fn run(
 ) -> Result<JsonValue, String> {
     let (name, id, kind) = (owner.to_owned(), id.to_owned(), kind.to_owned());
     let program = crate::worker(move || {
-        let sources = manifest::source(&manifest::root()?, &name, &id, &kind)?;
-        let mut program = runtime::compile(&sources)?;
+        let (sources, access) = manifest::source(&manifest::root()?, &name, &id, &kind)?;
+        let mut program = runtime::compile(&sources, &access)?;
         program["task"] = true.into();
         program["revision"] = status(&name).revision.into();
         Ok(program)
@@ -125,6 +125,7 @@ async fn run(
                 let surface = Surface::new();
                 surface.load(
                     &name,
+                    runtime::access_of(&program),
                     runtime::bundle(&name, &program).ok_or("Invalid task bundle")?,
                 );
                 slot.engine = Some((program, surface));

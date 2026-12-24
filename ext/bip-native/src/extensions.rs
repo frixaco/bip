@@ -46,6 +46,10 @@ pub struct ExtensionInfo {
     pub launcher: Vec<String>,
     /// Widget IDs eligible for the expanded island.
     pub island: Vec<String>,
+    /// Human-readable permissions requested in `[access]`.
+    pub permissions: Vec<String>,
+    /// Whether `[access]` permissions have been approved (always true if empty).
+    pub approved: bool,
     /// Manifest or last compile failure.
     pub error: Option<String>,
 }
@@ -113,6 +117,38 @@ impl Extensions {
             .entry(name)
             .or_insert(current)
             .revision += 1;
+    }
+
+    /// Approve an extension's current `[access]` table and enable it.
+    pub async fn approve(name: String) -> Result<(), String> {
+        blocking(move || {
+            let k = crate::kernel()?;
+            let access = manifest::read_access(&manifest::root()?, &name)?;
+            bip_core::extensions::approve(&k.state_db, &k.platform, &name, &access)?;
+            let mut map = STATUS.lock().unwrap();
+            let entry = map.entry(name).or_default();
+            entry.disabled = false;
+            entry.error = None;
+            entry.revision += 1;
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Revoke an extension's `[access]` grant and stop it.
+    pub async fn revoke(name: String) -> Result<(), String> {
+        blocking(move || {
+            let k = crate::kernel()?;
+            bip_core::extensions::revoke(&k.state_db, &name)?;
+            let mut map = STATUS.lock().unwrap();
+            let entry = map.entry(name).or_default();
+            entry.disabled = true;
+            entry.revision += 1;
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 }
 
@@ -184,7 +220,8 @@ async fn watch(
                 .and_then(|root| manifest::source(&root, &scope, &action, &surface));
             let snapshot = (current.revision, source);
             let change = (previous.as_ref() != Some(&snapshot)).then(|| {
-                let mut js = runtime::compile(snapshot.1.as_ref().map_err(Clone::clone)?)?;
+                let (modules, access) = snapshot.1.as_ref().map_err(Clone::clone)?;
+                let mut js = runtime::compile(modules, access)?;
                 js["name"] = scope.into();
                 js["revision"] = current.revision.into();
                 Ok::<_, String>(js)

@@ -26,7 +26,7 @@ With a widget selected, use ⌘K to resize it, move it or hide all widgets. To r
 
 Turn on **Read AI limits** in Widgets to see Codex and Antigravity side by side. Sign in to `codex` and `agy` first. The rings show usage, including Antigravity's five-hour and weekly Gemini limits. Press ⌘1 for Codex or ⌘2 for Antigravity while the card is visible.
 
-Widgets and search providers in your [own extension](extensions/README.md#share-code-between-entries) can import shared files and ES modules installed in that extension's folder. Permissioned `[access]` manifests require an approval flow that is not wired yet.
+Widgets and search providers in your [own extension](extensions/README.md#share-code-between-entries) can import shared files and ES modules installed in that extension's folder. Extensions requesting `[access]` (`exec`, `net`, `secrets`, `inherit_permissions`) require one-time approval in **Manage Extensions**.
 
 Put executable scripts in `~/.config/bip/commands/`. Give each a `# bip.title = My Command` header. Use `# bip.argument = Project` to ask for a value, and `# bip.mode = output` for live output or `# bip.mode = hud` to show just the last line. The default is silent.
 

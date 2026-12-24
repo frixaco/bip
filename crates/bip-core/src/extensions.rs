@@ -2,14 +2,19 @@
 //! manifest name separately from the untrusted JSON argument.
 
 use crate::{api, kernel::Kernel, store::StateDb};
-use bip_platform::{Accessibility, Bundle, Platform, switcher::Switcher};
+use bip_platform::{
+    Accessibility, Bundle, Platform,
+    commands::{Commands, ExecSpec},
+    secrets::Secrets,
+    switcher::Switcher,
+};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
 
-/// These are the only worker calls a guest can make. No generic kernel request.
-pub const METHODS: &[&str] = &[
+/// Permission-free worker calls available to every enabled extension.
+pub const BASE_METHODS: &[&str] = &[
     "bip.storage.get",
     "bip.storage.set",
     "bip.storage.remove",
@@ -23,19 +28,296 @@ pub const METHODS: &[&str] = &[
     "bip.island.end",
 ];
 
-/// Run on a worker, never the main thread or a guest's JS thread.
-pub fn call<P: Platform>(
-    k: &Kernel<P>,
+/// Every worker method recognized by the extension host. Privileged methods
+/// (`bip.exec`, `bip.secrets.*`) are only granted in NSH capabilities AND
+/// accepted in the kernel when the manifest's `[access]` table is approved.
+pub const METHODS: &[&str] = &[
+    "bip.storage.get",
+    "bip.storage.set",
+    "bip.storage.remove",
+    "bip.apps.list",
+    "bip.apps.frontmost",
+    "bip.windows.list",
+    "bip.windows.focus",
+    "bip.power.hold",
+    "bip.power.release",
+    "bip.island.push",
+    "bip.island.end",
+    "bip.exec",
+    "bip.secrets.get",
+    "bip.secrets.set",
+    "bip.secrets.remove",
+];
+
+/// Declared `[access]` permissions in an extension manifest.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Access {
+    #[serde(default)]
+    pub exec: Vec<String>,
+    #[serde(default)]
+    pub net: Vec<String>,
+    #[serde(default)]
+    pub secrets: bool,
+    #[serde(default)]
+    pub clipboard: bool,
+    #[serde(default)]
+    pub inherit_permissions: bool,
+}
+
+impl Access {
+    pub fn is_empty(&self) -> bool {
+        self.exec.is_empty()
+            && self.net.is_empty()
+            && !self.secrets
+            && !self.clipboard
+            && !self.inherit_permissions
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.exec.len() > 64 || self.net.len() > 64 {
+            return Err("Too many entries in [access]".into());
+        }
+        for cmd in &self.exec {
+            if cmd != "*"
+                && (cmd.is_empty()
+                    || cmd.len() > 128
+                    || cmd.contains('/')
+                    || cmd.contains('\\')
+                    || cmd.bytes().any(|b| b.is_ascii_whitespace() || b == 0))
+            {
+                return Err(format!("Invalid [access].exec program `{cmd}`"));
+            }
+        }
+        if self.inherit_permissions && self.exec.is_empty() {
+            return Err("[access].inherit_permissions requires [access].exec".into());
+        }
+        Ok(())
+    }
+
+    pub fn allows_exec(&self, program: &str) -> bool {
+        !program.is_empty()
+            && !program.contains('/')
+            && !program.contains('\0')
+            && self.exec.iter().any(|entry| entry == "*" || entry == program)
+    }
+
+    /// Canonical serialized form used to hash and verify user consent.
+    pub fn digest(&self, platform: &impl Commands) -> [u8; 32] {
+        let mut exec = self.exec.clone();
+        exec.sort();
+        exec.dedup();
+        let mut net: Vec<String> = self
+            .net
+            .iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .collect();
+        net.sort();
+        net.dedup();
+        let canonical = json!({
+            "exec": exec,
+            "net": net,
+            "secrets": self.secrets,
+            "clipboard": self.clipboard,
+            "inherit_permissions": self.inherit_permissions,
+        });
+        platform.digest(canonical.to_string().as_bytes())
+    }
+
+    /// Human-readable permission summary shown in Manage Extensions.
+    pub fn describe(&self) -> Vec<String> {
+        let mut items = Vec::new();
+        if !self.exec.is_empty() {
+            items.push(if self.exec.iter().any(|e| e == "*") {
+                "Run any program".into()
+            } else {
+                format!("Run programs: {}", self.exec.join(", "))
+            });
+        }
+        if !self.net.is_empty() {
+            items.push(format!("Network access: {}", self.net.join(", ")));
+        }
+        if self.secrets {
+            items.push("Store secrets in Keychain".into());
+        }
+        if self.clipboard {
+            items.push("Access clipboard history".into());
+        }
+        if self.inherit_permissions {
+            items.push("Inherit Bip's macOS permissions".into());
+        }
+        items
+    }
+}
+
+pub fn is_approved(
+    db: &StateDb,
+    platform: &impl Commands,
+    owner: &str,
+    access: &Access,
+) -> Result<bool, String> {
+    if access.is_empty() {
+        return Ok(true);
+    }
+    let expected = access.digest(platform);
+    let stored: Option<Vec<u8>> = db
+        .with(|conn| {
+            conn.query_row(
+                "SELECT digest FROM ext_grants WHERE owner=?",
+                [owner],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(stored.as_deref() == Some(expected.as_slice()))
+}
+
+pub fn approve(
+    db: &StateDb,
+    platform: &impl Commands,
+    owner: &str,
+    access: &Access,
+) -> Result<(), String> {
+    if !valid_key(owner) {
+        return Err("Invalid extension name".into());
+    }
+    access.validate()?;
+    let digest = access.digest(platform);
+    db.with(|conn| {
+        conn.execute(
+            "INSERT INTO ext_grants(owner, digest) VALUES (?, ?) ON CONFLICT(owner) DO UPDATE SET digest=excluded.digest",
+            params![owner, digest.as_slice()],
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn revoke(db: &StateDb, owner: &str) -> Result<(), String> {
+    db.with(|conn| conn.execute("DELETE FROM ext_grants WHERE owner=?", [owner]))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecRequest {
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    stdin: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretWrite {
+    key: String,
+    value: String,
+}
+
+fn secret_service(owner: &str) -> String {
+    format!("com.frixaco.bip.ext.{owner}")
+}
+
+fn secret_call(
+    platform: &impl Secrets,
     owner: &str,
     method: &str,
     args: Value,
 ) -> Result<Value, String> {
+    let service = secret_service(owner);
+    match method {
+        "bip.secrets.get" => {
+            let Key { key } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if !valid_key(&key) {
+                return Err("Invalid secret key".into());
+            }
+            Ok(match platform.secret_get(&service, &key)? {
+                Some(value) => json!({ "value": value }),
+                None => Value::Null,
+            })
+        }
+        "bip.secrets.set" => {
+            let SecretWrite { key, value } =
+                serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if !valid_key(&key) {
+                return Err("Invalid secret key".into());
+            }
+            if value.len() > 16 * 1024 {
+                return Err("Secret exceeds 16 KiB".into());
+            }
+            platform.secret_set(&service, &key, &value)?;
+            Ok(Value::Null)
+        }
+        "bip.secrets.remove" => {
+            let Key { key } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if !valid_key(&key) {
+                return Err("Invalid secret key".into());
+            }
+            platform.secret_delete(&service, &key)?;
+            Ok(Value::Null)
+        }
+        _ => Err("Unsupported secret operation".into()),
+    }
+}
+
+/// Run on a worker, never the main thread or a guest's JS thread.
+pub fn call<P: Platform>(
+    k: &Kernel<P>,
+    owner: &str,
+    access: &Access,
+    method: &str,
+    args: Value,
+) -> Result<Value, String> {
+    if !access.is_empty() && !is_approved(&k.state_db, &k.platform, owner, access)? {
+        return Err("Extension permissions have not been approved".into());
+    }
     if method.starts_with("bip.windows.") && !k.current_settings().window_access_allowed(owner) {
         return Err("Allow this extension in Bip Settings → App Switcher.".into());
     }
     match method {
         "bip.storage.get" | "bip.storage.set" | "bip.storage.remove" => {
             storage(&k.state_db, owner, method, args).map_err(|e| e.to_string())
+        }
+        "bip.exec" => {
+            let req: ExecRequest = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if !access.allows_exec(&req.program) {
+                return Err(format!(
+                    "Extension is not permitted to run `{}`",
+                    req.program
+                ));
+            }
+            if req.args.len() > 64 {
+                return Err("Too many arguments".into());
+            }
+            if req.stdin.as_ref().is_some_and(|s| s.len() > 1024 * 1024) {
+                return Err("Stdin exceeds 1 MiB".into());
+            }
+            let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(15_000).clamp(100, 60_000));
+            let env = json!(k.current_settings().env);
+            let out = k.platform.exec(ExecSpec {
+                program: &req.program,
+                args: &req.args,
+                env: &env,
+                stdin: req.stdin.as_deref().map(str::as_bytes),
+                inherit_permissions: access.inherit_permissions,
+                timeout,
+            })?;
+            Ok(json!({
+                "status": out.status,
+                "stdout": out.stdout,
+                "stderr": out.stderr,
+            }))
+        }
+        "bip.secrets.get" | "bip.secrets.set" | "bip.secrets.remove" => {
+            if !access.secrets {
+                return Err("Extension is not permitted to access Keychain secrets".into());
+            }
+            secret_call(&k.platform, owner, method, args)
         }
         "bip.apps.list" if args.is_null() => Ok(apps(k.platform.bundles(), k.platform.running())),
         "bip.apps.frontmost" if args.is_null() => Ok(json!(k.platform.frontmost_bundle_id())),
@@ -238,8 +520,61 @@ mod tests {
         assert!(send("two", "bip.storage.remove", json!({"key":"../one/card"})).is_err());
         drop(db);
         let raw = rusqlite::Connection::open(root.path().join(crate::store::STATE_DB_FILE)).unwrap();
-        raw.pragma_update(None, "user_version", 2).unwrap();
+        raw.pragma_update(None, "user_version", 3).unwrap();
         assert!(StateDb::open(root.path()).is_err());
+    }
+
+    #[test]
+    fn state_db_migrates_from_v1_to_v2_and_tracks_access_grants() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join(crate::store::STATE_DB_FILE);
+        {
+            let raw = rusqlite::Connection::open(&db_path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE usage(id TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL);
+                 CREATE TABLE picks(query TEXT PRIMARY KEY, id TEXT NOT NULL);
+                 CREATE TABLE emoji(symbol TEXT PRIMARY KEY, pin INTEGER, keywords TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE shelf(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL);
+                 CREATE TABLE script_grants(path TEXT PRIMARY KEY, hash BLOB NOT NULL);
+                 CREATE TABLE link_grants(invocation BLOB PRIMARY KEY);
+                 CREATE TABLE ext_storage(owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, key)) WITHOUT ROWID;
+                 INSERT INTO ext_storage VALUES ('demo', 'k', '\"kept\"');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let db = StateDb::open(root.path()).unwrap();
+        assert_eq!(
+            storage(&db, "demo", "bip.storage.get", json!({"key": "k"})).unwrap(),
+            json!({"value": "kept"})
+        );
+        let platform = bip_platform::Mac;
+        let empty = Access::default();
+        assert!(is_approved(&db, &platform, "ai-usage", &empty).unwrap());
+
+        let access = Access {
+            exec: vec!["codex".into(), "agy".into()],
+            net: vec!["api.example.com".into()],
+            secrets: true,
+            ..Access::default()
+        };
+        assert!(!is_approved(&db, &platform, "ai-usage", &access).unwrap());
+        assert!(access.allows_exec("codex"));
+        assert!(!access.allows_exec("rm"));
+        assert!(!access.allows_exec("/usr/bin/codex"));
+
+        approve(&db, &platform, "ai-usage", &access).unwrap();
+        assert!(is_approved(&db, &platform, "ai-usage", &access).unwrap());
+
+        // Changing requested permissions invalidates the previous grant.
+        let expanded = Access {
+            exec: vec!["codex".into(), "agy".into(), "amp".into()],
+            ..access.clone()
+        };
+        assert!(!is_approved(&db, &platform, "ai-usage", &expanded).unwrap());
+
+        revoke(&db, "ai-usage").unwrap();
+        assert!(!is_approved(&db, &platform, "ai-usage", &access).unwrap());
     }
 
     #[test]

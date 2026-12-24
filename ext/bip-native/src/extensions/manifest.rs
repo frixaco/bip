@@ -2,9 +2,15 @@
 //! own directory handle: neither a command id nor an import is a file path.
 
 use super::{ExtensionCommand, ExtensionInfo, modules, status};
+use bip_core::extensions::Access;
 use cap_std::{ambient_authority, fs::Dir};
+use nsh_core::access::HostPattern;
 use serde::Deserialize;
-use std::{collections::HashSet, io::Read, path::PathBuf};
+use std::{
+    collections::HashSet,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,8 +25,8 @@ struct Manifest {
     search: Option<Provider>,
     #[serde(default)]
     background: Vec<Background>,
-    // Never imply that an unimplemented permission was granted.
-    access: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    access: Access,
 }
 
 #[derive(Deserialize)]
@@ -83,8 +89,9 @@ fn parse(name: &str, source: &str) -> Result<Manifest, String> {
     if manifest.api != "1" {
         return Err(format!("Unsupported API {}; expected 1", manifest.api));
     }
-    if manifest.access.is_some() {
-        return Err("[access] requires explicit approval, which is not yet supported".into());
+    manifest.access.validate()?;
+    for host in &manifest.access.net {
+        HostPattern::new(host)?;
     }
     if !slug(name)
         || manifest.name != name
@@ -166,7 +173,27 @@ fn manifest(dir: &Dir, name: &str) -> Result<Manifest, String> {
     parse(name, &text).map_err(|e| format!("extension.toml: {e}"))
 }
 
-fn info(name: &str, dir: &Dir) -> ExtensionInfo {
+fn open_dir(root: &Path, name: &str) -> Result<Dir, String> {
+    if !slug(name) {
+        return Err("Invalid extension name".into());
+    }
+    let root = Dir::open_ambient_dir(root, ambient_authority()).map_err(|e| e.to_string())?;
+    if !root.symlink_metadata(name).is_ok_and(|m| m.is_dir()) {
+        return Err("Extension folder unavailable".into());
+    }
+    root.open_dir(name).map_err(|e| e.to_string())
+}
+
+pub(super) fn read_access(root: &Path, name: &str) -> Result<Access, String> {
+    let dir = open_dir(root, name)?;
+    Ok(manifest(&dir, name)?.access)
+}
+
+fn info(
+    name: &str,
+    dir: &Dir,
+    approved_check: &impl Fn(&str, &Access) -> bool,
+) -> ExtensionInfo {
     let mut row = ExtensionInfo {
         name: name.into(),
         title: name.into(),
@@ -175,7 +202,10 @@ fn info(name: &str, dir: &Dir) -> ExtensionInfo {
     match manifest(dir, name) {
         Ok(manifest) => {
             let status = status(name);
-            row.enabled = !status.disabled;
+            let approved = manifest.access.is_empty() || approved_check(name, &manifest.access);
+            row.approved = approved;
+            row.permissions = manifest.access.describe();
+            row.enabled = approved && !status.disabled;
             row.error = status.error;
             row.title = manifest.title;
             row.search = manifest.search.is_some();
@@ -208,11 +238,12 @@ fn info(name: &str, dir: &Dir) -> ExtensionInfo {
     row
 }
 
-// A broken configuration must not prevent the palette or built-in commands
-// from starting. Return the error in Manage Extensions, not to Bip.start.
-pub(super) fn list(path: &std::path::Path) -> Vec<ExtensionInfo> {
+pub(super) fn list_with(
+    path: &Path,
+    approved_check: impl Fn(&str, &Access) -> bool,
+) -> Vec<ExtensionInfo> {
     let mut rows = Vec::new();
-    if let Err(error) = scan(path, &mut rows) {
+    if let Err(error) = scan(path, &mut rows, &approved_check) {
         rows.push(ExtensionInfo {
             title: "Extensions folder".into(),
             error: Some(error.to_string()),
@@ -223,7 +254,21 @@ pub(super) fn list(path: &std::path::Path) -> Vec<ExtensionInfo> {
     rows
 }
 
-fn scan(path: &std::path::Path, rows: &mut Vec<ExtensionInfo>) -> std::io::Result<()> {
+// A broken configuration must not prevent the palette or built-in commands
+// from starting. Return the error in Manage Extensions, not to Bip.start.
+pub(super) fn list(path: &Path) -> Vec<ExtensionInfo> {
+    list_with(path, |name, access| {
+        crate::kernel()
+            .and_then(|k| bip_core::extensions::is_approved(&k.state_db, &k.platform, name, access))
+            .unwrap_or(false)
+    })
+}
+
+fn scan(
+    path: &Path,
+    rows: &mut Vec<ExtensionInfo>,
+    approved_check: &impl Fn(&str, &Access) -> bool,
+) -> std::io::Result<()> {
     let root = match Dir::open_ambient_dir(path, ambient_authority()) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => result?,
@@ -236,7 +281,7 @@ fn scan(path: &std::path::Path, rows: &mut Vec<ExtensionInfo>) -> std::io::Resul
         };
         if entry.file_type()?.is_dir() {
             rows.push(match entry.open_dir() {
-                Ok(dir) => info(name, &dir),
+                Ok(dir) => info(name, &dir, approved_check),
                 Err(error) => ExtensionInfo {
                     name: name.into(),
                     title: name.into(),
@@ -249,21 +294,21 @@ fn scan(path: &std::path::Path, rows: &mut Vec<ExtensionInfo>) -> std::io::Resul
     Ok(())
 }
 
-pub(super) fn source(
-    root: &std::path::Path,
+pub(super) fn source_with(
+    root: &Path,
     name: &str,
     id: &str,
     surface: &str,
-) -> Result<Vec<modules::Module>, String> {
+    approved_check: impl Fn(&str, &Access) -> bool,
+) -> Result<(Vec<modules::Module>, Access), String> {
     if !slug(name) || !slug(id) || status(name).disabled {
         return Err("Extension unavailable".into());
     }
-    let root = Dir::open_ambient_dir(root, ambient_authority()).map_err(|e| e.to_string())?;
-    if !root.symlink_metadata(name).is_ok_and(|m| m.is_dir()) {
-        return Err("Extension folder unavailable".into());
-    }
-    let dir = root.open_dir(name).map_err(|e| e.to_string())?;
+    let dir = open_dir(root, name)?;
     let manifest = manifest(&dir, name)?;
+    if !manifest.access.is_empty() && !approved_check(name, &manifest.access) {
+        return Err("Extension permissions require approval in Manage Extensions".into());
+    }
     let entry = match surface {
         "search" if id == "search" => manifest.search.ok_or("Unknown search provider")?.entry,
         "background" => manifest
@@ -291,5 +336,19 @@ pub(super) fn source(
         }
     };
     let source = read(&dir, &entry)?;
-    modules::load(Some(dir), entry, source)
+    let modules = modules::load(Some(dir), entry, source)?;
+    Ok((modules, manifest.access))
+}
+
+pub(super) fn source(
+    root: &Path,
+    name: &str,
+    id: &str,
+    surface: &str,
+) -> Result<(Vec<modules::Module>, Access), String> {
+    source_with(root, name, id, surface, |name, access| {
+        crate::kernel()
+            .and_then(|k| bip_core::extensions::is_approved(&k.state_db, &k.platform, name, access))
+            .unwrap_or(false)
+    })
 }
