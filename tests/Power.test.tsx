@@ -35,3 +35,31 @@ test("closed-lid setup waits for a click and offers a retry after refusal", asyn
   expect(attempts).toBe(2);
   expect(app.texts()).not.toContain("Set Up…");
 });
+
+test("lid authorization returns focus to the requesting Settings window", async () => {
+  let approved = false;
+  const app = await open("./PowerWindows.tsx", {
+    platform: "macos",
+    modules: { "bip-native": {
+      "Bip.request": ({ method }: { method: string }) => {
+        if (method === "power.display") return null;
+        expect(method).toBe("power.setup");
+        if (!approved) throw Error("Permission declined");
+        return { active: false, label: "Off", lidReady: true, withheld: false };
+      },
+      "Bip.edit": (_section: string, _key: string, lid_closed: boolean) =>
+        ({ values: { keep_awake: { lid_closed } }, bindings: [], sources: {} }),
+    } },
+  });
+  const settings = app.window("settings");
+  expect(settings.state()?.focused).toBe(true);
+  await app.press("id:power-start-until");
+  expect(settings.state()?.focused).toBe(false);
+  await app.press("id:power-setup");
+  await app.waitUntil(() => app.texts().some(t => t.includes("Permission declined")));
+  expect(settings.state()?.focused).toBe(true);
+  approved = true;
+  await app.press("id:power-setup");
+  await app.waitFor("Applies to manual and automatic sessions.");
+  expect(settings.state()?.focused).toBe(true);
+});

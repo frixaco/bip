@@ -126,9 +126,12 @@ function AppCondition() {
 }
 
 export function KeepAwake() {
+  const win = currentWindow();
+  let disposed = false;
+  cleanup(() => { disposed = true; });
   const display = resource(async () => await Bip.request({ method: "power.display" }) as string | null);
   const alerts = resource(() => Notifications.permission());
-  cleanup(currentWindow().on("focusChange", ({ focused }) => {
+  cleanup(win.on("focusChange", ({ focused }) => {
     if (focused) { display.refetch(); alerts.refetch(); }
   }));
   async function requestAlerts() {
@@ -155,7 +158,11 @@ export function KeepAwake() {
       setupError.set(String(e));
       if (!power().lidReady && lid()) await save("keep_awake", "lid_closed", false);
     }
-    finally { authorizing.set(false); }
+    finally {
+      authorizing.set(false);
+      // macOS can return to the previous app when the administrator prompt closes.
+      if (!disposed && win.state()?.visible) win.focus();
+    }
   }
   const denied = signal(false);
   function movePointer(enabled: boolean) {
