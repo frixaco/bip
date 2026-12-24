@@ -292,6 +292,15 @@ impl Mixer {
             .find(|a| a.id == id)
             .ok_or("App no longer connected")?;
         eligibility(app, output)?;
+        // Releasing a slider at its original position isn't an unmute command.
+        if let Some(level) = volume
+            && state
+                .routes
+                .get(id)
+                .is_some_and(|r| r.muted && r.volume == level)
+        {
+            return Ok(());
+        }
         let volume = volume.unwrap_or_else(|| state.routes.get(id).map_or(100, |r| r.volume));
         if volume == 100 && !muted && !state.routes.contains_key(id) {
             return Ok(());
@@ -461,6 +470,9 @@ mod tests {
         f.allowed.store(true, Relaxed);
         mixer.set_app_volume("test", 150).unwrap();
         mixer.set_app_muted("test", true).unwrap();
+        assert_eq!(f.gain.load(Relaxed), 0);
+        mixer.set_app_volume("test", 150).unwrap();
+        assert!(mixer.snapshot().unwrap().apps[0].muted);
         assert_eq!(f.gain.load(Relaxed), 0);
         mixer.set_app_muted("test", false).unwrap();
         assert_eq!(f.gain.load(Relaxed), 150);

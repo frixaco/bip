@@ -5,8 +5,8 @@ import { actionRow, compactRow, glass, row, searchBar, searchText } from "./toke
 
 export type { CommandRef };
 
-export function Hint(p: { text: string }) {
-  return <Tooltip class="max-w-96 rounded-lg bg-popover px-2.5 py-1.5 shadow-md">
+export function Hint(p: { text: string; disabled?: boolean; align?: "start" | "center" }) {
+  return <Tooltip align={p.align ?? "center"} disabled={!!p.disabled} class="max-w-96 rounded-lg bg-popover px-2.5 py-1.5 shadow-md">
     <Text class="text-[12px] text-foreground">{p.text}</Text>
   </Tooltip>;
 }
