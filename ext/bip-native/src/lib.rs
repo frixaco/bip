@@ -305,7 +305,8 @@ impl Bip {
     /// Open a provider or the prototype configuration folder.
     pub async fn provider(name: String) -> Result<(), String> {
         worker(move ||Mac.open(match name.as_str(){
-            "codex"=>"https://chatgpt.com/codex/settings/usage", "claude"=>"https://claude.ai/settings/usage",
+            "codex"=>"https://chatgpt.com/codex/settings/usage",
+            "antigravity"=>"https://antigravity.google.com/",
             "settings"=>kernel()?.config.to_str().ok_or("Invalid directory")?,
             "audio"=>"x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
             "accessibility"=>"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",

@@ -5,6 +5,11 @@ const span = (card: string) => Number(card.slice(card.lastIndexOf(":") + 1));
 
 export type CardAction = { id: string; label: string; shortcut?: string; run: () => void };
 
+export function fitCards(ids: string[]) {
+  const wide = ids.length === 3 && ids.includes("ai-usage/limits");
+  return ids.map(id => `${id}:${wide ? (id === "ai-usage/limits" ? 6 : 3) : 12 / ids.length}`);
+}
+
 // Keep every row at twelve columns, including at the ends of a resize.
 export function cardActions(layout: string[][], index: number, select: (index: number) => void,
   controls: (id: string) => CardAction[], settings: () => void) {
@@ -49,7 +54,7 @@ export function cardActions(layout: string[][], index: number, select: (index: n
   }
   actions.push({ id: "settings", label: "Widget Settings", shortcut: "shift+mod+,", run: settings });
   const rest = row.filter((_,i) => i !== x);
-  add("remove", "Remove Widget", "ctrl+x", replace(rest.map(c => `${name(c)}:${12/rest.length}`)), -1);
+  add("remove", "Remove Widget", "ctrl+x", replace(fitCards(rest.map(name))), -1);
   actions.push({ id: "hide-widgets", label: "Hide All Widgets", run: async () => {
     await save("launcher", "widgets_hidden", true);
     select(-1);

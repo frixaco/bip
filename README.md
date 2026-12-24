@@ -18,6 +18,8 @@ Press ⌘, for Bip Settings. In Widgets, enable Tally, close Settings, then use 
 
 With a widget selected, use ⌘K to resize it, move it or hide all widgets. To restore the same layout, clear the search field and choose **Show All Widgets** from ⌘K.
 
+Turn on **Read AI limits** in Widgets to see Codex and Antigravity side by side. Sign in to `codex` and `agy` first. The rings show usage, including Antigravity's five-hour and weekly Gemini limits. Press ⌘1 for Codex or ⌘2 for Antigravity while the card is visible.
+
 Widgets and search providers in your [own extension](extensions/README.md#share-code-between-entries) can import shared files and ES modules installed in that extension's folder. The prototype accepts permission-free extensions only.
 
 Put executable scripts in `~/.config/bip-prototype/commands/`. Give each a `# bip.title = My Command` header. Use `# bip.argument = Project` to ask for a value, and `# bip.mode = output` for live output or `# bip.mode = hud` to show just the last line. The default is silent.

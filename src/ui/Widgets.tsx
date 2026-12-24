@@ -2,9 +2,9 @@ import { Canvas, Image, Scroll, Text, View, computed, effect, keymap, resource, 
 import { Button } from "nsh/base";
 import { Bip, ExtensionSurface } from "bip-native";
 import type { CardAction } from "../state/cards";
+import { resetTime, usageProviders, type Limit } from "../state/limits";
 
 type Track = { title: string; artist: string; app: string; playing: boolean; artwork?: string };
-type Limit = { name: string; used: number; reset: number };
 const limitsId = "ai-usage/limits";
 const playerId = "now-playing";
 const feedback = "hover:bg-keycap focus-visible:bg-accent active:bg-accent";
@@ -24,14 +24,8 @@ function Glyph(p: { name: keyof typeof glyphs; size: number }) {
     style={{ width: p.size, height: p.size, tintColor: token(p.name === "limits" ? "primary" : "foreground") }} />;
 }
 
-function resetTime(seconds: number) {
-  const date = new Date(seconds * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
 function Ring(p: { limit: Limit }) {
-  return <Canvas class="size-5" draw={(cx, { width }) => {
+  return <Canvas class="size-3.5" draw={(cx, { width }) => {
     const center = width / 2;
     const start = -Math.PI / 2;
     cx.lineWidth = 2.5;
@@ -52,29 +46,30 @@ function Provider(p: {
   id: string; name: string; shortcut: string; usage: Resource<Limit[]>; compact: boolean; open: () => void;
 }) {
   const status = () => p.usage.loading() ? "Checking…" : p.usage()?.length ? "Refresh failed" : "Unavailable";
-  return <View class="flex-1 flex-row">
+  return <View class="flex-1 min-w-0 overflow-hidden">
     <Button testID={`widget-${p.id}`} accessibilityLabel={`Open ${p.name} usage`} onPress={p.open}
-      class={`flex-row items-center justify-between px-2 ${p.compact ? "w-14" : "w-[84px]"} ${feedback}`}>
-      <Text class="text-[12px] font-medium text-foreground">{p.name}</Text>
+      class={`h-6 flex-row items-center ${p.compact ? "justify-center" : "justify-between px-2"} ${feedback}`}>
+      <Text class="text-[12px] font-semibold text-foreground">{p.name}</Text>
       <If when={!p.compact}><Text class="text-[11px] text-muted-foreground">{keymap.label(p.shortcut)}</Text></If>
     </Button>
     <If when={!p.usage.error() && p.usage()?.length} else={
       <Button testID={`widget-${p.id}-status`} accessibilityLabel={`${p.name}: ${status()}. Open usage`}
-        onPress={p.open} class={`flex-1 justify-center px-1 ${feedback}`}>
+        onPress={p.open} class={`flex-1 items-center justify-center pb-1 ${feedback}`}>
         <Text class="line-clamp-1 text-[11px] text-muted-foreground">{status()}</Text>
       </Button>
     }>
-      <Scroll horizontal scrollbar={false} fadingEdgeLength={8} keyboardShouldPersistTaps="always"
+      <Scroll horizontal scrollbar={false} keyboardShouldPersistTaps="always"
         testID={`widget-${p.id}-limits`} accessibilityLabel={`${p.name} limits`} class="flex-1" contentClass="flex-row grow">
         <Each of={p.usage()} key={limit => `${limit.name}:${limit.reset}`}>{limit => (
           <Button testID={`widget-${p.id}-${limit().name}`} onPress={p.open}
-            accessibilityLabel={`${p.name} ${limit().name}: ${limit().used}% used, resets ${resetTime(limit().reset)}`}
-            class={`grow shrink-0 flex-row items-center px-1 gap-1.5 ${feedback}`}>
-            <Ring limit={limit()} />
-            <View>
-              <Text class="text-[11px] font-medium text-foreground">{`${limit().name} · ${limit().used}%`}</Text>
-              <Text class="text-[10px] text-muted-foreground">{`↻ ${resetTime(limit().reset)}`}</Text>
+            accessibilityLabel={`${p.name} ${limit().name}: ${limit().used}% used, ${limit().reset ? "resets " : ""}${resetTime(limit().reset)}`}
+            tooltip={limit().reset ? `Resets ${resetTime(limit().reset)}` : "Not started"}
+            class={`grow shrink-0 ${p.compact ? "min-w-[35px]" : "min-w-[70px]"} items-center justify-center gap-0.5 pb-1 ${feedback}`}>
+            <View class="flex-row items-center gap-1">
+              <Ring limit={limit()} />
+              <Text class="text-[11px] font-medium text-foreground">{p.compact ? limit().name : `${limit().name} ${limit().used}%`}</Text>
             </View>
+            <Text class="text-[10px] text-muted-foreground">{p.compact ? `${limit().used}%` : resetTime(limit().reset)}</Text>
           </Button>
         )}</Each>
       </Scroll>
@@ -160,10 +155,7 @@ export function Widgets(p: {
   const media = reading(hasPlayer, 3000, nowPlaying);
   const track = () => media.error() ? undefined : media() ?? undefined;
   const status = () => media.error() ? "Unavailable" : media() === null ? "Nothing playing" : "Checking…";
-  const providers = [
-    { id: "codex", name: "Codex", shortcut: "mod+1" },
-    { id: "claude", name: "Claude", shortcut: "mod+2" },
-  ].map(provider => ({
+  const providers = usageProviders.map(provider => ({
     ...provider,
     usage: reading(() => hasLimits() && p.connect, 180000, () => Bip.widget(provider.id) as Promise<Limit[]>),
   }));
@@ -272,17 +264,20 @@ export function Widgets(p: {
                   </If>
                   <View class="flex-1">
                     <Text class="text-[14px] font-medium text-foreground">AI limits</Text>
-                    <If when={card().span >= 4} else={<Text class="text-[12px] text-primary">Enable in Settings</Text>}>
-                      <Text class="text-[12px] text-muted-foreground">Codex and Claude</Text>
+                    <If when={card().span >= 6} else={<Text class="text-[12px] text-primary">Enable in Settings</Text>}>
+                      <Text class="text-[12px] text-muted-foreground">Codex and Antigravity</Text>
                     </If>
                   </View>
-                  <If when={card().span >= 4}><Text class="text-[12px] font-medium text-primary">Enable…</Text></If>
+                  <If when={card().span >= 6}><Text class="text-[12px] font-medium text-primary">Enable…</Text></If>
                 </Button>
               }>
-                <Each of={providers}>{provider => (
-                  <Provider id={provider().id} name={provider().name} shortcut={provider().shortcut}
-                    usage={provider().usage} compact={card().span < 6} open={() => press(provider().id)} />
-                )}</Each>
+                <View class="flex-1 flex-row">
+                  <Each of={providers}>{(provider, i) => <>
+                    <If when={i() > 0}><View class="w-px my-2 bg-border" /></If>
+                    <Provider id={provider().id} name={provider().name} shortcut={provider().shortcut}
+                      usage={provider().usage} compact={card().span < 6} open={() => press(provider().id)} />
+                  </>}</Each>
+                </View>
               </If>
             </If>
             <If when={p.visible && card().id !== playerId && card().id !== limitsId}>

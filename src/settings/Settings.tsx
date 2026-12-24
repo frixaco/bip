@@ -1,6 +1,7 @@
 import { Scroll, Text, View, keymap, resource, signal } from "nsh";
 import { Window } from "nsh/desktop";
 import { Bip } from "bip-native";
+import { fitCards } from "../state/cards";
 import { assignment, guests, message, profile, refresh, save, section, widgets } from "../state/profile";
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
 import { Surface } from "../ui";
@@ -107,7 +108,7 @@ function ExtensionCards(p: { surface: "launcher" | "island" }) {
     }
     const cards = (rows[i] ?? []).map(c => c.split(":")[0]).filter(c => c !== id);
     if (add) cards.push(id);
-    rows[i] = cards.map(c => `${c}:${12 / cards.length}`);
+    rows[i] = fitCards(cards);
     return save("launcher", "widgets", rows.filter(row => row.length));
   }
   return <Each of={extensionCards(p.surface)} key={o=>o.id}>{card => (
@@ -141,7 +142,7 @@ function Cards() {
         <Text class="text-[13px] text-foreground font-medium line-clamp-1">{title(card().split(":")[0])}</Text>
       </View>}</Each>
     </View>}</Each>
-    <Option title="Read AI limits" note="Use the local Codex and Claude tools while the card is visible.">
+    <Option title="Read AI limits" note="Read Codex and Antigravity (Gemini) through their local tools.">
       <Toggle id="usage" label="Read AI limits" checked={!!values()?.launcher?.usage} set={v=>save("launcher","usage",v)} />
     </Option>
     <If when={widgets()[0]?.length===2}>

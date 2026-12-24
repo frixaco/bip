@@ -9,26 +9,16 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 pub(super) fn read(provider: &str) -> Result<Value, String> {
-    let args: &[&str] = match provider {
-        "codex" => &["app-server"],
-        "claude" => &[
-            "-p",
-            "--verbose",
-            "--safe-mode",
-            "--no-session-persistence",
-            "--strict-mcp-config",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-        ],
+    let windows = match provider {
+        "codex" => {
+            let (mut input, mut output) = probe::start("codex", &["app-server"], 10)?;
+            codex(&mut input, &mut output)
+        }
+        "antigravity" => {
+            let (_, mut output) = probe::start("agy", &["usage", "--json"], 10)?;
+            autoreleasepool(|_| antigravity(&mut output))
+        }
         _ => return Err("Unknown limits provider".into()),
-    };
-    let (mut input, mut output) = probe::start(provider, args, 10)?;
-    let windows = if provider == "codex" {
-        codex(&mut input, &mut output)
-    } else {
-        autoreleasepool(|_| claude(&mut input, &mut output))
     };
     match windows {
         Ok(rows) if !rows.is_empty() => Ok(Value::Array(rows)),
@@ -124,55 +114,36 @@ fn codex(input: &mut dyn Write, output: &mut dyn BufRead) -> io::Result<Vec<Valu
     Ok(rows)
 }
 
-fn claude(input: &mut dyn Write, output: &mut dyn BufRead) -> io::Result<Vec<Value>> {
-    // Control traffic only. skip_behaviors suppresses the CLI's transcript scan.
-    let query = json!({"type":"control_request", "request_id":"bip",
-        "request":{"subtype":"get_usage", "skip_behaviors":true}});
-    writeln!(input, "{query}")?;
-    let reply = loop {
-        let msg = message(output)?;
-        if msg["type"] == "control_response" && msg["response"]["request_id"] == "bip" {
-            break msg;
-        }
-    };
-    let response = &reply["response"];
-    let data = &response["response"];
-    if response["subtype"] != "success" || data["rate_limits_available"] == false {
+fn antigravity(output: &mut dyn BufRead) -> io::Result<Vec<Value>> {
+    let reply = message(output)?;
+    let command = &reply["command"];
+    if reply["status"] != "SUCCESS" || command["name"] != "usage" {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    let groups = command["data"]["groups"]
+        .as_array()
+        .ok_or(io::ErrorKind::InvalidData)?;
+    // The CLI also reports third-party model pools with the same window names.
+    let buckets = groups
+        .iter()
+        .flat_map(|group| group["buckets"].as_array().into_iter().flatten());
     let mut rows = Vec::new();
-    let limits = &data["rate_limits"];
-    if let Some(list) = limits["limits"].as_array() {
-        for w in list {
-            let name = match w["kind"].as_str() {
-                Some("session") => "5h",
-                Some("weekly_all") => "7d",
-                Some("weekly_scoped") => {
-                    w["scope"]["model"]["display_name"].as_str().unwrap_or("7d")
-                }
-                _ => continue,
-            };
-            window(&mut rows, name, &w["percent"], &w["resets_at"]);
-        }
-    }
-    if rows.is_empty() {
-        for (key, name) in [
-            ("five_hour", "5h"),
-            ("seven_day", "7d"),
-            ("seven_day_opus", "Opus"),
-            ("seven_day_sonnet", "Sonnet"),
-        ] {
-            let w = &limits[key];
-            window(&mut rows, name, &w["utilization"], &w["resets_at"]);
-        }
-        if let Some(models) = limits["model_scoped"].as_array() {
-            for w in models {
-                if let Some(name) = w["display_name"].as_str()
-                    && !rows.iter().any(|r| r["name"] == name)
-                {
-                    window(&mut rows, name, &w["utilization"], &w["resets_at"]);
-                }
-            }
+    for (id, name) in [("gemini-5h", "5h"), ("gemini-weekly", "7d")] {
+        let Some(bucket) = buckets.clone().find(|b| b["id"] == id) else {
+            continue;
+        };
+        let Some(left) = bucket["remaining_fraction"]
+            .as_f64()
+            .filter(|n| (0.0..=1.0).contains(n))
+        else {
+            continue;
+        };
+        if left == 1.0 && bucket["reset_time"].is_null() {
+            // An unused window has no start or reset yet.
+            rows.push(json!({"name":name,"used":0,"reset":null}));
+        } else {
+            let used = (100.0 - 100.0 * left).round() as u8;
+            window(&mut rows, name, &json!(used), &bucket["reset_time"]);
         }
     }
     Ok(rows)
@@ -221,25 +192,33 @@ mod tests {
     }
 
     #[test]
-    fn claude_control_only_preserves_percent_and_converts_iso_resets() {
-        let mut sent = Vec::new();
-        let reply = json!({"type":"control_response","response":{"request_id":"bip","subtype":"success",
-            "response":{"rate_limits":{"five_hour":{"utilization":0.5,"resets_at":"2030-01-01T01:00:00.123+01:00"},
-                "seven_day":{"utilization":100,"resets_at":"2030-01-02T00:00:00Z"},
-                "seven_day_opus":{"utilization":42,"resets_at":"invalid"}}}}});
-        let rows = claude(&mut sent, &mut reply.to_string().as_bytes()).unwrap();
+    fn antigravity_shows_gemini_usage_in_window_order_not_remaining_quota() {
+        let reply = json!({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0,"reset_time":"2030-01-01T00:00:00Z"}]},
+            {"buckets":[
+                {"id":"gemini-weekly","remaining_fraction":0,"reset_time":"2030-01-02T00:00:00Z"},
+                {"id":"gemini-5h","remaining_fraction":0.973,"reset_time":"2030-01-01T01:00:00.123+01:00"}
+            ]}
+        ]}}});
+        let rows = antigravity(&mut reply.to_string().as_bytes()).unwrap();
         assert_eq!(
             rows,
             [
-                json!({"name":"5h","used":0.5,"reset":1893456000}),
+                json!({"name":"5h","used":3,"reset":1893456000}),
                 json!({"name":"7d","used":100,"reset":1893542400})
             ]
         );
+    }
+
+    #[test]
+    fn antigravity_distinguishes_unused_windows_from_malformed_data() {
+        let reply = json!({"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
+            {"id":"gemini-weekly","remaining_fraction":1.001,"reset_time":"2030-01-02T00:00:00Z"},
+            {"id":"gemini-5h","remaining_fraction":1.0}
+        ]}]}}});
         assert_eq!(
-            serde_json::from_slice::<Value>(&sent).unwrap(),
-            json!({
-                "type":"control_request","request_id":"bip","request":{"subtype":"get_usage","skip_behaviors":true}
-            })
+            antigravity(&mut reply.to_string().as_bytes()).unwrap(),
+            [json!({"name":"5h","used":0,"reset":null})]
         );
     }
 
@@ -252,8 +231,7 @@ mod tests {
             serde_json::from_slice::<Value>(&sent).unwrap()["method"],
             "initialize"
         );
-        let fixture = r#"{"type":"control_response","response":{"request_id":"other","subtype":"success"}}
-{"type":"control_response","response":{"request_id":"bip","subtype":"error"}}"#;
-        assert!(claude(&mut Vec::new(), &mut fixture.as_bytes()).is_err());
+        let fixture = r#"{"status":"ERROR","command":{"name":"usage","data":{"groups":[]}}}"#;
+        assert!(antigravity(&mut fixture.as_bytes()).is_err());
     }
 }

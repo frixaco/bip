@@ -262,9 +262,7 @@ entry = "src/poll.ts"
 every = "3m"
 
 [access]
-exec = ["claude", "codex"]      # or "*"
-fs   = ["~/.claude", "~/.codex"]
-net  = ["*"]
+exec = ["agy", "codex"]        # or "*"
 # clipboard = true              # the clipboard and its history
 # inherit_permissions = true    # programs it starts keep bip's macOS permissions
 ```
@@ -434,7 +432,7 @@ The palette opens at its full size, with your cards, favorites and suggestions u
 
 Web search is therefore something you ask for. A site shortcut is a short word followed by your search, such as `yt lofi`. Bip comes with `g` for Google, `yt` for YouTube, `gh` for GitHub and `tr` for Google Translate. Each is a quicklink whose alias is that word, so you change, remove and add them as quicklinks.
 
-The **Search the Web** command takes any text and opens Google in your browser. `with` under `[web_search]` changes that. Once Claude or ChatGPT is connected for [AI limits](#dynamic-island-activities-that-need-you-and-modules-that-follow-the-front-app), you can pick it there, and the command opens a new chat with your text filled in. Claude documents its link, `claude://claude.ai/new?q=`, which fills in the prompt and does not send it. The ChatGPT link, `https://chatgpt.com/?q=`, is not documented and may stop working.
+The **Search the Web** command takes any text and opens Google in your browser. `with` under `[web_search]` changes that. You can pick Claude or ChatGPT independently of the AI limits card. The command opens a new chat with your text filled in. Claude documents its link, `claude://claude.ai/new?q=`, which fills in the prompt and does not send it. The ChatGPT link, `https://chatgpt.com/?q=`, is not documented and may stop working.
 
 ### ⌘K shows every action, with Raycast's keys
 
@@ -473,7 +471,7 @@ You can press a card or a part of it with the pointer. From the keyboard, ↑ fr
 | Card | What it shows | What a press does |
 | --- | --- | --- |
 | Keep awake | off, or the time left | the whole card is one switch: it starts a session with your default settings, or stops the running one, and animates between the two |
-| AI limits | one ring per limit, filled by how much is used, with its reset time | a ring opens that provider's website; `⌘1` to `⌘9` open them from the keyboard |
+| AI limits | Codex and Antigravity side by side, with one ring per limit and its next reset when available | a ring opens that provider's website; `⌘1` opens Codex and `⌘2` opens Antigravity |
 | Now playing | cover, title and artist | play or pause, previous and next; elsewhere on the card it opens the app that is playing |
 
 Animations follow the system's Reduce Motion setting. A card's engine runs only while the card is on screen, so three cards cost three engines while the palette is open. The first spike measures that.
@@ -768,7 +766,7 @@ A finished agent stays for 5 seconds. One that waits for your approval stays unt
 
 The Amp extension reads `amp top --stream-jsonl`, which prints a line whenever the list of active threads changes. On this Mac each thread carried `id`, `title`, `url`, `project`, `status`, `updatedAt`, `working` and `executorConnected`. A thread whose `working` turns false becomes a "finished" activity, and clicking it opens the thread. Amp marks that schema experimental, so the extension treats every field as optional. The stream does not say when a thread waits for approval. Amp's external API does, as `awaiting_approval`, with an access token and a delay of about ten seconds.
 
-The AI Usage extension reads each provider locally. Codex answers `account/rateLimits/read` through `codex app-server`; I called it on this Mac and it returned your weekly window. Claude Code answers a `get_usage` control request, which Tinycast uses and Anthropic does not document; its documented source is the status-line `rate_limits` data. CodexBar, an MIT app, documents how it reads many more providers, mostly through undocumented endpoints or browser cookies, and is the reference for adding one. Omarchy, also MIT, ships one collector script per provider for 23 of them. I read the contract they share, not each script.
+AI Usage reads each provider through its local CLI. Codex answers `account/rateLimits/read` through `codex app-server`. Antigravity's [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage) reports the fraction remaining. Bip shows the percentage used for Gemini's five-hour and weekly windows, separately from third-party models. Both commands returned limits on this Mac. When a third card joins the row, AI limits takes half the width and the other two split the rest. You can still resize them with ⌘K.
 
 Dev servers are the programs of yours that listen on a port. The kernel asks macOS for them while the list is on screen, so it costs nothing the rest of the time. `lsof` took 35 ms for this on your Mac. Programs that live inside an app bundle or a system folder are left out. In that test this kept three rows, among them a Node server on port 3000 and Bun on 5392, and hid five. A click opens the address in the browser, and Stop ends the process after a question. A program without a port, such as opencode, appears once you add its name to `processes`.
 
@@ -840,6 +838,8 @@ A feature that is switched off runs nothing: no watcher, no event tap, no regist
 | Automation | restart, shut down, log out, empty trash, toggle appearance | the action reports that it failed |
 | Administrator, once | closed-lid mode | the toggle stays off |
 | Notifications | session ended, battery cutoff, heat cutoff, bip staying down after five crashes | silent |
+
+On macOS 27.3.1 the packaged prototype's first Home scan prompted separately for Downloads and iCloud Drive. The first file query waited for those decisions. Subsequent queries used the saved index.
 
 macOS 27.3 changed the Accessibility permission. For an app that is not an assistive tool, System Settings now calls it System & App Protection Override and lets you grant either the entire Mac or only the apps you choose. This document keeps the short name. The old check, `AXIsProcessTrusted`, reportedly says yes as soon as one app is chosen, so bip asks about all applications, with an option that 27.3 added. Developers also report that with chosen apps only, an event tap can be created and then receive nothing, and a synthetic ⌘V reaches only those apps. Cleaning mode, pointer movement and the switcher therefore refuse to start without the full grant and say which choice to make. A paste into an app you did not choose stays on the clipboard. Full Disk Access can be limited to chosen folders in the same way, and file search then misses the others.
 
@@ -952,8 +952,7 @@ The packaged Mac prototype opened Calculator, hid and reopened with ⌃⌥Space 
 - The panic hook that tells the kernel the shell's engine has died is a design on paper. That a module function runs on the engine thread comes from NSH's documentation.
 - Whether changing the lid action on Windows needs administrator rights.
 - Whether a logind lid lock is enough on GNOME and KDE, which hold their own.
-- Whether walking protected folders without Full Disk Access prompts folder by folder or fails silently.
-- Amp's external API and Claude's `get_usage` were read about, not called. Only Codex's limits and Amp's thread stream were called on this Mac.
+- Amp's external API was read about, not called. The local thread stream was tested on this Mac.
 
 ## Decisions you made
 
@@ -963,7 +962,7 @@ You settled the first five on 2026-12-20, the next two on 2026-12-22 and the las
 2. **Linux desktop.** You chose Quickshell for Linux, which needs a Wayland compositor with layer-shell: KDE, Hyprland, Sway, niri or COSMIC. Bip will not run on GNOME. You run Hyprland and want Omarchy supported, so M6 targets both first. Hyprland is also the only compositor where Quickshell has its own global shortcuts.
 3. **Private macOS calls.** Locking the screen, toggling Bluetooth, taking over ⌘Tab, thumbnails of minimized windows, now playing, brightness and starting programs without bip's permissions all use calls Apple does not document. Tinycast, Vorssaint and the open-source notch apps use them, and Chromium uses the last one. Allowing them rules out the Mac App Store and means a macOS update can break one. Bip uses them, each looked up at run time with the feature degrading when the call is missing.
 4. **Oldest macOS.** You run macOS 27. Supporting only 26 and later removes the pre-glass fallback and several older code paths; NSH itself goes back to 14, and the mixer needs 14.4. Bip supports 26 and later.
-5. **AI providers.** The AI Usage extension starts with Claude and ChatGPT through their local tools, plus Amp threads. Every other provider needs an undocumented endpoint or browser cookies. Bip starts with those three, and you add others by name.
+5. **AI providers.** Bip starts with Codex and Antigravity limits through their local tools, plus Amp threads.
 6. **Signing identity.** macOS ties every permission grant to the app's signature. You are in Apple's paid developer program, so bip is signed with your Developer ID and can be notarized for other people. The certificate on this Mac expires on 2027-02-01, so a new one is needed before bip is signed after that date.
 7. **Defaults.** You answered 44 questions about how bip behaves, and the feature sections hold the answers as bip's defaults. Where you had no preference about a key, bip follows Raycast, then Tinycast, then Vorssaint. You turned down four things: finding images by the words in them, the next meeting in the island, a menu bar panel with tabs like Vorssaint's, and other suggestions when nothing matches. You then settled two points about the lid: its switch applies to every keep-awake session, and the built-in display turns off while the lid is closed.
 8. **Island, switcher and limits.** Opening the island works like the one on an iPhone: it grows into a bigger black island with content. The app switcher is for the Mac only. The spikes have no limits for now on an engine's memory, the file index's time and memory, or the delay of an audio tap, and you decide from what they measure.

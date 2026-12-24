@@ -3,10 +3,10 @@ import { Button, Slider } from "nsh/base";
 import { Menu, Window, displays, revealPath, type Display } from "nsh/desktop";
 import { Bip, ExtensionSurface } from "bip-native";
 import { profile } from "../state/profile";
+import { resetTime, usageProviders, type Limit } from "../state/limits";
 
 type Context = { hidden: boolean; playerFront: boolean; haptics: boolean; limitWarning: number };
 type Track = { title: string; artist: string; app: string; playing: boolean; artwork?: string };
-type Limit = { name: string; used: number; reset: number };
 type Provider = { id: string; name: string; limits: Resource<Limit[]>; reset: () => boolean };
 type AudioApp = { id: string; name: string; volume: number; playing: boolean; muted: boolean; tapped: boolean; can_mix: boolean; warning?: string };
 type Snapshot = { apps: AudioApp[]; warning?: string };
@@ -60,8 +60,8 @@ function provider(id: string, name: string): Provider {
     if (limits.state() !== "ready") return;
     const current = limits() ?? [];
     // Don't announce a reset from a clock alone: wait for a new window from the provider.
-    const changed = previous.some(old => old.reset * 1000 <= Date.now() &&
-      current.some(next => next.name === old.name && next.reset > old.reset));
+    const changed = previous.some(({ name, reset }) => reset !== null && reset * 1000 <= Date.now() &&
+      current.some(next => next.name === name && (next.reset === null || next.reset > reset)));
     previous = current;
     if (!changed) return;
     reset.set(true);
@@ -69,11 +69,6 @@ function provider(id: string, name: string): Provider {
     return () => clearTimeout(timer);
   });
   return { id, name, limits, reset };
-}
-
-function resetTime(seconds: number) {
-  const d = new Date(seconds * 1000);
-  return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function AudioLevels() {
@@ -215,7 +210,7 @@ function Expanded(p: {
           <Each of={entry().limits()} key={limit => limit.name}>{limit => <View class="flex-row items-center gap-2">
             <Text class={`flex-1 ${label}`}>{`${entry().name} · ${limit().name}`}</Text>
             <Text class={label}>{`${limit().used}%`}</Text>
-            <Text class={note}>{`Resets ${resetTime(limit().reset)}`}</Text>
+            <Text class={note}>{`${limit().reset ? "Resets " : ""}${resetTime(limit().reset)}`}</Text>
           </View>}</Each>
         }><Text class={note}>{`${entry().name} · ${entry().limits.loading() ? "Checking…" : "Usage unavailable"}`}</Text></If>
       </Button>}</Each>
@@ -313,7 +308,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
   });
   poll(media, 3000);
   const track = () => media.error() ? undefined : media() ?? undefined;
-  const sources = [provider("codex", "Codex"), provider("claude", "Claude")];
+  const sources = usageProviders.map(({ id, name }) => provider(id, name));
   const providers = computed(() => usageEnabled() ? sources : []);
   const compact = computed(() => {
     if (notice()) return notice();
@@ -329,7 +324,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     });
     for (const entry of providers()) {
       if (entry.limits.error()) continue;
-      const used = Math.max(...(entry.limits() ?? []).filter(l => l.reset * 1000 > Date.now()).map(l => l.used));
+      const used = Math.max(...(entry.limits() ?? []).filter(l => l.reset && l.reset * 1000 > Date.now()).map(l => l.used));
       if (entry.reset() || used >= p.context.limitWarning) {
         const detail = entry.reset() ? "Reset" : `${used}%`;
         slots.push({ title: entry.name, detail, brief: `${entry.name} ${detail}` });

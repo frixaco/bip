@@ -92,14 +92,7 @@ fn spawn(tool: &str, args: &[&str], deadline: Instant) -> io::Result<(PipeWriter
     }
     let path = env::join_paths(paths).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut envp = vec![CString::new(format!("PATH={}", path.to_string_lossy()))?];
-    for key in [
-        "HOME",
-        "TMPDIR",
-        "USER",
-        "LANG",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-    ] {
+    for key in ["HOME", "TMPDIR", "USER", "LANG", "CODEX_HOME"] {
         if let Ok(value) = env::var(key) {
             envp.push(CString::new(format!("{key}={value}"))?);
         }
