@@ -1,12 +1,13 @@
 import { Image, Text, View, keymap, resource, signal, token, type JSX } from "nsh";
-import { Button, Command, Tooltip, type CommandProps, type CommandRef } from "nsh/base";
+import { Button, Command, Tooltip, type Align, type CommandProps, type CommandRef, type Placement } from "nsh/base";
 import { Bip } from "bip-native";
 import { actionRow, compactRow, glass, row, searchBar, searchText } from "./tokens";
 
 export type { CommandRef };
 
-export function Hint(p: { text: string; disabled?: boolean; align?: "start" | "center" }) {
-  return <Tooltip align={p.align ?? "center"} disabled={!!p.disabled} class="max-w-96 rounded-lg bg-popover px-2.5 py-1.5 shadow-md">
+export function Hint(p: { text: string; disabled?: boolean; align?: Align; placement?: Placement }) {
+  return <Tooltip align={p.align ?? "center"} placement={p.placement ?? "top"} disabled={!!p.disabled}
+    class="max-w-96 rounded-lg bg-popover px-2.5 py-1.5 shadow-md">
     <Text class="text-[12px] text-foreground">{p.text}</Text>
   </Tooltip>;
 }
@@ -110,7 +111,7 @@ export function Results(p: CommandProps) {
         <If when={entry.group === "Files"} else={
           <Text tooltip={<Hint text={entry.label} />} style={{ numberOfLines: 1 }} class={entry.id === "calc" || entry.id === "translate" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
         }>
-          <View class="flex-1" tooltip={<Hint text={entry.keywords[2]} />}>
+          <View class="flex-1" tooltip={<Hint align="start" text={entry.keywords[2]} />}>
             <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="text-[15px] font-medium text-foreground">{entry.label}</Text>
             <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="text-[12px] text-muted-foreground">{entry.keywords[1]}</Text>
           </View>
@@ -133,7 +134,7 @@ export function Footer(p: { primary?: string; onRun: () => void; onActions: () =
         <View class="h-[16px] flex-row items-center gap-[2px]">
           <Each of={[8, 16, 12, 6]}>{h => <View class="w-[3px] rounded-full bg-primary" style={{height: h()}} />}</Each>
         </View>
-        <Text tooltip={p.message ? <Hint text={p.message} /> : undefined} class="flex-1 line-clamp-1 text-[13px] text-muted-foreground font-medium">{p.message || "Bip"}</Text>
+        <Text tooltip={p.message ? <Hint align="start" text={p.message} /> : undefined} class="flex-1 line-clamp-1 text-[13px] text-muted-foreground font-medium">{p.message || "Bip"}</Text>
       </View>
       <If when={p.primary}>
         <Button onPress={p.onRun} testID="primary" accessibilityLabel={p.primary} class="h-8 flex-row gap-2 items-center px-2 rounded-lg hover:bg-keycap focus-visible:bg-accent">
@@ -149,7 +150,7 @@ export function Footer(p: { primary?: string; onRun: () => void; onActions: () =
 }
 
 export function ClearSearch(p: { clear: () => void }) {
-  return <Button testID="clear-search" accessibilityLabel="Clear search" tooltip={<Hint text="Clear search (Esc)" />} onPress={p.clear}
+  return <Button testID="clear-search" accessibilityLabel="Clear search" tooltip={<Hint placement="left" text="Clear search (Esc)" />} onPress={p.clear}
     class="size-7 items-center justify-center rounded-full hover:bg-keycap focus-visible:bg-accent active:bg-accent">
     <Icon name="clear" size={16} />
   </Button>;

@@ -86,7 +86,7 @@ function Reload(p: { name: string; disabled?: boolean }) {
     clearTimeout(timer);
     timer = setTimeout(() => requested.set(""), 1500);
   }
-  return <View tooltip={<Hint text={`Restart all open views and widgets for ${p.name}`} />}>
+  return <View tooltip={<Hint align="end" text={`Restart all open views and widgets for ${p.name}`} />}>
     <Control id={`reload-${p.name}`} label={requested() === p.name ? "Reload requested" : "Reload"}
       subject={p.name} press={reload} disabled={p.disabled || requested() === p.name} />
   </View>;

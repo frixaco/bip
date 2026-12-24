@@ -37,19 +37,19 @@ function Preview(p: { row: ResultRow; query: string; hidden: boolean }) {
       <If when={data()?.icon}>{src => <Image src={src()} class="size-14" />}</If>
       <If when={info.loading()}><Text class="text-xs text-muted-foreground">Loading preview…</Text></If>
     </View>
-    <Text tooltip={<Hint text={p.row.label} />} style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }}
+    <Text tooltip={<Hint align="end" text={p.row.label} />} style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }}
       class="text-[15px] text-foreground font-semibold">{p.row.label}</Text>
-    <Text tooltip={<Hint text={p.row.target} />} style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
+    <Text tooltip={<Hint align="end" text={p.row.target} />} style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
       class="text-[12px] text-muted-foreground">{p.row.target.slice(0, p.row.target.lastIndexOf("/")) || "/"}</Text>
     <If when={info.error()}>
-      <Text class="text-[12px] text-destructive line-clamp-2" tooltip={<Hint text={String(info.error())} />}>Preview unavailable</Text>
+      <Text class="text-[12px] text-destructive line-clamp-2" tooltip={<Hint align="end" text={String(info.error())} />}>Preview unavailable</Text>
       <Control id="retry-preview" label="Try Again" press={() => info.refetch()} />
     </If>
     <Each of={details()}>{pair => <If when={pair()[1]}>
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-[12px] text-muted-foreground">{pair()[0]}</Text>
         <Text class="max-w-[176px] text-[12px] text-foreground line-clamp-1" style={{ userSelect: "text" }}
-          tooltip={<Hint text={pair()[2] ?? pair()[1]!} />}>
+          tooltip={<Hint align="end" text={pair()[2] ?? pair()[1]!} />}>
           {pair()[1]}
         </Text>
       </View>
