@@ -12,7 +12,7 @@ With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The fir
 
 Press ⌃⌥Space to toggle the palette. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
 
-Try a control name like `low power mode` or `screen saver`. Bip shows the matching control beside its System Settings pane when macOS supplies that title. Return opens the pane. For Bip's own preferences, `File Search Settings` and `Clipboard Settings` go straight to those pages.
+Try a control name like `low power mode` or `screen saver`. Bip shows the matching control beside its System Settings pane when macOS supplies that title. Return opens the pane. Type `lock screen settings` to open the pane instead of locking the Mac. For Bip's own preferences, try `Widget Settings`, `File Search Settings` or `Clipboard Settings`.
 
 Press ⌘, for Bip Settings. In Widgets, enable Tally, close Settings, then use ↑ and the arrow keys to reach the card. Press Return to count, then search for `Open Tally`. The [example extension](extensions/README.md) shares its count between views. Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
 

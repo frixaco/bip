@@ -66,6 +66,58 @@ fn ranks_exact_prefix_word_and_interior_before_fuzzy_hits() {
 }
 
 #[test]
+fn settings_qualifier_disambiguates_a_pane_from_an_app_or_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = load(dir.path());
+    let mut installed = Fixture.bundles();
+    for title in ["Calendar", "Lock Screen"] {
+        installed.push(Bundle {
+            id: format!("pane.{title}"),
+            name: title.into(),
+            path: format!("/{title}.appex").into(),
+            alternates: vec![],
+            controls: if title == "Lock Screen" {
+                vec!["Start Screen Saver when inactive".into()]
+            } else {
+                vec![]
+            },
+            settings: true,
+        });
+    }
+    catalog.replace_apps(installed, vec![]);
+    catalog
+        .edit("aliases", "system:lock", "lock screen".into())
+        .unwrap();
+    for term in [
+        "Lock Screen settings",
+        "settings lock screen",
+        "system settings screen saver",
+    ] {
+        let hits = catalog.search(term);
+        assert_eq!(
+            hits.first().map(|r| r.id.as_str()),
+            Some("pane.Lock Screen"),
+            "{term}"
+        );
+        assert!(!hits.iter().any(|row| row.id == "system:lock"));
+    }
+    assert_eq!(catalog.search("calendar settings")[0].id, "pane.Calendar");
+    assert_eq!(catalog.search("calendar")[0].id, "app.Calendar");
+    for (query, id) in [
+        ("Bip Settings", "bip.settings"),
+        ("File Search Settings", "files.settings"),
+        ("Clipboard Settings", "clipboard.settings"),
+        ("Widget Settings", "widgets"),
+        ("Quicklink Settings", "links"),
+        ("Hotkey Settings", "hotkeys"),
+        ("Dynamic Island Settings", "island"),
+        ("App Switcher Settings", "switcher"),
+    ] {
+        assert_eq!(catalog.search(query)[0].id, id, "{query}");
+    }
+}
+
+#[test]
 fn live_sources_share_aliases_ranking_and_hidden_state() {
     let dir = tempfile::tempdir().unwrap();
     let mut catalog = load(dir.path());

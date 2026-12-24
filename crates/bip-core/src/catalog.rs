@@ -85,6 +85,17 @@ const TOOLS: &[(&str, &str)] = &[
     ("quit", "Quit Bip"),
 ];
 
+// Only panes and controls may match a shortened query. In particular, never
+// turn “lock screen settings” into a request for the Lock Screen action.
+fn search_terms(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let pane = text
+        .strip_prefix("system settings ")
+        .or_else(|| text.strip_prefix("settings "))
+        .or_else(|| text.strip_suffix(" system settings"))
+        .or_else(|| text.strip_suffix(" settings"));
+    std::iter::once((text, false)).chain(pane.map(|name| (name.trim(), true)))
+}
+
 impl Catalog {
     pub fn load(platform: &impl Desktop, data: PathBuf, config: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&data).map_err(|e| e.to_string())?;
@@ -169,14 +180,27 @@ impl Catalog {
                 target,
             });
         }
-        self.entries.extend(TOOLS.iter().map(|&(id, label)| Row {
-            id: id.into(),
-            label: label.into(),
-            kind: "Command",
-            group: "Results",
-            actions: vec![if id == "quit" { "quit" } else { "view" }],
-            target: String::new(),
-        }));
+        for &(id, label) in TOOLS {
+            let names: &[&str] = match id {
+                "widgets" => &["Widget Settings", "Widgets Settings"],
+                "links" => &["Quicklink Settings", "Quicklinks Settings"],
+                "hotkeys" => &["Hotkey Settings", "Hotkeys Settings", "Hotkeys & Aliases"],
+                "island" => &["Dynamic Island Settings"],
+                "switcher" => &["App Switcher Settings"],
+                _ => &[],
+            };
+            let index = self.entries.len();
+            self.alternates
+                .extend(names.iter().map(|name| (index, (*name).into())));
+            self.entries.push(Row {
+                id: id.into(),
+                label: label.into(),
+                kind: "Command",
+                group: "Results",
+                actions: vec![if id == "quit" { "quit" } else { "view" }],
+                target: String::new(),
+            });
+        }
         self.refresh_commands();
     }
 
@@ -451,10 +475,11 @@ impl Catalog {
         let mut scores = vec![None; self.entries.len()];
         let now = now();
         let alternate = latin.map(|s| s.trim().to_lowercase());
-        for term in [Some(query.as_str()), alternate.as_deref()]
+        for (term, pane_only) in [Some(query.as_str()), alternate.as_deref()]
             .into_iter()
             .flatten()
-            .filter(|q| !q.is_empty())
+            .flat_map(search_terms)
+            .filter(|(q, _)| !q.is_empty())
         {
             let matches = Matcher::new(
                 term,
@@ -477,6 +502,9 @@ impl Catalog {
                     self.alternates[matched - self.entries.len()].0
                 };
                 let entry = &self.entries[i];
+                if pane_only && entry.kind != "System Settings" {
+                    continue;
+                }
                 let name = names[matched].to_lowercase();
                 let quality = if name == term {
                     4
@@ -501,7 +529,7 @@ impl Catalog {
                 let rank = (quality, !control, score);
                 scores[i] = scores[i].max(Some((rank, control.then_some(names[matched]))));
             }
-            if let Some(aliases) = self.preferences["aliases"].as_object() {
+            if !pane_only && let Some(aliases) = self.preferences["aliases"].as_object() {
                 for (id, alias) in aliases {
                     if alias.as_str().is_some_and(|s| s.to_lowercase() == term)
                         && let Some(i) = self.entries.iter().position(|r| r.id == *id)

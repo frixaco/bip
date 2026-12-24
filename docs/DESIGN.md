@@ -497,6 +497,8 @@ Every source implements one provider trait and feeds one ranker, so an app, a se
 
 The Mac catalog ranks an exact user alias first, then an exact name, a prefix, a word start, a substring and a fuzzy match. It also reads localized control titles from the system panes' `.searchTerms` resources, with English as a fallback. A control needs a literal match, from the third character unless the title is shorter. At equal match quality a pane's own name beats a control in another pane. Each pane appears once. A result like **Lock Screen › Start Screen Saver when inactive** opens the pane, without changing the control or running the Lock Screen action.
 
+Add `settings` or `system settings` before or after a Mac pane or control name to distinguish it from an app or action. For `lock screen settings`, only the pane can match the shorter `lock screen`. Bip still checks the full phrase against the catalog, including aliases and Bip's own settings pages, such as `Widget Settings`.
+
 A wrong keyboard layout does not get in the way. With the Russian layout on, typing "safari" produces `ыфафкш`. fff does not handle this: its matcher finds nothing for that text, even with two typos allowed. Bip therefore scores two forms of what you type, the text itself and the same keys read on a US layout, and keeps the better one. It takes the key positions from the layouts you have switched on, so this is not limited to Russian, and a Russian name still matches as typed.
 
 The catalog uses `neo_frizbee`, the MIT matcher inside fff, so apps and commands get the same typo tolerance as files. I ran version 0.13.3 on the names of 112 apps on this Mac. The translated text found Safari first, it still did with a typo on top (`ыфакфш`), and each match took under 0.1 ms.
