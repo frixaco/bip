@@ -1,6 +1,7 @@
 import { Canvas, Image, Scroll, Text, View, computed, effect, keymap, resource, signal, token, type Resource } from "nsh";
 import { Button } from "nsh/base";
 import { Bip, ExtensionSurface } from "bip-native";
+import type { CardAction } from "../state/cards";
 
 type Track = { title: string; artist: string; app: string; playing: boolean; artwork?: string };
 type Limit = { name: string; used: number; reset: number };
@@ -136,7 +137,7 @@ async function nowPlaying(): Promise<Track | null> {
 
 export function Widgets(p: {
   rows: string[][]; visible: boolean; active: boolean; selected: number; select: (index: number) => void;
-  onReady: (open: (id: string) => void) => void;
+  onReady: (controls: (id: string) => CardAction[]) => void;
   settings: () => void; error: (message: string) => void; hide: () => void; connect: boolean;
 }) {
   // Selection is row-major. Vertical moves follow the center of the card, not its ordinal.
@@ -154,8 +155,8 @@ export function Widgets(p: {
   });
   const cards = computed(() => grid().flat());
   const selected = computed(() => cards()[p.selected]);
-  const hasLimits = computed(() => p.active && cards().some(c => c.id === limitsId));
-  const hasPlayer = computed(() => p.active && cards().some(c => c.id === playerId));
+  const hasLimits = computed(() => p.visible && cards().some(c => c.id === limitsId));
+  const hasPlayer = computed(() => p.visible && cards().some(c => c.id === playerId));
   const media = reading(hasPlayer, 3000, nowPlaying);
   const track = () => media.error() ? undefined : media() ?? undefined;
   const status = () => media.error() ? "Unavailable" : media() === null ? "Nothing playing" : "Checking…";
@@ -209,8 +210,11 @@ export function Widgets(p: {
   }
 
   effect(() => {
-    if (!hasLimits()) return;
-    for (const provider of providers) keymap.bind(provider.shortcut, () => press(provider.id), { when: "always" });
+    if (!p.active || !hasLimits()) return;
+    for (const provider of providers) {
+      if (p.connect && selected()?.id === limitsId && provider !== providers[0]) continue;
+      keymap.bind(provider.shortcut, () => press(provider.id), { when: "always" });
+    }
   });
   const activations = signal<Record<number, number>>({});
   function open(id: string) {
@@ -218,7 +222,25 @@ export function Widgets(p: {
     const index = p.selected;
     activations.update(all => ({ ...all, [index]: (all[index] ?? 0) + 1 }));
   }
-  p.onReady(open);
+  p.onReady(id => {
+    const primary = (label: string): CardAction => ({ id: "open", label, shortcut: "enter", run: () => open(id) });
+    if (id === limitsId) {
+      if (!p.connect) return [primary("Set Up AI Limits")];
+      return providers.map(({ id, name, shortcut }, i) => i === 0 ? primary(`Open ${name} Usage`) :
+        { id: "globe", label: `Open ${name} Usage`, shortcut, run: () => press(id) });
+    }
+    if (id !== playerId) return [primary("Open Widget")];
+    const current = track();
+    if (!current) return [primary("Refresh Now Playing")];
+    return [
+      primary("Open Player"),
+      current.playing ? { id: "pause", label: "Pause", run: () => press("pause") }
+        : { id: "play", label: "Play", run: () => press("play") },
+      { id: "previous", label: "Previous Track", run: () => press("previous") },
+      { id: "next", label: "Next Track", run: () => press("next") },
+      { id: "refresh", label: "Refresh Now Playing", run: () => media.refetch() },
+    ];
+  });
   const navigating = computed(() => p.active && !!selected());
   effect(() => {
     if (!navigating()) return;

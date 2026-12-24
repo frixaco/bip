@@ -1,7 +1,7 @@
 import { Image, Text, View, computed, effect, keymap, resource, signal, untracked } from "nsh";
 import { Bip, type ResultRow } from "bip-native";
 import { providerResults } from "../features/extensions";
-import { cardActions } from "../state/cards";
+import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
 import { fileRevision, message, profile, save, widgets } from "../state/profile";
 import { ActionPanel, Footer, Results, type CommandRef } from "../ui";
@@ -87,9 +87,9 @@ export function Search(p: {
     return matches().concat(hits, suggestions());
   });
   const selected = computed(() => rows().find(r => r.id === highlight()) ?? rows()[0]);
-  let press: (id: string) => void;
+  let controls: (id: string) => CardAction[];
   const widget = computed(() => cards().flat()[card()] ? cardActions(cards(), card(), card.set,
-    id => press(id), () => p.settings("widgets")) : undefined);
+    controls, () => p.settings("widgets")) : undefined);
   const choices = computed(() => {
     const items = widget();
     if (items) return items;
@@ -190,7 +190,7 @@ export function Search(p: {
       <If when={browse() ? selected() : undefined}>{row => <Preview row={row()} query={p.query} hidden={p.hidden} />}</If>
       <View class="absolute inset-x-0 top-[60px]">
         <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()} connect={!!profile()?.values.launcher?.usage}
-          hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={open => press = open} />
+          hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
       </View>
     </View>
     <Footer primary={choices()[0]?.label} onRun={() => run(selected())} onActions={toggle}

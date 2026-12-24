@@ -3,16 +3,16 @@ import { save } from "./profile";
 const name = (card: string) => card.slice(0, card.lastIndexOf(":"));
 const span = (card: string) => Number(card.slice(card.lastIndexOf(":") + 1));
 
+export type CardAction = { id: string; label: string; shortcut?: string; run: () => void };
+
 // Keep every row at twelve columns, including at the ends of a resize.
 export function cardActions(layout: string[][], index: number, select: (index: number) => void,
-  press: (id: string) => void, settings: () => void) {
+  controls: (id: string) => CardAction[], settings: () => void) {
   const y = index < layout[0].length ? 0 : 1;
   const x = index - (y ? layout[0].length : 0);
   const row = layout[y];
   const id = name(row[x]);
-  const actions: { id: string; label: string; shortcut?: string; run: () => void }[] = [
-    { id: "open", label: "Open Widget", shortcut: "enter", run: () => press(id) },
-  ];
+  const actions = controls(id);
   function add(action: string, label: string, shortcut: string | undefined, rows: string[][], next: number) {
     actions.push({ id: action, label, shortcut, run: async () => {
       await save("launcher", "widgets", rows);

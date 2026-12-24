@@ -80,7 +80,15 @@ test("the widget and search action menus follow keyboard focus", async () => {
   await app.waitFor("Suggestions");
   await app.waitFor("id:widget-now-playing");
   await app.keyboard.press("up");
+  await app.keyboard.press("right");
   await app.keyboard.press("mod+k");
+  await app.waitFor("Refresh Now Playing");
+  await app.type("id:action-panel", "refresh");
+  await app.keyboard.press("enter");
+  await app.keyboard.press("left");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("Set Up AI Limits");
+  expect(app.texts()).not.toContain("Refresh Now Playing");
   await app.waitFor("Make Larger");
   expect(app.texts()).not.toContain("Show in Finder");
   await app.keyboard.press("escape");
