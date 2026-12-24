@@ -1,14 +1,14 @@
-name = "tally"
-title = "Tally"
+name = "{{name}}"
+title = "{{title}}"
 api = "1"
 
 [[command]]
 id = "show"
-title = "Open Tally"
+title = "Open {{title}}"
 mode = "view"
-entry = "Tally.tsx"
+entry = "View.tsx"
 
 [[widget]]
-id = "count"
+id = "card"
 entry = "Card.tsx"
 surfaces = ["launcher", "island"]

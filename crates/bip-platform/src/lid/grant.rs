@@ -11,7 +11,7 @@ const DIR: &str = "/private/etc/sudoers.d";
 const PMSET: &str = "/usr/bin/pmset";
 
 fn path(uid: u32) -> String {
-    format!("{DIR}/bip-prototype-lid-{uid}")
+    format!("{DIR}/bip-lid-{uid}")
 }
 
 fn rule(uid: u32) -> String {

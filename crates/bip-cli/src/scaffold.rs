@@ -4,9 +4,27 @@ use std::{
     path::Path,
 };
 
-const MANIFEST: &str = include_str!("../../../extensions/tally/extension.toml");
-const CARD: &str = include_str!("../../../extensions/tally/Card.tsx");
-const VIEW: &str = include_str!("../../../extensions/tally/Tally.tsx");
+const MANIFEST: &str = include_str!("template/extension.toml");
+const CARD: &str = include_str!("template/Card.tsx");
+const VIEW: &str = include_str!("template/View.tsx");
+
+fn render(template: &str, name: &str) -> String {
+    let title: String = name
+        .split(['-', '_'])
+        .filter(|s| !s.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    template
+        .replace("{{name}}", name)
+        .replace("{{title}}", if title.is_empty() { name } else { &title })
+}
 
 fn write(dir: &Path, name: &str, sdk: &Path) -> io::Result<()> {
     let config = serde_json::json!({
@@ -25,20 +43,14 @@ fn write(dir: &Path, name: &str, sdk: &Path) -> io::Result<()> {
         fs::File::create_new(dir.join(path))?.write_all(contents.as_bytes())
     };
     file("tsconfig.json", &serde_json::to_string_pretty(&config)?)?;
-    file("Card.tsx", &CARD.replace("Tally", name))?;
-    file("Tally.tsx", VIEW)?;
-    file(
-        "extension.toml",
-        &MANIFEST
-            .replace("\"tally\"", &format!("\"{name}\""))
-            .replace("title = \"Tally\"", &format!("title = \"{name}\""))
-            .replace("Open Tally", &format!("Open {name}")),
-    )
+    file("Card.tsx", &render(CARD, name))?;
+    file("View.tsx", &render(VIEW, name))?;
+    file("extension.toml", &render(MANIFEST, name))
 }
 
 pub fn create(name: &str) -> Result<(), String> {
-    if name == "tally" || !bip_core::extensions::valid_key(name) {
-        return Err("Use 1–64 lowercase letters, digits, - or _. Tally is built in.".into());
+    if !bip_core::extensions::valid_key(name) {
+        return Err("Use 1–64 lowercase letters, digits, - or _.".into());
     }
     let sdk = env::current_exe()
         .map_err(|e| e.to_string())?
@@ -53,7 +65,7 @@ pub fn create(name: &str) -> Result<(), String> {
     }
     let root = env::var_os("BIP_CONFIG_DIR")
         .map(Into::into)
-        .or_else(|| env::home_dir().map(|p| p.join(".config/bip-prototype")))
+        .or_else(|| env::home_dir().map(|p| p.join(".config/bip")))
         .ok_or("No configuration folder")?;
     write(&root.join("extensions").join(name), name, &sdk).map_err(|e| e.to_string())
 }
@@ -69,7 +81,7 @@ mod tests {
         write(&dir, "my-count", temp.path()).unwrap();
         let manifest = fs::read_to_string(dir.join("extension.toml")).unwrap();
         assert!(manifest.contains("name = \"my-count\""));
-        assert!(manifest.contains("Open my-count"));
+        assert!(manifest.contains("Open My Count"));
         fs::write(dir.join("Card.tsx"), "edited").unwrap();
         assert!(write(&dir, "my-count", temp.path()).is_err());
         assert_eq!(fs::read_to_string(dir.join("Card.tsx")).unwrap(), "edited");

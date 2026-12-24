@@ -1,5 +1,5 @@
 //! The merged document contains only explicit settings. Defaults belong to the
-//! consumers; in particular, an empty prototype profile must not index `~`.
+//! consumers; an empty profile must not index `~` unexpectedly.
 mod schema;
 mod settings;
 mod watch;

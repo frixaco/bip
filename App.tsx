@@ -157,7 +157,7 @@ function App(p: { interactive: boolean }) {
 
   // An NSPanel can take the real keyboard even in a background-only AppKit host.
   return <>
-    <Window id="main" title="Bip Prototype" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false} transparent shadow
+    <Window id="main" title="Bip" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false} transparent shadow
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
       onFocusChange={({ focused }) => { if (!focused && visible()) hide(); }}>

@@ -30,12 +30,12 @@ pub trait LidSession: Send {
 
 impl LidControl for Mac {
     fn recover_lid(&self, data: &Path) -> Result<bool, String> {
-        let can_lock = guard::prototype_profile() && data == self.prototype_data()?;
+        let can_lock = guard::default_profile() && data == self.data_dir()?;
         if !journal::pending(data, can_lock)? {
             return Ok(false);
         }
         if !can_lock {
-            return Err("Use the Bip prototype profile to restore lid sleep".into());
+            return Err("Use the default Bip profile to restore lid sleep".into());
         }
         recover(&mut journal::Journal::lock(data, true)?)
     }
@@ -50,7 +50,7 @@ impl LidControl for Mac {
     }
 
     fn enable_lid(&self, data: &Path) -> Result<Box<dyn LidSession>, String> {
-        if data != self.prototype_data()? || !self.lid_ready() {
+        if data != self.data_dir()? || !self.lid_ready() {
             return Err("Closed-lid mode needs Bip’s own administrator rule".into());
         }
         guard::start(data)

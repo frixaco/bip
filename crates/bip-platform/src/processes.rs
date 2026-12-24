@@ -24,7 +24,7 @@ use std::{
 };
 
 pub trait LocalSocket {
-    fn prototype_data(&self) -> Result<PathBuf, String>;
+    fn data_dir(&self) -> Result<PathBuf, String>;
     fn listen(
         &self,
         data: &Path,
@@ -99,13 +99,13 @@ fn private_stream(stream: UnixStream, timeout: u64) -> io::Result<UnixStream> {
 }
 
 impl LocalSocket for Mac {
-    fn prototype_data(&self) -> Result<PathBuf, String> {
+    fn data_dir(&self) -> Result<PathBuf, String> {
         if let Some(data) = std::env::var_os("BIP_DATA_DIR") {
             return Ok(data.into());
         }
         Ok(std::env::home_dir()
             .ok_or("Home folder unavailable")?
-            .join("Library/Application Support/com.frixaco.bip.prototype"))
+            .join("Library/Application Support/com.frixaco.bip"))
     }
 
     fn listen(

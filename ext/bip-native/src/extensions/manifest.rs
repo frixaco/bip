@@ -6,11 +6,6 @@ use cap_std::{ambient_authority, fs::Dir};
 use serde::Deserialize;
 use std::{collections::HashSet, io::Read, path::PathBuf};
 
-const BUILTIN: &str = "tally";
-const MANIFEST: &str = include_str!("../../../../extensions/tally/extension.toml");
-const ENTRY: &str = include_str!("../../../../extensions/tally/Tally.tsx");
-const CARD: &str = include_str!("../../../../extensions/tally/Card.tsx");
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -89,9 +84,7 @@ fn parse(name: &str, source: &str) -> Result<Manifest, String> {
         return Err(format!("Unsupported API {}; expected 1", manifest.api));
     }
     if manifest.access.is_some() {
-        return Err(
-            "[access] needs approval; this prototype runs only permission-free entries".into(),
-        );
+        return Err("[access] requires explicit approval, which is not yet supported".into());
     }
     if !slug(name)
         || manifest.name != name
@@ -148,7 +141,7 @@ fn parse(name: &str, source: &str) -> Result<Manifest, String> {
 pub(super) fn root() -> Result<PathBuf, String> {
     std::env::var_os("BIP_CONFIG_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".config/bip-prototype")))
+        .or_else(|| std::env::home_dir().map(|home| home.join(".config/bip")))
         .map(|config| config.join("extensions"))
         .ok_or_else(|| "Config folder unavailable".into())
 }
@@ -168,15 +161,12 @@ pub(super) fn read(dir: &Dir, path: &str) -> Result<String, String> {
     Ok(text)
 }
 
-fn manifest(dir: Option<&Dir>, name: &str) -> Result<Manifest, String> {
-    let text = match dir {
-        Some(dir) => read(dir, "extension.toml")?,
-        None => MANIFEST.to_owned(),
-    };
+fn manifest(dir: &Dir, name: &str) -> Result<Manifest, String> {
+    let text = read(dir, "extension.toml")?;
     parse(name, &text).map_err(|e| format!("extension.toml: {e}"))
 }
 
-fn info(name: &str, dir: Option<&Dir>) -> ExtensionInfo {
+fn info(name: &str, dir: &Dir) -> ExtensionInfo {
     let mut row = ExtensionInfo {
         name: name.into(),
         title: name.into(),
@@ -218,10 +208,10 @@ fn info(name: &str, dir: Option<&Dir>) -> ExtensionInfo {
     row
 }
 
-// A broken configuration must not prevent the palette or bundled commands
+// A broken configuration must not prevent the palette or built-in commands
 // from starting. Return the error in Manage Extensions, not to Bip.start.
 pub(super) fn list(path: &std::path::Path) -> Vec<ExtensionInfo> {
-    let mut rows = vec![info(BUILTIN, None)];
+    let mut rows = Vec::new();
     if let Err(error) = scan(path, &mut rows) {
         rows.push(ExtensionInfo {
             title: "Extensions folder".into(),
@@ -245,19 +235,15 @@ fn scan(path: &std::path::Path, rows: &mut Vec<ExtensionInfo>) -> std::io::Resul
             continue;
         };
         if entry.file_type()?.is_dir() {
-            if name == BUILTIN {
-                rows[0].error = Some("The name tally is reserved for the bundled extension".into());
-            } else {
-                rows.push(match entry.open_dir() {
-                    Ok(dir) => info(name, Some(&dir)),
-                    Err(error) => ExtensionInfo {
-                        name: name.into(),
-                        title: name.into(),
-                        error: Some(error.to_string()),
-                        ..Default::default()
-                    },
-                });
-            }
+            rows.push(match entry.open_dir() {
+                Ok(dir) => info(name, &dir),
+                Err(error) => ExtensionInfo {
+                    name: name.into(),
+                    title: name.into(),
+                    error: Some(error.to_string()),
+                    ..Default::default()
+                },
+            });
         }
     }
     Ok(())
@@ -272,16 +258,12 @@ pub(super) fn source(
     if !slug(name) || !slug(id) || status(name).disabled {
         return Err("Extension unavailable".into());
     }
-    let dir = if name == BUILTIN {
-        None
-    } else {
-        let root = Dir::open_ambient_dir(root, ambient_authority()).map_err(|e| e.to_string())?;
-        if !root.symlink_metadata(name).is_ok_and(|m| m.is_dir()) {
-            return Err("Extension folder unavailable".into());
-        }
-        Some(root.open_dir(name).map_err(|e| e.to_string())?)
-    };
-    let manifest = manifest(dir.as_ref(), name)?;
+    let root = Dir::open_ambient_dir(root, ambient_authority()).map_err(|e| e.to_string())?;
+    if !root.symlink_metadata(name).is_ok_and(|m| m.is_dir()) {
+        return Err("Extension folder unavailable".into());
+    }
+    let dir = root.open_dir(name).map_err(|e| e.to_string())?;
+    let manifest = manifest(&dir, name)?;
     let entry = match surface {
         "search" if id == "search" => manifest.search.ok_or("Unknown search provider")?.entry,
         "background" => manifest
@@ -308,10 +290,6 @@ pub(super) fn source(
                 .entry
         }
     };
-    let source = match &dir {
-        Some(dir) => read(dir, &entry)?,
-        None if entry == "Card.tsx" => CARD.into(),
-        None => ENTRY.into(),
-    };
-    modules::load(dir, entry, source)
+    let source = read(&dir, &entry)?;
+    modules::load(Some(dir), entry, source)
 }

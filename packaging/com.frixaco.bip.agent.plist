@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.frixaco.bip.prototype.agent</string>
+    <string>com.frixaco.bip.agent</string>
     <key>BundleProgram</key>
-    <string>Contents/MacOS/BipPrototype</string>
+    <string>Contents/MacOS/Bip</string>
     <key>ProgramArguments</key>
-    <array><string>BipPrototype</string></array>
+    <array><string>Bip</string></array>
     <key>EnvironmentVariables</key>
     <dict>
         <key>BIP_LAUNCH_AGENT</key>

@@ -88,7 +88,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         ),
         _ => {
             let request = request(args)?;
-            let result = ipc::call(&Mac, &Mac.prototype_data()?, &request)?;
+            let result = ipc::call(&Mac, &Mac.data_dir()?, &request)?;
             if !result.is_null() {
                 println!("{result}");
             }

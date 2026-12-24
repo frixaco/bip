@@ -10,7 +10,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-pub(super) fn prototype_profile() -> bool {
+pub(super) fn default_profile() -> bool {
     !cfg!(test)
         && env::var_os("BIP_DATA_DIR").is_none()
         && env::var_os("BIP_CONFIG_DIR").is_none()
@@ -25,7 +25,7 @@ fn sibling(exe: &Path) -> Option<PathBuf> {
 }
 
 pub(super) fn helper() -> Result<PathBuf, String> {
-    if prototype_profile()
+    if default_profile()
         && Mac.interactive()
         && let Ok(exe) = env::current_exe()
         && let Some(path) = sibling(&exe)
@@ -52,12 +52,12 @@ fn parent_is_app() -> bool {
 pub fn run_guard() -> Result<(), String> {
     // SAFETY: setsid affects only this helper. Never acknowledge readiness in
     // the app's launchd process group or without the exclusive journal lock.
-    if !prototype_profile() || !parent_is_app() || unsafe { libc::setsid() } < 0 {
+    if !default_profile() || !parent_is_app() || unsafe { libc::setsid() } < 0 {
         return Err("Could not start an independent Bip lid guard".into());
     }
     let mut out = io::stdout().lock();
     let result = (|| {
-        let mut host = Journal::lock(&Mac.prototype_data()?, false)?;
+        let mut host = Journal::lock(&Mac.data_dir()?, false)?;
         if Mac.observe(&[])?.competing {
             return Err("Quit Vorssaint before using Bip’s closed-lid mode".into());
         }

@@ -2,7 +2,7 @@
 
 Bip is a Rust kernel that owns every OS integration and stays up, with a front end that can reload at any moment. On macOS and Windows the two are one process, and the front end is TSX on [NSH](https://nsh.dev). Extensions are full NSH apps that load straight from `~/.config/bip`, each surface in its own engine, so you can write a widget, save the file, and see it change without restarting anything. On Linux the same kernel runs as a daemon and [Quickshell](https://quickshell.org) draws the UI in QML, because NSH cannot make a launcher window there. macOS is the first target, Windows the second and Linux the third, starting with Hyprland and Omarchy. The [decisions at the end of this document](#decisions-you-made) are settled.
 
-Bip replaces three apps you run today: Tinycast (launcher, hotkeys, clipboard, calculator), Vorssaint (keep awake, cleaning mode, volume mixer) and your own FinderTab. This document describes the target architecture. The [local Mac prototype](../README.md#try-the-mac-prototype) uses NSH 0.10.1, customizable hotkeys in `[hotkeys]` and a separate profile. You choose the folders it searches in Settings. The six spikes still have their own acceptance criteria.
+Bip replaces three apps you run today: Tinycast (launcher, hotkeys, clipboard, calculator), Vorssaint (keep awake, cleaning mode, volume mixer) and your own FinderTab. This document describes Bip's architecture and current macOS implementation on NSH 0.10.1 (`~/.config/bip`, customizable `[hotkeys]`, and opt-in file search folders in Settings).
 
 Three apps are the reference for how bip's features behave: [Tinycast](reference/tinycast.md), [Vorssaint](reference/vorssaint.md) and [Raycast](reference/raycast.md). Each file records where its windows sit, its keys and defaults, and how it works underneath. This document says what bip does, and it wins where the two differ.
 
@@ -300,7 +300,7 @@ Every other NSH capability stays off.
 
 An extension can import npm packages, which bip's bundler compiles in. The engine is QuickJS, not Node: NSH provides `buffer`, `crypto`, `fs/promises`, `net`, `os`, `path`, `process`, `url`, `websocket` and `zlib`, and a package that needs any other Node built-in does not load. Raycast extensions do not run in bip.
 
-The Mac prototype accepts static ES imports of `@bip/api`, relative files and installed packages inside the user extension's folder. Resolution runs before the guest's permissions apply, so even `package.json` lookups use a directory handle limited to that folder. Bip compiles the reachable modules into one in-memory bundle with named chunks. It does not yet expose Node built-ins to these packages or accept manifests requesting `[access]`.
+Currently, Bip accepts static ES imports of `@bip/api`, relative files and installed packages inside the user extension's folder. Resolution runs before the guest's permissions apply, so even `package.json` lookups use a directory handle limited to that folder. Bip compiles the reachable modules into one in-memory bundle with named chunks. It does not yet expose Node built-ins to these packages or accept manifests requesting `[access]`.
 
 An extension that needs something the API lacks ships a helper executable and talks to it over `spawn`. Extensions cannot load Rust at run time, because NSH compiles Rust modules into the app.
 
@@ -421,11 +421,11 @@ Bip reloads configuration when a file changes. It parses the whole set, validate
 
 Machine state never enters this folder. Clipboard history, usage ranking, the file index, extension storage and logs live in the OS data directory (`~/Library/Application Support/bip`, `%LOCALAPPDATA%\bip`, `$XDG_STATE_HOME/bip`), and secrets live in the OS keychain. Each store carries a schema version and migrates forward at launch. Setting up a new machine is cloning your dotfiles and launching bip. `bip config check` validates the files from a terminal or CI, and `bip config schema` prints a JSON Schema for editor completion.
 
-The local Mac prototype uses `~/.config/bip-prototype` and leaves the launcher shortcut customizable in `[hotkeys]` (for example, `"cmd+space" = "bip.toggle"`). `[aliases]` maps row ids to strings, `[hidden]` and `[favorites]` map them to booleans, and `[quicklinks]` maps site shortcuts to URL templates. These tables default to empty overrides. `clipboard.enabled` and `island.enabled` are booleans, both off until you opt in, so trying Bip alongside your existing utilities starts neither a clipboard recorder nor a second notch panel. `files.roots` starts empty until you choose Home or add a folder. The default widget row splits its twelve columns between AI limits and playback. A provider without access shows its connection state, never a made-up value.
+Bip reads `~/.config/bip` and leaves the launcher shortcut customizable in `[hotkeys]` (for example, `"cmd+space" = "bip.toggle"`). `[aliases]` maps row ids to strings, `[hidden]` and `[favorites]` map them to booleans, and `[quicklinks]` maps site shortcuts to URL templates. These tables default to empty overrides. `clipboard.enabled` and `island.enabled` are booleans, both off until you opt in, so starting Bip alongside your existing utilities starts neither a clipboard recorder nor a second notch panel. `files.roots` starts empty until you choose Home or add a folder. The default widget row splits its twelve columns between AI limits and playback. A provider without access shows its connection state, never a made-up value.
 
 `launcher.favorite_order` is an array of row ids. It defaults to empty, which leaves favorites in file order. Moving a favorite writes the order without moving settings between files. `launcher.usage` is a boolean, off until you enable the AI limits card's local provider connections. An empty URL disables a built-in quicklink.
 
-On the prototype, `island.agents` is a boolean, off until you choose to show Amp threads. `sounds.agents` defaults to true. The login agent is opt-in through the signed package's General settings. Its registration belongs to macOS, not to synced dotfiles. The host-specific filename uses the local name returned by `hostname` without a network lookup.
+`island.agents` is a boolean, off until you choose to show Amp threads. `sounds.agents` defaults to true. The login agent is opt-in through the signed package's General settings. Its registration belongs to macOS, not to synced dotfiles. The host-specific filename uses the local name returned by `hostname` without a network lookup.
 
 `island.media_keys` is a boolean, off by default. When enabled, Bip handles volume and brightness only with full Accessibility access, no conflicting key filter and a visible island. If access is missing, **Open Settings** in Dynamic Island settings takes you to the permission pane. Bip checks again when that window regains focus and at each press. A missing heartbeat returns the keys to macOS within 2.5 seconds. `island.widgets` is an array of extension widget IDs and defaults to empty.
 
@@ -612,7 +612,7 @@ An amount with no target, such as `100 usd`, is converted to the currency of you
 
 For a tip, Bip follows the owner's [Raycast examples](reference/raycast.md#calculator): `15% tip on $8` is the total, 9.20 USD. `15% of $8` is the tip alone. `split 3` divides the completed bill, including any tip or discount, before rounding. It keeps the original currency unless you request another. Pace uses decimal minutes per mile or kilometer, accepts minutes:seconds, and converts to and from speed. Musical notes use equal temperament with A4 at 440 Hz. `weeks left in this year` counts whole seven-day periods after today in the supplied time zone.
 
-In the Mac prototype, `今は今 in english` or `"good night" into french` asks for an inline translation. Site shortcuts and calculator answers take priority. The kernel recognizes the suffix, then uses Apple's installed translation models on a worker. No query goes to a web service. The translation replaces the pending row only while the request is current. Return copies it and ⌘Return pastes it. Translations stay out of calculator history. `tr` remains a separate, explicit web shortcut.
+On macOS, `今は今 in english` or `"good night" into french` asks for an inline translation. Site shortcuts and calculator answers take priority. The kernel recognizes the suffix, then uses Apple's installed translation models on a worker. No query goes to a web service. The translation replaces the pending row only while the request is current. Return copies it and ⌘Return pastes it. Translations stay out of calculator history. `tr` remains a separate, explicit web shortcut.
 
 The kernel fetches exchange rates at most once a day, caches them on disk so the last snapshot answers offline, and hands the table to the engine with each call. Fiat rates come from Frankfurter, an open-source service that needs no key and blends central banks' published rates. The European Central Bank's list alone would not do: it has about 30 currencies, and UZS and KZT are not among them. I called Frankfurter on 2026-12-21 and it returned USD to UZS, KZT, RUB and EUR.
 
@@ -666,7 +666,7 @@ On this Mac, the signed prototype held one idle-system assertion and added a dis
 
 The lid is different, because a power assertion does not cover it. Apple's documentation says the system "may still sleep for lid close", and the only mechanism the research found is `pmset disablesleep 1`, which needs root and switches sleep off for the whole system until it is switched back. Bip does what Vorssaint does: one admin prompt installs a sudoers rule that lets your user run exactly two commands, `pmset disablesleep 1` and `pmset disablesleep 0`, and bip checks the file with `visudo` before it trusts it. After that the toggle needs no password. The planned setup can prompt when you turn the switch on or start a session yourself. Until then an automatic session runs without closed-lid mode.
 
-In the Mac prototype only **Set Up…** in Keep Awake Settings can request this approval. Starting a timer, including from a hotkey, never prompts. When the prompt ends, Bip brings the same Settings window back to the front if the Keep Awake page is still open and visible. The packaged helper checks Bip's own rule before each change and restores sleep if the kernel exits or stops checking in for ten seconds.
+Currently, only **Set Up…** in Keep Awake Settings requests this approval. Starting a timer, including from a hotkey, never prompts. When the prompt ends, Bip brings the same Settings window back to the front if the Keep Awake page is still open and visible. The packaged helper checks Bip's own rule before each change and restores sleep if the kernel exits or stops checking in for ten seconds.
 
 With system sleep disabled the built-in display can stay lit inside the closed Mac. `display_off_when_lid_closed`, on by default, turns it off while the session keeps running, and opening the lid brings it back. Vorssaint has the same switch, off by default, and does it by setting the brightness to zero.
 
@@ -744,7 +744,7 @@ Bip takes over FinderTab's job and goes further. Every ⌘Tab opens bip's switch
 
 The keys stay FinderTab's: Tab and ⇧Tab or the arrow keys to move, Return or releasing ⌘ to switch, Escape to cancel, H to hide and Q to quit the selected app, and a click to pick. Clicking one picture goes to that window. The panel keeps its glass look and its ordering by most recent use. While another app holds Secure Input, bip gives ⌘Tab back to macOS, because an event tap sees no keys then.
 
-The [fourth spike](../spikes/4-switcher/README.md) chose a session event tap and ScreenCaptureKit on macOS 27.3.1. The native shortcut stayed enabled across ten physical presses and worked on the first press after a forced exit. The public capture API showed all four test windows, including one on another Space. How often macOS repeats its consent prompt remains unknown.
+The fourth spike chose a session event tap and ScreenCaptureKit on macOS 27.3.1. The native shortcut stayed enabled across ten physical presses and worked on the first press after a forced exit. The public capture API showed all four test windows, including one on another Space. How often macOS repeats its consent prompt remains unknown.
 
 **While the switcher is on and bip is running, ⌘Tab is bip's, and in every other case it is macOS's own.** The tap ends with its process. Bip never disables the symbolic shortcut. Without Screen Recording, the switcher shows app icons and window titles only.
 
@@ -789,7 +789,7 @@ The shelf holds references to the files you drop on the notch, not copies, and k
 
 To show volume and brightness itself, bip takes those keys with an event tap and makes the change, because otherwise macOS draws its own display as well. Without Accessibility, bip leaves the keys and the display to macOS.
 
-The Mac prototype checks for Vorssaint and competing filters before taking a key. If one appears later, the island's next one-second visibility check releases the tap and tells Settings why the keys are paused. The switch stays on. **Check Again** retries without changing the saved preference.
+Bip checks for Vorssaint and competing filters before taking a key. If one appears later, the island's next one-second visibility check releases the tap and tells Settings why the keys are paused. The switch stays on. **Check Again** retries without changing the saved preference.
 
 On macOS 27.3.1 the signed prototype handled nine synthetic system key presses. Independent readings confirmed steps of 1/16 for volume and brightness, 1/64 with ⇧⌥, and mute. A downstream observer saw both press and release without Bip's tap and neither with it. This run did not test the physical keyboard or record the system's own display.
 
@@ -828,7 +828,7 @@ Materials differ per OS, and bip accepts the difference. Until bip's own design 
 
 Bip is light or dark as the system is, and changes with it. Your `theme.toml` overrides tokens. NSH's `setTheme` replaces the whole theme, so bip merges your overrides over a copy of the built-in one and applies the result on reload. Extensions get the same controls through `ui` in `@bip/api`, and the API's runtime applies the same merged theme inside each extension engine, so a card you write matches the shell.
 
-In the prototype, the palette keeps a fixed size. Drag the left side of its footer to move it until the next time it opens. Bip Settings is an ordinary window so System Settings can come to the front. Drag its header or the empty space in the sidebar to move it. It remembers its position when reopened.
+The palette keeps a fixed size. Drag the left side of its footer to move it until the next time it opens. Bip Settings is an ordinary window so System Settings can come to the front. Drag its header or the empty space in the sidebar to move it. It remembers its position when reopened.
 
 Typing replaces cards with rows immediately, and arrow keys move selection without waiting on animation. Hover and selection change the background of a control in place. Files and history keep their list and preview side by side. Only the island grows and contracts; Reduce Motion skips that transition.
 
@@ -898,7 +898,7 @@ cargo build --release -p bip-cli     # Linux: the daemon. The QML is copied, not
 
 During development a TSX change reaches the screen in about 120 ms without a restart, by NSH's own number, and a Rust change rebuilds and restarts the app. On Linux, Quickshell reloads QML on save and only a daemon change needs a rebuild.
 
-`scripts/package out` stages the Mac prototype, adds the command-line helper and the opt-in launch agent, then signs and verifies the app. It uses the local signing identity in `BIP_SIGN_IDENTITY` for both the helper and the app, or ad hoc signatures by default. Local builds skip timestamping and notarization. The prototype has no lid guard. The full app needs two additional files that NSH cannot package directly:
+`scripts/package out` stages `Bip.app`, adds the command-line helper (which also acts as the lid guard) and the opt-in launch agent, then signs and verifies the app. It uses the local signing identity in `BIP_SIGN_IDENTITY` for both the helper and the app, or ad hoc signatures by default. Local builds skip timestamping and notarization. Packaging adds two files that NSH cannot package directly:
 
 1. Run `nsh package --target macos --sign "<identity>"`.
 2. Copy the `bip` command, which is also the lid guard, to `Contents/Helpers/bip`, and the launchd agent's plist to `Contents/Library/LaunchAgents/`. The command cannot go in `Contents/MacOS`, because Mac disks ignore case by default and `bip` would be the same file as the app's own `Bip`.

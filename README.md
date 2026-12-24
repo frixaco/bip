@@ -4,21 +4,21 @@ Bip is a personal tool. I build it for my own daily use first and publish it so 
 
 It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You open it with a hotkey and type a few letters to launch an app, find a file, do some math, paste from clipboard history or run one of your scripts. Around the launcher it brings the small tools people (mostly, devs) usually install one by one: keep awake, a per-app volume mixer, cleaning mode, an app switcher and a dynamic island. You extend it with widgets written in TSX that change on screen as you save the file.
 
-The `prototype` branch runs the [Mac prototype](docs/DESIGN.md) on Apple silicon. The roadmap below describes the full app.
+`main` builds and runs Bip on Apple silicon macOS. The roadmap below tracks the full cross-platform plan.
 
-## Try the Mac prototype
+## Build and run on macOS
 
-With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The first run downloads the pinned NSH 0.10.1 SDK into `target/`. For a local, ad hoc signed app with the `bip` command and optional login agent, run `scripts/package out` in the repository root, then `open "out/Bip Prototype.app"`. Pick a fresh output folder for each build. Run one copy at a time.
+With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The first run downloads the pinned NSH 0.10.1 SDK into `target/`. For a local signed app with the `bip` command and optional login agent, run `scripts/package out` in the repository root, then `open "out/Bip.app"`. Pick a fresh output folder for each build and run one copy at a time.
 
 For the same signing identity across local builds, set `BIP_SIGN_IDENTITY` to the name or fingerprint of your Developer ID Application certificate when running `scripts/package`. The script signs the helper and app locally, without requesting a timestamp or notarization.
 
-Bind `bip.toggle` in **Settings → Hotkeys** (or `[hotkeys]` in `~/.config/bip-prototype/config.toml`) to toggle the palette with any global shortcut. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
+Bind `bip.toggle` in **Settings → Hotkeys** (or `[hotkeys]` in `~/.config/bip/config.toml`) to toggle the palette with any global shortcut. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
 
 Try a control name like `low power mode` or `screen saver`. Bip shows the matching control beside its System Settings pane when macOS supplies that title. Return opens the pane. Type `lock screen settings` to open the pane instead of locking the Mac. For Bip's own preferences, try `Widget Settings`, `File Search Settings` or `Clipboard Settings`.
 
 Press ⌘, for Bip Settings. Drag the header or empty sidebar space to move it. Settings remembers its position. To move the palette, drag the left side of its footer.
 
-In Widgets, enable Tally, close Settings, then use ↑ and the arrow keys to reach the card. Press Return to count, then search for `Open Tally`. The [example extension](extensions/README.md) shares its count between views. Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
+Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
 
 Try `15% tip on $8` for the total or `25% off $75 split 3` for each person's share. Bip also understands `7 min/mile to min/km`, `c4 to hz` and `weeks left in this year`. To translate with installed Mac languages, type `今は今 in english` or `"good night" into french`. Return copies the answer and ⌘Return pastes it.
 
@@ -26,11 +26,11 @@ With a widget selected, use ⌘K to resize it, move it or hide all widgets. To r
 
 Turn on **Read AI limits** in Widgets to see Codex and Antigravity side by side. Sign in to `codex` and `agy` first. The rings show usage, including Antigravity's five-hour and weekly Gemini limits. Press ⌘1 for Codex or ⌘2 for Antigravity while the card is visible.
 
-Widgets and search providers in your [own extension](extensions/README.md#share-code-between-entries) can import shared files and ES modules installed in that extension's folder. The prototype accepts permission-free extensions only.
+Widgets and search providers in your [own extension](extensions/README.md#share-code-between-entries) can import shared files and ES modules installed in that extension's folder. Permissioned `[access]` manifests require an approval flow that is not wired yet.
 
-Put executable scripts in `~/.config/bip-prototype/commands/`. Give each a `# bip.title = My Command` header. Use `# bip.argument = Project` to ask for a value, and `# bip.mode = output` for live output or `# bip.mode = hud` to show just the last line. The default is silent.
+Put executable scripts in `~/.config/bip/commands/`. Give each a `# bip.title = My Command` header. Use `# bip.argument = Project` to ask for a value, and `# bip.mode = output` for live output or `# bip.mode = hud` to show just the last line. The default is silent.
 
-In File Search, add Home or enter individual folder paths. From the third character, up to five files and folders appear below apps. Open `Search Files` for a longer list and a preview. Return reveals the item in Finder, ⌘Return opens it, and ⇧⌘. toggles hidden items for this search. You can also edit `~/.config/bip-prototype/config.toml` while Bip runs:
+In File Search, add Home or enter individual folder paths. From the third character, up to five files and folders appear below apps. Open `Search Files` for a longer list and a preview. Return reveals the item in Finder, ⌘Return opens it, and ⇧⌘. toggles hidden items for this search. You can also edit `~/.config/bip/config.toml` while Bip runs:
 
 ```toml
 [files]
@@ -40,27 +40,27 @@ enter = "open" # swap Return and ⌘Return
 
 The first search builds a filename index in the background. Later searches use a saved snapshot and follow changes on disk. The scanner skips app packages, photo libraries, caches and `node_modules`. macOS may restrict which folders it can see. `BIP_CONFIG_DIR` and `BIP_DATA_DIR` override the config and local data folders. Either override disables login registration.
 
-For media keys, put the signed **Bip Prototype.app** in `~/Applications` before opening it. In Bip, press ⌘, and select **Dynamic Island**. Turn on **Show Dynamic Island** and **Volume and brightness keys**.
+For media keys, put the signed **Bip.app** in `~/Applications` before opening it. In Bip, press ⌘, and select **Dynamic Island**. Turn on **Show Dynamic Island** and **Volume and brightness keys**.
 
 Bip releases the keys when Vorssaint starts and shows **Paused** beside the switch. To use Bip's controls again, wait until you can safely end any active session, quit Vorssaint and click **Check Again**. If Bip shows **Open Settings**, click it to open **System & App Protection Override** on macOS 27.3 or later, or **Accessibility** on older versions.
 
-On macOS 27.3, click **+**, search **This Mac** for **Bip Prototype**, and double-click the app icon. If the filename is grey or several builds appear, **Show Bip in Finder** in Bip Settings reveals the running copy. Review [what full control allows](https://support.apple.com/en-us/149699) before choosing **Override System Protections**. **Choose Apps** grants limited access, which leaves the keys with macOS. Bip checks for approval automatically. An ad hoc rebuild can invalidate an earlier grant.
+On macOS 27.3, click **+**, search **This Mac** for **Bip**, and double-click the app icon. If the filename is grey or several builds appear, **Show Bip in Finder** in Bip Settings reveals the running copy. Review [what full control allows](https://support.apple.com/en-us/149699) before choosing **Override System Protections**. **Choose Apps** grants limited access, which leaves the keys with macOS. Bip checks for approval automatically. An ad hoc rebuild can invalidate an earlier grant.
 
 Restart, Shut Down, Log Out, Empty Trash and Quit All Applications ask for confirmation, including from a hotkey. Escape cancels. If you set `[actions].confirm`, your list replaces the defaults. Test these actions only in a disposable macOS VM.
 
 Type `keep awake 2h`, `keep awake until 18:30`, `keep awake extend 30m` or `Stop Keep Awake`. The packaged command supports the same controls, for example `bip keep-awake status`. In **Keep Awake Settings**, automatic sessions start on power or an external display by default. Stopping one suppresses it until the conditions clear. When a manual timer expires, automatic conditions can keep the Mac awake. If you already have a custom widget layout, add **Keep Awake** in **Widgets**.
 
-Ordinary sessions need no administrator access. **Set Up…** for closed-lid mode is experimental: it installs a per-user rule for the two `pmset disablesleep` commands. Test setup only in a disposable VM. An alternate config or data directory disables setup.
+Ordinary sessions need no administrator access. **Set Up…** for closed-lid mode installs a per-user sudoers rule for the two `pmset disablesleep` commands. An alternate config or data directory disables setup.
 
-Look for **Active now** beside **Keep awake with the lid closed** before closing the lid. The switch alone means the mode is available for sessions. After a crash, Bip restores sleep and leaves closed-lid mode off until you start a session yourself or choose **Enable Again…**. The [hardware test](docs/DESIGN.md#keep-awake-matches-vorssaint-and-closed-lid-mode-costs-one-admin-prompt) covered a MacBook on power with no external display.
+Look for **Active now** beside **Keep awake with the lid closed** before closing the lid. The switch alone means the mode is available for sessions. After a crash, Bip restores sleep and leaves closed-lid mode off until you start a session yourself or choose **Enable Again…**.
 
-Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The [signed switcher test](spikes/4-switcher/README.md) found that a session tap can intercept ⌘Tab without disabling the macOS shortcut. The prototype has no signed update feed.
+Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before using their features. Automatic updates are not wired to a signed release feed yet.
 
 Quit FinderTab and enable **Settings → App Switcher → Use ⌘Tab**. Full Accessibility is required. Screen Recording is optional: without it Bip shows icons and titles. Hold ⌘ and use Tab, Shift-Tab or arrows to choose an app. Release ⌘ or press Return to switch, Escape to cancel, H to hide or Q to quit. Click a window to focus it. Extension access to window titles and focus is off by default and granted separately on this page.
 
 ## Features
 
-These are the planned milestones, including work beyond the prototype.
+These are the planned milestones for Bip across all platforms.
 
 | Feature | What you get | Milestone |
 | --- | --- | --- |

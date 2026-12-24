@@ -47,7 +47,7 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
     Some(
         Bundle::source("import '@bip/module/0';".into())
             .with_chunks(chunks)
-            .with_app_id(Some(&format!("com.frixaco.bip.prototype.ext.{name}")))
+            .with_app_id(Some(&format!("com.frixaco.bip.ext.{name}")))
             .with_policy(Policy {
                 harden: true,
                 declared: Some(grants.clone()),

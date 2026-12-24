@@ -2,15 +2,44 @@ use super::{Extensions, manifest, modules, runtime};
 use nsh_engine::{Bundle, EngineConfig};
 use nsh_testing::Headless;
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::fs;
+
+const SAMPLE_MANIFEST: &str = r#"name = "fixture"
+title = "Fixture"
+api = "1"
+
+[[command]]
+id = "show"
+title = "Open Fixture"
+mode = "view"
+entry = "View.tsx"
+
+[[widget]]
+id = "count"
+entry = "Card.tsx"
+surfaces = ["launcher", "island"]
+"#;
+
+const COUNTER_VIEW: &str = r#"import { bip, Button, mount, Text, View } from "@bip/api";
+function Counter() {
+  const count = bip.state<number>("count", 0);
+  return (
+    <View>
+      <Text>{count()}</Text>
+      <Button onPress={() => count.set(0)}><Text>Reset</Text></Button>
+      <Button onPress={() => count.set(count() + 1)}><Text>Add one</Text></Button>
+    </View>
+  );
+}
+mount(Counter);
+"#;
 
 #[test]
 fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("fixture");
     fs::create_dir(&dir).unwrap();
-    let manifest =
-        include_str!("../../../../extensions/tally/extension.toml").replace("tally", "fixture");
+    let manifest = SAMPLE_MANIFEST.to_string();
     let scan = |toml: &str| {
         fs::write(dir.join("extension.toml"), toml).unwrap();
         manifest::list(root.path())
@@ -42,7 +71,6 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
     }
     assert!(!scan(&jobs.replace("Search.ts", "../Search.ts")).enabled);
     let bad_root = manifest::list(&dir.join("extension.toml"));
-    assert!(bad_root.iter().any(|r| r.name == "tally" && r.enabled));
     assert!(bad_root.iter().any(|r| r.error.is_some() && !r.enabled));
     assert!(scan("name = [").error.unwrap().contains("line 1"));
     assert!(
@@ -58,13 +86,13 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
             .contains("approval")
     );
     assert!(
-        scan(&manifest.replace("Tally.tsx", "../escape.tsx"))
+        scan(&manifest.replace("View.tsx", "../escape.tsx"))
             .commands
             .is_empty()
     );
     scan(&manifest);
     fs::write(root.path().join("outside.tsx"), "outside").unwrap();
-    std::os::unix::fs::symlink("../outside.tsx", dir.join("Tally.tsx")).unwrap();
+    std::os::unix::fs::symlink("../outside.tsx", dir.join("View.tsx")).unwrap();
     assert!(manifest::source(root.path(), "fixture", "show", "ext").is_err());
     Extensions::set_enabled("fixture".into(), false);
     assert!(!scan(&manifest).enabled);
@@ -80,11 +108,11 @@ fn a_view_can_import_local_modules_and_installed_esm_within_its_own_folder() {
     fs::create_dir(dir.join("src")).unwrap();
     fs::write(
         dir.join("extension.toml"),
-        include_str!("../../../../extensions/tally/extension.toml").replace("tally", "reader"),
+        SAMPLE_MANIFEST.replace("fixture", "reader"),
     )
     .unwrap();
     fs::write(
-        dir.join("Tally.tsx"),
+        dir.join("View.tsx"),
         r#"import { mount, Text } from '@bip/api';
         import { label } from './src/message';
         mount(() => <Text>{label}</Text>);"#,
@@ -147,8 +175,8 @@ fn a_view_can_import_local_modules_and_installed_esm_within_its_own_folder() {
         "other",
         "leak",
     ] {
-        fs::write(dir.join("Tally.tsx"), format!("import '{import}'")).unwrap();
-        assert!(compile().unwrap_err().contains("Tally.tsx:1:"));
+        fs::write(dir.join("View.tsx"), format!("import '{import}'")).unwrap();
+        assert!(compile().unwrap_err().contains("View.tsx:1:"));
     }
 }
 
@@ -171,7 +199,7 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
             .unwrap_err()
             .contains("App.tsx:2:")
     );
-    let bundle = tally("guest");
+    let bundle = counter_bundle("guest");
     assert!(bundle.policy.harden);
     let access = bundle.policy.access();
     assert_eq!(
@@ -284,8 +312,8 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
     Extensions::set_enabled("probe".into(), true);
 }
 
-fn tally(scope: &str) -> Bundle {
-    let sources = manifest::source(Path::new("."), "tally", "show", "ext").unwrap();
+fn counter_bundle(scope: &str) -> Bundle {
+    let sources = modules::load(None, "View.tsx".into(), COUNTER_VIEW.into()).unwrap();
     let program = runtime::compile(&sources).unwrap();
     runtime::bundle(scope, &program).unwrap()
 }
@@ -300,8 +328,8 @@ fn start(scope: &str, bundle: Bundle) -> Headless {
 }
 
 #[test]
-fn tally_survives_engine_replacement_and_updates_only_its_own_peers() {
-    let counter = |scope| start(scope, tally(scope));
+fn extension_state_survives_engine_replacement_and_updates_only_its_own_peers() {
+    let counter = |scope| start(scope, counter_bundle(scope));
     let mut first = counter("same");
     let mut peer = counter("same");
     let mut other = counter("different");

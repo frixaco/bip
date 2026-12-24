@@ -44,8 +44,10 @@ The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab
 
 ## Commands
 
-On the local prototype branch, `scripts/nsh` fetches the pinned Apple silicon SDK into `target/`. Use it in place of the global `nsh`.
+`scripts/nsh` fetches the pinned Apple silicon SDK (v0.10.1) into `target/`. Use it in place of a global `nsh`.
 
-- `scripts/nsh run` opens the prototype. Its toggle shortcut is configured in `[hotkeys]` (`bip.toggle`).
+- `scripts/nsh run` opens Bip locally. Its toggle shortcut is configured in `[hotkeys]` (`bip.toggle`).
+- `scripts/check-boundaries` enforces the crate, styling, and OS-isolation rules above.
 - `cargo test --workspace` runs the Rust tests. `scripts/nsh check` checks the bridge and TSX, and `scripts/nsh build` bundles the UI.
 - `scripts/nsh test tests/Palette.test.tsx` runs the UI tests. Add `--target macos --headless` for AppKit rendering.
+- `scripts/package out` builds, adds `Contents/Helpers/bip` and the launch agent, signs (`BIP_SIGN_IDENTITY` or ad hoc), and verifies `out/Bip.app`.

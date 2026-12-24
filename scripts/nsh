@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 
-# Keep the prototype's SDK separate from the user's NSH installation.
+# Keep Bip's pinned SDK separate from any global NSH installation.
 version=0.10.1
 sdk="$(dirname "$0")/../target/nsh-$version"
 if [ ! -x "$sdk/bin/nsh" ]; then
   if [ "$(uname -sm)" != 'Darwin arm64' ]; then
-    echo 'The prototype needs an Apple silicon Mac.' >&2
+    echo 'Bip currently requires an Apple silicon Mac.' >&2
     exit 1
   fi
   mkdir -p "$sdk"

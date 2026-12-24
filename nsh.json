@@ -1,6 +1,6 @@
 {
-  "name": "Bip Prototype",
-  "id": "com.frixaco.bip.prototype",
+  "name": "Bip",
+  "id": "com.frixaco.bip",
   "version": "0.1.0",
   "build": 1,
   "schemes": ["bip"],

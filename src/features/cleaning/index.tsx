@@ -73,12 +73,6 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
   function tick() {
     if (disposed || finished) return;
     const now = performance.now();
-    // Last resort for a broken bridge: don't strand black windows after the
-    // kernel's mandatory 30-second prototype guard has expired.
-    if (now - opened > 37000) {
-      void release();
-      return finish("Lost contact with the cleaning guard");
-    }
     if (releasing) return;
     const current = displays();
     if (!screens.length || current.length !== screens.length || screens.some(screen =>
@@ -138,7 +132,6 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
               onPress={() => visible.update(v => !v)} class="h-7 px-3 rounded-lg justify-center hover:bg-on-blackout/15">
               <Text class="text-xs text-on-blackout">{visible() ? "Black out screens" : "Show screens"}</Text>
             </Button>
-            <Text class="text-xs text-on-blackout/70">This prototype unlocks after 30 seconds.</Text>
           </View>
         </View>
       </Window>

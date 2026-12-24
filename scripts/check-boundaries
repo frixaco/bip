@@ -1,0 +1,45 @@
+#!/bin/sh
+# Enforce architectural boundaries from AGENTS.md and docs/DESIGN.md.
+set -eu
+
+fail=0
+
+check_absent() {
+  rule="$1"
+  shift
+  out=$(grep -rnE "$@" 2>/dev/null || true)
+  if [ -n "$out" ]; then
+    echo "BOUNDARY VIOLATION: $rule" >&2
+    printf '%s\n' "$out" >&2
+    fail=1
+  fi
+}
+
+# 1. crates/bip-core has no NSH dependency and no OS-crate imports.
+check_absent "bip-core must not depend on NSH" \
+  '(^|[[:space:][:punct:]])nsh([_-]|$)' crates/bip-core/Cargo.toml
+check_absent "bip-core must not import OS crates" \
+  '(objc2|core_foundation|core_graphics|cocoa|windows_sys|appkit)' crates/bip-core/Cargo.toml crates/bip-core/src/
+
+# 2. crates/bip-calc reads neither the clock nor the network.
+check_absent "bip-calc must not read clock or network" \
+  '(SystemTime|Instant::now|Utc::now|Local::now|std::net|TcpStream|UdpSocket|reqwest|ureq)' crates/bip-calc/src/
+
+# 3. OS crates stay in crates/bip-platform (except NSH AppView NSView hosting in surface.rs).
+check_absent "OS crates must stay in crates/bip-platform" \
+  --exclude=surface.rs '(objc2|core_foundation|core_graphics|cocoa|windows_sys|appkit)' crates/bip-calc/ crates/bip-cli/ ext/bip-native/
+
+# 4. No raw hex colors or dark: variants outside src/ui/.
+check_absent "No raw hex colors or dark: variants outside src/ui/" \
+  --exclude-dir=ui '(#[0-9a-fA-F]{3,8}\b|\bdark:)' src/ App.tsx
+
+# 5. Views never branch on the OS.
+check_absent "Views must not branch on the OS" \
+  '(process\.platform|navigator\.platform|\bisMac\b|\bisWindows\b|\bisLinux\b)' src/ App.tsx
+
+# 6. No prototype identifiers left in shipped code, packaging, or scripts.
+check_absent "No prototype identifiers in production code" \
+  --exclude=check-boundaries '(com\.frixaco\.bip\.prototype|Bip Prototype|BipPrototype|bip-prototype)' \
+  App.tsx nsh.json crates/ ext/ src/ scripts/ packaging/
+
+exit "$fail"

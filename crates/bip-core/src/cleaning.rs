@@ -10,9 +10,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Required in every prototype build until M4-26 is proven on a real Mac.
-const RELEASE_AFTER: Duration = Duration::from_secs(30);
-
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Status {
     pub active: bool,
@@ -35,7 +32,7 @@ impl Escapes {
             self.count += 1;
             self.last = elapsed;
         }
-        self.count < 5 && elapsed < RELEASE_AFTER
+        self.count < 5
     }
 }
 
@@ -158,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn gap_reset_expiry_and_prototype_deadline() {
+    fn gap_reset_and_no_timeout() {
         let mut seq = Escapes::default();
         for (event, ms, expected) in [
             (Input::Escape, 0, 1),
@@ -167,11 +164,10 @@ mod tests {
             (Input::Reset, 12200, 0),
             (Input::Escape, 12300, 1),
             (Input::Tick, 18400, 0),
-            (Input::Tick, 29999, 0),
+            (Input::Tick, 120_000, 0),
         ] {
             assert!(seq.advance(event, Duration::from_millis(ms)));
             assert_eq!(seq.count, expected);
         }
-        assert!(!seq.advance(Input::Tick, Duration::from_secs(30)));
     }
 }

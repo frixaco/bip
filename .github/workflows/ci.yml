@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  boundaries:
+    name: Architectural boundaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/check-boundaries
+
+  macos:
+    name: macOS build & test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --locked
+      - name: Check NSH bridge & TSX
+        run: scripts/nsh check
+      - name: Run NSH UI tests
+        run: |
+          for f in tests/*.test.tsx; do
+            scripts/nsh test "$f"
+          done

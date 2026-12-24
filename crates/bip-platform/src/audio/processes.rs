@@ -64,24 +64,39 @@ fn owner(mut pid: i32) -> Option<Retained<NSRunningApplication>> {
     None
 }
 
-// Only known players and their own helpers in the prototype. In particular,
-// never intercept a DAW, Zoom, a call app, or an unrelated child of a player.
+// Never intercept pro audio DAWs, call/meeting apps (Discord/Teams stay excluded
+// until explicitly opted in), or unrelated child processes.
+fn excluded(app: &str) -> bool {
+    app.is_empty()
+        || matches!(
+            app,
+            "com.apple.logic10"
+                | "com.apple.garageband10"
+                | "com.apple.mainstage3"
+                | "com.ableton.live"
+                | "com.avid.ProTools"
+                | "com.cockos.reaper"
+                | "com.steinberg.cubase"
+                | "com.image-line.flstudio"
+                | "com.presonus.studioone2"
+                | "com.bitwig.studio"
+                | "us.zoom.xos"
+                | "com.hnc.Discord"
+                | "com.microsoft.teams"
+                | "com.microsoft.teams2"
+                | "com.apple.FaceTime"
+                | "com.cisco.webexmeetingsapp"
+                | "com.tinyspeck.slackmacgap"
+        )
+}
+
 fn supported(app: &str, client: &str) -> bool {
-    matches!(
-        app,
-        "com.apple.Music"
-            | "com.apple.QuickTimePlayerX"
-            | "com.apple.TV"
-            | "com.spotify.client"
-            | "org.videolan.vlc"
-            | "com.google.Chrome"
-            | "org.mozilla.firefox"
-            | "com.apple.Safari"
-    ) && (client == app
-        || client
-            .strip_prefix(app)
-            .is_some_and(|suffix| suffix.starts_with('.'))
-        || app == "com.apple.Safari" && client.starts_with("com.apple.WebKit."))
+    !excluded(app)
+        && (client == app
+            || client
+                .strip_prefix(app)
+                .is_some_and(|suffix| suffix.starts_with('.'))
+            || app == "com.apple.Safari" && client.starts_with("com.apple.WebKit."))
 }
 
 pub fn list() -> Result<Vec<Process>, String> {
@@ -165,5 +180,7 @@ mod tests {
             "com.apple.QuickTimePlayerX"
         ));
         assert!(supported("com.google.Chrome", "com.google.Chrome.helper"));
+        assert!(supported("net.imput.helium", "net.imput.helium.helper"));
+        assert!(supported("com.colliderli.iina", "com.colliderli.iina"));
     }
 }

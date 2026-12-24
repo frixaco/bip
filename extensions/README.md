@@ -1,18 +1,16 @@
-# Mac prototype extensions
+# Bip extensions
 
-Open **Bip Settings** → **Widgets** and turn on **Tally**. From the first suggestion press ↑, move right to Tally, and press Return. Search for **Open Tally**. Its counter is shared by copies of the view and survives **Reload**, but not a restart. Enable and disable are session controls too.
-
-To make an editable copy, run these commands from the repository root with the packaged app running:
+To scaffold a new extension with editor types, run these commands with the packaged app running:
 
 ```sh
-bip="out/Bip Prototype.app/Contents/Helpers/bip"
-"$bip" ext new my-tally
-"$bip" ext reload my-tally
+bip="out/Bip.app/Contents/Helpers/bip"
+"$bip" ext new my-widget
+"$bip" ext reload my-widget
 ```
 
-The new folder is `~/.config/bip-prototype/extensions/my-tally/` (or `$BIP_CONFIG_DIR/extensions/my-tally/`). Its editor configuration points at the API types inside the app. `tally` itself is reserved. Open **Open my-tally** in the launcher and save the TSX while it is open: Bip checks the entry and its imports every 400 ms. Syntax errors leave the previous view running. Reload replaces the engine, resetting local signals. After changing the manifest, use **Manage Extensions** → **Refresh** or `ext reload`.
+The new folder is `~/.config/bip/extensions/my-widget/` (or `$BIP_CONFIG_DIR/extensions/my-widget/`). Its editor configuration points at the API types inside the app. Open **Open My Widget** in the launcher and save the TSX while it is open: Bip checks the entry and its imports every 400 ms. Syntax errors leave the previous view running. Reload replaces the engine, resetting local signals. After changing the manifest, use **Manage Extensions** → **Refresh** or `ext reload`.
 
-Use API `"1"` and a separate entry file for each surface or task. A `mode = "view"` command or a widget calls `mount` in a `.tsx` file, as in [Tally](tally/Tally.tsx). A `[[widget]]` entry declares its surfaces in [the manifest](tally/extension.toml). [The card](tally/Card.tsx) uses `bip.onPress` for the keyboard and `bip.state` to share its value.
+Use API `"1"` and a separate entry file for each surface or task. A `mode = "view"` command or a widget calls `mount` in a `.tsx` file. A `[[widget]]` entry declares its surfaces (`launcher`, `island`) in `extension.toml`. Cards use `bip.onPress` for keyboard activation and `bip.state` to share values across views.
 
 ## Share code between entries
 

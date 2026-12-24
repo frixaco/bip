@@ -38,7 +38,7 @@ export function Accessibility(p: { id: string; onGrant?: () => Promise<void> }) 
   cleanup(() => { disposed = true; clearTimeout(timer); });
   void check().catch(fail);
   return <View>
-    <Option title="Accessibility" note={granted() ? "Bip can control the entire Mac." : "In System Settings, click + and search This Mac for Bip Prototype. Double-click the app icon, then choose Override System Protections."}>
+    <Option title="Accessibility" note={granted() ? "Bip can control the entire Mac." : "In System Settings, click + and search This Mac for Bip. Double-click the app icon, then choose Override System Protections."}>
       <If when={granted()} else={<Control id={p.id} label="Open Settings" press={() => request().catch(fail)} />}>
         <Text class="text-[13px] text-primary">Allowed</Text>
       </If>

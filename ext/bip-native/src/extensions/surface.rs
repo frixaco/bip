@@ -96,7 +96,7 @@ impl Surface {
         runtime::connect(&self.view.host(), name);
 
         // Only AppKit's main thread loads views. No await or JS runs here.
-        // Restore the exact sets of this prototype's generated macos-{host,app}
+        // Restore the exact sets of Bip's generated macos-{host,app}
         // immediately after the snapshot, including on unwinding. Capabilities
         // alone do NOT restrict imports of an app's own Rust modules.
         struct RestoreShell;

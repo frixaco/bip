@@ -47,12 +47,11 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
 
   await app.waitFor("Suggestions");
 
-  // 1. Settings shows the custom toggle shortcut (not a hardcoded prototype key) and lets the user rebind it.
+  // 1. Settings shows the custom toggle shortcut and lets the user rebind it.
   await app.keyboard.press("mod+,");
   await app.waitFor("⌘Space");
   await app.press("id:go-hotkeys");
   await app.waitFor("cmd+space");
-  expect(app.texts()).not.toContain("Reserved for Bip Prototype");
   await app.press("id:edit-cmd+space");
   await app.clear("id:binding-key");
   await app.type("id:binding-key", "alt+space");

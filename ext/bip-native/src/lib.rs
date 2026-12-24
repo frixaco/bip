@@ -19,9 +19,9 @@ pub(crate) fn kernel() -> Result<&'static Kernel<Native>, String> {
             let home = std::env::home_dir().ok_or("Home folder unavailable")?;
             let config = std::env::var_os("BIP_CONFIG_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".config/bip-prototype"));
+                .unwrap_or_else(|| home.join(".config/bip"));
             let platform = Native::default();
-            let data = platform.prototype_data()?;
+            let data = platform.data_dir()?;
             Kernel::open(platform, config, data)
         })
         .as_ref()
@@ -123,7 +123,7 @@ impl Bip {
         STARTUP
             .get_or_init(|| {
                 let platform = Native::default();
-                recovery::start(&platform, &platform.prototype_data()?)
+                recovery::start(&platform, &platform.data_dir()?)
             })
             .as_ref()
             .map(|startup| matches!(startup, Startup::Run(_)))
@@ -346,7 +346,7 @@ impl Bip {
         worker(move || kernel()?.toggle_app(&id)).await
     }
 
-    /// Open a provider or the prototype configuration folder.
+    /// Open a provider or the Bip configuration folder.
     pub async fn provider(name: String) -> Result<(), String> {
         worker(move || kernel()?.open_provider(&name)).await
     }

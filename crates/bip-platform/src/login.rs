@@ -1,4 +1,4 @@
-//! The signed prototype's bundled LaunchAgent. Registration is the opt-in;
+//! Bip's bundled LaunchAgent. Registration is opt-in;
 //! never repair or re-enable a missing or revoked registration on startup.
 use crate::{Mac, island::IslandDisplay, processes::LocalSocket};
 use block2::{Block, RcBlock};
@@ -39,7 +39,7 @@ unsafe extern "C" {
     fn notify_cancel(token: i32) -> u32;
 }
 
-const ID: &str = "com.frixaco.bip.prototype";
+const ID: &str = "com.frixaco.bip";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoginStatus {
@@ -261,7 +261,7 @@ fn preflight() -> Result<(Launch, Option<File>), String> {
     if status == LoginStatus::Unavailable || launch == Launch::HandedOff {
         return Ok((launch, None));
     }
-    let data = Mac.prototype_data()?;
+    let data = Mac.data_dir()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut requested = false;
     let lock = reserve(&data, || {

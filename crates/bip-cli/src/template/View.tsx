@@ -1,6 +1,6 @@
 import { bip, Button, mount, Text, View } from "@bip/api";
 
-function Tally() {
+function Main() {
   const count = bip.state<number>("count", 0);
   return (
     <View class="flex-1 items-center justify-center gap-4">
@@ -17,4 +17,4 @@ function Tally() {
   );
 }
 
-mount(Tally);
+mount(Main);
