@@ -30,7 +30,6 @@ pub struct Kernel {
     pub events: Receiver<String>,
     sender: Sender<String>,
     watchers: Mutex<Vec<Box<dyn Send>>>,
-    media_keys: Mutex<Option<Box<dyn Send>>>,
     diagnostics: Mutex<Registration>,
 }
 
@@ -39,7 +38,23 @@ struct Registration {
     warnings: Vec<String>,
     shortcut_error: Option<String>,
     needs_accessibility: bool,
+    media_keys: Option<Box<dyn Send>>,
     media_key_error: Option<String>,
+}
+
+impl Registration {
+    /// Publish the reason and release the tap together. A heartbeat can
+    /// pause a subscription, but only registration can start one.
+    fn pause_if_conflicted(&mut self, check: impl FnOnce() -> Result<(), &'static str>) -> bool {
+        if self.media_keys.is_some()
+            && let Err(reason) = check()
+        {
+            self.media_keys = None;
+            self.media_key_error = Some(reason.into());
+            return true;
+        }
+        false
+    }
 }
 
 static INSTANCE: OnceLock<Result<Kernel, String>> = OnceLock::new();
@@ -117,7 +132,6 @@ impl Kernel {
             sender,
             events,
             watchers: Mutex::new(watchers),
-            media_keys: Mutex::new(None),
             diagnostics: Mutex::default(),
         })
     }
@@ -145,34 +159,41 @@ impl Kernel {
         if let Err(e) = watch {
             warnings.push(e.clone());
         }
-        let island = self.catalog.read().unwrap().preferences["island"].clone();
-        let mut keys = self.media_keys.lock().unwrap();
-        let enabled = island["enabled"] == true && island["media_keys"] == true;
-        let needs_accessibility = enabled && !Mac.full_access();
-        let mut media_key_error = None;
-        if !enabled || needs_accessibility {
-            keys.take();
-        } else if keys.is_none() {
-            match Mac.watch_media_keys(move |kind, level, muted| {
-                let percent = (level * 100.0).round() as u8;
-                self.notify(&format!("level:{kind}:{percent}:{muted}"));
-            }) {
-                Ok(guard) => *keys = Some(guard),
-                Err(e) => media_key_error = Some(e),
-            }
-        }
         let shortcut_error = Mac
             .register_toggle(move || {
                 bip_platform::pasteboard::remember_target(&Mac);
                 self.notify("key:bip.toggle")
             })
             .err();
-        *self.diagnostics.lock().unwrap() = Registration {
-            warnings,
-            shortcut_error,
-            needs_accessibility,
-            media_key_error,
-        };
+        let island = self.catalog.read().unwrap().preferences["island"].clone();
+        let enabled = island["enabled"] == true && island["media_keys"] == true;
+        let mut registration = self.diagnostics.lock().unwrap();
+        registration.warnings = warnings;
+        registration.shortcut_error = shortcut_error;
+        registration.needs_accessibility = enabled && !Mac.full_access();
+        registration.media_key_error = None;
+        if !enabled || registration.needs_accessibility {
+            registration.media_keys = None;
+        } else if registration.media_keys.is_some() {
+            registration.pause_if_conflicted(|| Mac.check_media_key_conflicts());
+        } else {
+            match Mac.watch_media_keys(move |kind, level, muted| {
+                let percent = (level * 100.0).round() as u8;
+                self.notify(&format!("level:{kind}:{percent}:{muted}"));
+            }) {
+                Ok(guard) => registration.media_keys = Some(guard),
+                Err(e) => registration.media_key_error = Some(e),
+            }
+        }
+    }
+
+    pub fn media_keys_visible(&self, visible: bool) {
+        let mut registration = self.diagnostics.lock().unwrap();
+        if registration.pause_if_conflicted(|| Mac.check_media_key_conflicts()) {
+            self.notify("media-keys");
+        } else if registration.media_keys.is_some() {
+            Mac.media_keys_visible(visible);
+        }
     }
 
     pub fn update_apps(&self) {
@@ -451,4 +472,28 @@ pub fn tones(symbol: &str) -> Vec<String> {
         .flatten()
         .map(|e| e.as_str().to_owned())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_media_key_conflict_releases_the_tap_and_reports_once() {
+        let (tap, witness) = async_channel::bounded::<()>(1);
+        let mut registration = Registration {
+            media_keys: Some(Box::new(tap)),
+            ..Default::default()
+        };
+        assert!(!registration.pause_if_conflicted(|| Ok(())));
+        assert!(!witness.is_closed());
+        assert!(registration.media_key_error.is_none());
+
+        let reason = "Another utility took the keys";
+        assert!(registration.pause_if_conflicted(|| Err(reason)));
+        assert!(witness.is_closed());
+        assert!(!registration.pause_if_conflicted(|| panic!("paused tap polled again")));
+        assert_eq!(registration.media_key_error.as_deref(), Some(reason));
+        assert!(!registration.needs_accessibility);
+    }
 }

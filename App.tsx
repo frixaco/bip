@@ -87,7 +87,7 @@ function App(p: { interactive: boolean }) {
       Extensions.reload(name);
       return refresh("extensions");
     }
-    if (value === "apps" || value === "config" || value === "headphones") return refresh(value);
+    if (value === "apps" || value === "config" || value === "headphones" || value === "media-keys") return refresh(value);
     if (cleaning()) return;
     const { id, args } = value.startsWith("run:") ? JSON.parse(value.slice(4)) : { id: value.slice(4), args: [] };
     if (id === "bip.toggle") {

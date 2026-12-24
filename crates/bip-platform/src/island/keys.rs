@@ -31,6 +31,10 @@ pub trait MediaKeys {
         notify: impl Fn(&'static str, f32, bool) + Send + Sync + 'static,
     ) -> Result<Box<dyn Send>, String>;
 
+    /// A utility can start after the tap was installed. Unlike the per-press
+    /// Secure Input check, this can run on the shell's worker thread.
+    fn check_media_key_conflicts(&self) -> Result<(), &'static str>;
+
     /// Refresh on every island context request. A new subscription starts
     /// hidden; false or a gap of 2.5 seconds hands the keys back to macOS.
     fn media_keys_visible(&self, visible: bool);
@@ -178,6 +182,10 @@ fn available() -> Result<(), &'static str> {
     // Use cleaning's main-thread Carbon probe, including at each press.
     Mac.check_start()
         .map_err(|_| "Secure Input is active or could not be checked")?;
+    check_conflicts()
+}
+
+fn check_conflicts() -> Result<(), &'static str> {
     for id in [
         ns_string!("com.vorssaint.utils"),
         ns_string!("com.vorssaint.utils.dev"),
@@ -292,6 +300,10 @@ impl MediaKeys for Mac {
             notify: Arc::new(notify),
         });
         Ok(Box::new(Guard))
+    }
+
+    fn check_media_key_conflicts(&self) -> Result<(), &'static str> {
+        autoreleasepool(|_| check_conflicts())
     }
 
     fn media_keys_visible(&self, visible: bool) {

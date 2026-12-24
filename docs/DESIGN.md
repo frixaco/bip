@@ -778,6 +778,10 @@ The shelf holds references to the files you drop on the notch, not copies, and k
 
 To show volume and brightness itself, bip takes those keys with an event tap and makes the change, because otherwise macOS draws its own display as well. Without Accessibility, bip leaves the keys and the display to macOS.
 
+The Mac prototype checks for Vorssaint and competing filters before taking a key. If one appears later, the island's next one-second visibility check releases the tap and tells Settings why the keys are paused. The switch stays on. **Check Again** retries without changing the saved preference.
+
+On macOS 27.3.1 the signed prototype handled nine synthetic system key presses. Independent readings confirmed steps of 1/16 for volume and brightness, 1/64 with ⇧⌥, and mute. A downstream observer saw both press and release without Bip's tap and neither with it. This run did not test the physical keyboard or record the system's own display.
+
 Modules follow the app in front. The kernel publishes the frontmost app, and an island module can name the apps it belongs to. While one of them is in front, that module takes the first compact slot.
 
 ```toml

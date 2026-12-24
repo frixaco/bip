@@ -42,7 +42,7 @@ The first search builds a filename index in the background. Later searches use a
 
 For media keys, put the signed **Bip Prototype.app** in `~/Applications` before opening it. In Bip, press ⌘, and select **Dynamic Island**. Turn on **Show Dynamic Island** and **Volume and brightness keys**.
 
-If Bip names Vorssaint, wait until you can safely end any active session, quit Vorssaint and click **Check Again**. If Bip shows **Open Settings**, click it to open **System & App Protection Override** on macOS 27.3 or later, or **Accessibility** on older versions.
+Bip releases the keys when Vorssaint starts and shows **Paused** beside the switch. To use Bip's controls again, wait until you can safely end any active session, quit Vorssaint and click **Check Again**. If Bip shows **Open Settings**, click it to open **System & App Protection Override** on macOS 27.3 or later, or **Accessibility** on older versions.
 
 On macOS 27.3, click **+** and search for **Bip Prototype**. The build in `out/` may not appear, and the app need not be in Recently Requested. Review [what full control allows](https://support.apple.com/en-us/149699) before choosing **Override System Protections**. **Choose Apps** grants limited access, which leaves the keys with macOS. Return to Bip's Dynamic Island settings to recheck access. An ad hoc rebuild can invalidate an earlier grant.
 

@@ -5,11 +5,7 @@ use bip_core::{
     kernel::{self, kernel},
 };
 use bip_platform::{
-    Desktop, Mac,
-    island::{IslandDisplay, MediaKeys},
-    launcher::Launcher,
-    login::Login,
-    pasteboard::Pasteboard,
+    Desktop, Mac, island::IslandDisplay, launcher::Launcher, login::Login, pasteboard::Pasteboard,
     widgets::Widgets,
 };
 use nsh_core::{JsonValue, prelude::*};
@@ -144,11 +140,12 @@ impl Bip {
     /// Send the same request accepted by the local CLI.
     pub async fn request(request: JsonValue) -> Result<JsonValue, String> {
         worker(move || {
+            let k = kernel()?;
             let context = request["method"] == "island.context";
-            let response = island::dispatch(kernel()?, request)?;
+            let response = island::dispatch(k, request)?;
             // Only the shell, never a socket client, can keep the key filter live.
             if context {
-                Mac.media_keys_visible(response["hidden"] == false);
+                k.media_keys_visible(response["hidden"] == false);
             }
             Ok(response)
         })
