@@ -8,10 +8,12 @@ pub use amp::Agents;
 use block2::RcBlock;
 pub use keys::MediaKeys;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_foundation::NSOperationQueue;
 use std::{ffi::c_void, path::Path, time::Instant};
 
 pub trait IslandDisplay {
+    /// Background hosts must leave the user's keyboard alone.
     fn interactive(&self) -> bool;
     fn covered(&self, bounds: [f64; 4]) -> bool;
     fn feedback(&self, opening: bool);
@@ -72,6 +74,8 @@ impl IslandDisplay for Mac {
         !cfg!(test)
             && !runner
             && !args.any(|arg| arg == "--headless" || arg == "--keep-window-size")
+            && NSRunningApplication::currentApplication().activationPolicy()
+                != NSApplicationActivationPolicy::Prohibited
     }
 
     fn covered(&self, bounds: [f64; 4]) -> bool {

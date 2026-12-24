@@ -33,8 +33,6 @@ use std::{
 };
 
 pub trait Launcher {
-    /// A background-only host must leave the user's keyboard alone.
-    fn interactive(&self) -> bool;
     fn running(&self) -> Vec<Bundle>;
     /// Retain the returned guard. The callback may run on a system thread; enqueue a refresh.
     fn watch_apps(
@@ -58,11 +56,6 @@ fn regular(app: &NSRunningApplication) -> bool {
 }
 
 impl Launcher for Mac {
-    fn interactive(&self) -> bool {
-        NSRunningApplication::currentApplication().activationPolicy()
-            != NSApplicationActivationPolicy::Prohibited
-    }
-
     fn running(&self) -> Vec<Bundle> {
         autoreleasepool(|_| {
             let mut seen = HashSet::new();

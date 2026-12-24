@@ -5,7 +5,11 @@ use bip_core::{
     kernel::{self, kernel},
 };
 use bip_platform::{
-    Desktop, Mac, island::MediaKeys, launcher::Launcher, login::Login, pasteboard::Pasteboard,
+    Desktop, Mac,
+    island::{IslandDisplay, MediaKeys},
+    launcher::Launcher,
+    login::Login,
+    pasteboard::Pasteboard,
     widgets::Widgets,
 };
 use nsh_core::{JsonValue, prelude::*};

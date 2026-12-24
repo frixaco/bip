@@ -7,8 +7,11 @@ use crate::{
 };
 use async_channel::{Receiver, Sender};
 use bip_platform::{
-    Accessibility, Desktop, Hotkeys, Mac, Region, island::MediaKeys, launcher::Launcher,
-    pasteboard::Pasteboard, processes::LocalSocket,
+    Accessibility, Desktop, Hotkeys, Mac, Region,
+    island::{IslandDisplay, MediaKeys},
+    launcher::Launcher,
+    pasteboard::Pasteboard,
+    processes::LocalSocket,
 };
 use serde_json::{Value, json};
 use std::{
