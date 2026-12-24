@@ -6,6 +6,7 @@ import { assignment, defaultWidgets, guests, message, profile, refresh, save, se
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
 import { Surface } from "../ui";
 import { KeepAwake } from "./KeepAwake";
+import { Accessibility } from "./Accessibility";
 
 const sections: Record<string,string> = {
   general: "General", widgets: "Widgets", files: "File Search", hotkeys: "Hotkeys & Aliases",
@@ -317,23 +318,19 @@ export function Settings() {
           <Option title="Volume and brightness keys" note={profile()?.mediaKeyError || (profile()?.needsAccessibility ?
             "Needs permission to control the entire Mac." : !values()?.island?.enabled ? "Turn on Dynamic Island to use these keys." :
             values()?.island?.media_keys ? "Show levels when the island is visible." : "Requires full Accessibility access.")}>
-            <If when={profile()?.needsAccessibility}>
-              <Control id="media-access" label="Open Settings" press={()=>open("accessibility")} />
-            </If>
             <If when={profile()?.mediaKeyError}>
               <Control id="media-retry" label="Check Again" press={()=>refresh("accessibility")} />
             </If>
             <Toggle id="media-keys" label="Volume and brightness keys" checked={!!values()?.island?.media_keys} set={v=>save("island","media_keys",v)} />
           </Option>
+          <If when={profile()?.needsAccessibility}><Accessibility id="media-access" onGrant={()=>refresh("accessibility")} /></If>
           <Option title="Amp threads" note="Read active threads from the local Amp CLI."><Toggle id="agents" label="Amp threads" checked={!!values()?.island?.agents} set={v=>save("island","agents",v)} /></Option>
           <Option title="Agent sounds"><Toggle id="sounds" label="Agent sounds" checked={values()?.sounds?.agents !== false} set={v=>save("sounds","agents",v)} /></Option>
           <WidgetPlacement surface="island" />
         </If>
         <If when={section()==="switcher"}>
           <Option title="⌘Tab stays with macOS" note="The signed switcher probe needs a live test with FinderTab closed before Bip can take over this shortcut." />
-          <Option title="System access" note="The probe needs Accessibility for the entire Mac. Window previews also need Screen Recording.">
-            <Control id="ax" label="Open Settings" press={()=>open("accessibility")} />
-          </Option>
+          <Accessibility id="ax" />
         </If>
       </Scroll>
       <If when={message()}><Text class="text-[12px] text-destructive line-clamp-3">{message()}</Text></If>

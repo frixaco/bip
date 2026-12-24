@@ -4,7 +4,7 @@ mod amp;
 
 use crate::{Row, config, ipc, kernel::Kernel};
 pub use amp::configure_agents;
-use bip_platform::{Desktop, Mac, island::IslandDisplay, pasteboard::Pasteboard};
+use bip_platform::{Accessibility, Desktop, Mac, island::IslandDisplay, pasteboard::Pasteboard};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,6 +43,8 @@ enum Request {
     Check {},
     #[serde(rename = "config.schema")]
     Schema {},
+    #[serde(rename = "accessibility.status")]
+    Access {},
     #[serde(rename = "island.context")]
     Context { bounds: [f64; 4] },
     #[serde(rename = "island.haptic")]
@@ -92,6 +94,13 @@ pub fn dispatch(k: &Kernel, request: Value) -> Result<Value, String> {
             return Ok(result);
         }
         _ => match Request::deserialize(&request).map_err(|e| e.to_string())? {
+            Request::Access {} => {
+                let granted = Mac.full_access();
+                return Ok(json!({
+                    "granted": granted,
+                    "settingsFront": granted && Mac.frontmost_bundle_id().as_deref() == Some("com.apple.systempreferences"),
+                }));
+            }
             Request::Context { bounds } => {
                 if bounds[2] <= 0.0 || bounds[3] <= 0.0 {
                     return Err("Invalid display bounds".into());

@@ -44,7 +44,7 @@ For media keys, put the signed **Bip Prototype.app** in `~/Applications` before 
 
 Bip releases the keys when Vorssaint starts and shows **Paused** beside the switch. To use Bip's controls again, wait until you can safely end any active session, quit Vorssaint and click **Check Again**. If Bip shows **Open Settings**, click it to open **System & App Protection Override** on macOS 27.3 or later, or **Accessibility** on older versions.
 
-On macOS 27.3, click **+** and search for **Bip Prototype**. The build in `out/` may not appear, and the app need not be in Recently Requested. Review [what full control allows](https://support.apple.com/en-us/149699) before choosing **Override System Protections**. **Choose Apps** grants limited access, which leaves the keys with macOS. Return to Bip's Dynamic Island settings to recheck access. An ad hoc rebuild can invalidate an earlier grant.
+On macOS 27.3, click **+**, search **This Mac** for **Bip Prototype**, and double-click the app icon. If the filename is grey or several builds appear, **Show Bip in Finder** in Bip Settings reveals the running copy. Review [what full control allows](https://support.apple.com/en-us/149699) before choosing **Override System Protections**. **Choose Apps** grants limited access, which leaves the keys with macOS. Bip checks for approval automatically. An ad hoc rebuild can invalidate an earlier grant.
 
 Restart, Shut Down, Log Out, Empty Trash and Quit All Applications ask for confirmation, including from a hotkey. Escape cancels. If you set `[actions].confirm`, your list replaces the defaults. Test these actions only in a disposable macOS VM.
 

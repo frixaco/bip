@@ -10,6 +10,7 @@ test("missing media key access links straight to Settings without opening it aut
     modules: { "bip-native": {
       "Bip.start": state(false),
       "Bip.refresh": state(false),
+      "Bip.request": () => ({ granted: false, settingsFront: false }),
       "Bip.edit": (group: string, key: string, enabled: boolean) => {
         expect([group, key]).toEqual(["island", "media_keys"]);
         return state(enabled);
@@ -29,6 +30,33 @@ test("missing media key access links straight to Settings without opening it aut
   expect(opened).toEqual(["accessibility"]);
   await app.press("id:media-keys");
   await app.waitUntil(() => !app.texts().includes("Open Settings"));
+});
+
+test("Bip can reveal its own bundle and notices a grant without another click", async () => {
+  const opened: string[] = [];
+  let allowed = false;
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: { "bip-native": {
+      "Bip.start": { values: {}, bindings: [], sources: {} },
+      "Bip.request": ({method}: {method:string}) => method === "accessibility.status"
+        ? { granted: allowed, settingsFront: true } : null,
+      "Bip.provider": (name: string) => { opened.push(name); },
+    } },
+  });
+  await app.waitFor("Suggestions");
+  await app.keyboard.press("mod+,");
+  await app.press("id:settings-switcher");
+  await app.waitFor("Open Settings");
+  expect(opened).toEqual([]);
+  await app.press("id:reveal-bip");
+  expect(opened).toEqual(["reveal-bip"]);
+  await app.press("id:ax");
+  expect(app.texts()).not.toContain("Allowed");
+  allowed = true;
+  await app.waitFor("Allowed");
+  expect(opened).toEqual(["reveal-bip", "accessibility"]);
+  expect(app.texts()).not.toContain("Open Settings");
 });
 
 test("a media key conflict can be rechecked without a permission prompt or changing the switch", async () => {

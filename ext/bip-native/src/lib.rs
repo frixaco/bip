@@ -5,8 +5,8 @@ use bip_core::{
     kernel::{self, kernel},
 };
 use bip_platform::{
-    Desktop, Mac, island::IslandDisplay, launcher::Launcher, login::Login, pasteboard::Pasteboard,
-    widgets::Widgets,
+    Accessibility, Desktop, Mac, island::IslandDisplay, launcher::Launcher, login::Login,
+    pasteboard::Pasteboard, widgets::Widgets,
 };
 use nsh_core::{JsonValue, prelude::*};
 use serde_json::json;
@@ -322,15 +322,24 @@ impl Bip {
 
     /// Open a provider or the prototype configuration folder.
     pub async fn provider(name: String) -> Result<(), String> {
-        worker(move ||Mac.open(match name.as_str(){
-            "codex"=>"https://chatgpt.com/codex/settings/usage",
-            "antigravity"=>"https://antigravity.google.com/",
-            "settings"=>kernel()?.config.to_str().ok_or("Invalid directory")?,
-            "lock-screen"=>"x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension",
-            "audio"=>"x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-            "accessibility"=>"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-            _=>return Err("Unknown provider".into())
-        },false)).await
+        worker(move || {
+            let target = match name.as_str() {
+                "codex" => "https://chatgpt.com/codex/settings/usage",
+                "antigravity" => "https://antigravity.google.com/",
+                "settings" => kernel()?.config.to_str().ok_or("Invalid directory")?,
+                "lock-screen" => {
+                    "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension"
+                }
+                "audio" => {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
+                }
+                "accessibility" => return Mac.request_access(),
+                "reveal-bip" => return Mac.reveal_app(),
+                _ => return Err("Unknown provider".into()),
+            };
+            Mac.open(target, false)
+        })
+        .await
     }
 
     /// Fetch one visible widget's live state.

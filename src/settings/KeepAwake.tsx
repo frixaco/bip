@@ -4,6 +4,7 @@ import { Bip } from "bip-native";
 import { power, runPower } from "../state/power";
 import { message, profile, save } from "../state/profile";
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
+import { Accessibility } from "./Accessibility";
 
 const prefs = () => profile()?.values.keep_awake;
 const note = (key: string, hint?: string) => [hint, profile()?.sources?.[`keep_awake.${key}`]].filter(Boolean).join(" · ");
@@ -208,14 +209,10 @@ export function KeepAwake() {
     <Preference name="display_off_when_lid_closed" title="Turn off the built-in display when the lid closes" />
     <Preference name="stop_when_hot" title="Stop if the Mac gets hot with the lid closed" />
     <Option title="Move the pointer slightly" note={note("move_pointer", power().accessibility ? undefined : "Requires Accessibility access.")}>
-      <If when={!power().accessibility}>
-        <Control id="power-access" label="Open Settings" press={() => open("accessibility")} />
-        <Control id="power-check-access" label="Check Again" press={() => runPower("status").catch(e => message.set(String(e)))} />
-      </If>
       <Toggle id="power-move_pointer" label="Move the pointer slightly" checked={!!prefs()?.move_pointer} set={movePointer} />
     </Option>
     <If when={denied() && !power().accessibility}>
-      <Text class="text-[12px] text-destructive">Allow Bip in Accessibility settings, then try again.</Text>
+      <Accessibility id="power-access" onGrant={()=>runPower("status")} />
     </If>
     <Option title="Pointer interval" note={note("pointer_interval")}>
       <Choices id="power-interval" options={{ "1m": "1m", "2m": "2m", "5m": "5m", "10m": "10m", "15m": "15m" }}
