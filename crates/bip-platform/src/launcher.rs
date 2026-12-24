@@ -14,7 +14,7 @@ use objc2::{
     runtime::{NSObjectProtocol, ProtocolObject},
 };
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSApplicationActivationPolicy, NSRunningApplication,
+    NSApplicationActivationOptions, NSApplicationActivationPolicy, NSFont, NSRunningApplication,
     NSWorkspace, NSWorkspaceDidLaunchApplicationNotification,
     NSWorkspaceDidTerminateApplicationNotification,
 };
@@ -41,6 +41,8 @@ pub trait Launcher {
     ) -> Result<Box<dyn Send>, String>;
     /// An alternate spelling for scoring alongside the original, not a replacement query.
     fn latin(&self, text: &str) -> Option<String>;
+    /// Check the installed font once per search, even for a grid of thousands of cells.
+    fn emoji_coverage(&self) -> impl Fn(&str) -> bool;
     /// Run on a worker: a graceful restart waits up to five seconds for the old instance.
     fn app_action(&self, id: &str, action: &str) -> Result<(), String>;
     /// Replace custom bindings on the main thread. Returns diagnostics for rejected chords.
@@ -56,6 +58,16 @@ fn regular(app: &NSRunningApplication) -> bool {
 }
 
 impl Launcher for Mac {
+    fn emoji_coverage(&self) -> impl Fn(&str) -> bool {
+        let chars = NSFont::fontWithName_size(ns_string!("Apple Color Emoji"), 30.0)
+            .map(|font| font.coveredCharacterSet());
+        move |symbol| {
+            chars
+                .as_ref()
+                .is_none_or(|set| symbol.chars().all(|c| set.longCharacterIsMember(c as u32)))
+        }
+    }
+
     fn running(&self) -> Vec<Bundle> {
         autoreleasepool(|_| {
             let mut seen = HashSet::new();

@@ -1,5 +1,6 @@
 //! Per-profile overrides for the built-in Unicode picker. Run on a kernel worker.
 use crate::Row;
+use bip_platform::{Mac, launcher::Launcher};
 use emojis::Group;
 use rusqlite::Connection;
 use std::{collections::HashMap, fs::OpenOptions, os::unix::fs::OpenOptionsExt, path::Path};
@@ -86,6 +87,7 @@ pub fn search(data: &Path, query: &str) -> Result<Vec<(Row, Option<String>)>, St
         .collect::<rusqlite::Result<HashMap<_, _>>>()
         .map_err(|e| e.to_string())?;
     let query = query.trim().to_lowercase();
+    let covered = Mac.emoji_coverage();
     let mut rows = Vec::new();
     let mut pins = Vec::new();
     for emoji in emojis::iter() {
@@ -105,7 +107,11 @@ pub fn search(data: &Path, query: &str) -> Result<Vec<(Row, Option<String>)>, St
         let row = Row {
             id: format!("emoji:{symbol}"),
             label: emoji.name().into(),
-            kind: "Emoji",
+            kind: if covered(symbol) {
+                "Emoji"
+            } else {
+                "Emoji name"
+            },
             group: if pin.is_some() { "Pinned" } else { "Emoji" },
             actions: vec![
                 "paste",
