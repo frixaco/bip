@@ -1,5 +1,5 @@
 import { Image, Scroll, Text, View, cleanup, computed, effect, keymap, reduceMotion, resource, signal, type Resource, type ViewRef } from "nsh";
-import { Button, Slider } from "nsh/base";
+import { Button, Slider, Tooltip } from "nsh/base";
 import { Menu, Window, displays, revealPath, type Display } from "nsh/desktop";
 import { Bip, ExtensionSurface } from "bip-native";
 import { profile } from "../state/profile";
@@ -17,9 +17,16 @@ type Activity = {
 type Server = { id: string; name: string; pid: number; port: number | null; url: string | null };
 type FileRef = { id: number; name: string; path: string; available: boolean };
 const frame = { width: 432, height: 320 };
-const feedback = "rounded-lg hover:bg-veil focus-visible:bg-veil active:opacity-70";
+const feedback = "rounded-lg hover:bg-on-blackout/15 focus-visible:bg-on-blackout/25 active:opacity-70";
 const label = "text-on-blackout text-[13px] font-medium line-clamp-1";
 const note = "text-on-blackout text-[12px] opacity-70 line-clamp-1";
+const warning = "text-on-blackout/85 text-[12px] py-1";
+
+function Hint(p: { text: string }) {
+  return <Tooltip class="rounded-md bg-blackout border border-on-blackout/30 px-2 py-1">
+    <Text class="max-w-[340px] text-on-blackout text-[12px] line-clamp-6">{p.text}</Text>
+  </Tooltip>;
+}
 
 function status(item: Activity) {
   if (item.agent === "waiting") return "Needs approval";
@@ -100,34 +107,34 @@ function AudioLevels() {
     <If when={state()?.apps.length}><Text class={`px-2 pt-2 ${note}`}>App volume</Text></If>
     <Each of={state()?.apps} key={app => app.id}>{app => <View>
       <View class="flex-row items-center gap-1 px-2">
-        <Text class={`w-[104px] ${label}`}>{`${app().playing ? "● " : ""}${app().name}`}</Text>
+        <Text class={`w-[104px] ${label}`} tooltip={<Hint text={app().name} />}>{`${app().playing ? "● " : ""}${app().name}`}</Text>
         <Slider testID={`island-volume-${app().id}`} accessibilityLabel={`${app().name} volume`}
           min={0} max={200} step={1} value={level(app())} disabled={busy() || !app().can_mix}
           onChange={({ value }) => { if (typeof value === "number") draft.set({ id: app().id, value }); }}
           onChangeEnd={({ value }) => {
             if (typeof value === "number" && draft()?.id === app().id) void send("app-volume", app().id, value);
           }} class="flex-1 flex-row items-center" trackClass="h-8 flex-1 px-2 justify-center"
-          indicatorClass="h-1 rounded-full bg-veil" rangeClass="rounded-full bg-on-blackout"
+          indicatorClass="h-1 rounded-full bg-on-blackout/35" rangeClass="rounded-full bg-on-blackout"
           thumbClass="size-3 rounded-full bg-on-blackout focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
-          <Text class={`w-10 text-right ${note}`}>{`${level(app())}%`}</Text>
+          <Text class={`w-10 text-right tabular-nums ${note}`}>{`${level(app())}%`}</Text>
         </Slider>
         <Button testID={`island-mute-${app().id}`} accessibilityLabel={`${app().muted ? "Unmute" : "Mute"} ${app().name}`}
-          class={`p-2 disabled:opacity-50 ${feedback}`} disabled={!idle() || !app().can_mix}
+          class={`h-8 w-16 items-center justify-center disabled:opacity-50 ${feedback}`} disabled={!idle() || !app().can_mix}
           onPress={() => send("app-mute", app().id, app().muted ? 0 : 1)}><Text class={label}>{app().muted ? "Unmute" : "Mute"}</Text></Button>
-        <If when={app().tapped}>
-          <Button testID={`island-reset-${app().id}`} accessibilityLabel={`Reset ${app().name} volume`} class={`p-2 ${feedback}`}
+        <If when={app().tapped} else={<View class="w-14" />}>
+          <Button testID={`island-reset-${app().id}`} accessibilityLabel={`Reset ${app().name} volume`} class={`h-8 w-14 items-center justify-center disabled:opacity-50 ${feedback}`}
             disabled={!idle()} onPress={() => send("reset", app().id, 0)}><Text class={label}>Reset</Text></Button>
         </If>
       </View>
-      <If when={app().warning}><Text class={`px-2 ${note}`}>{app().warning}</Text></If>
+      <If when={app().warning}><Text class={`px-2 ${warning}`}>{app().warning}</Text></If>
     </View>}</Each>
-    <If when={String(error() || state.error() || state()?.warning || "")}>{text => <Text class={`px-2 ${note}`}>{text()}</Text>}</If>
+    <If when={String(error() || state.error() || state()?.warning || "")}>{text => <Text class={`px-2 ${warning}`}>{text()}</Text>}</If>
   </View>;
 }
 
 function Favorite(p: { id: string; name: string; press: () => void }) {
   const icon = resource(() => p.id, id => Bip.icon(id));
-  return <Button testID={`island-app-${p.id}`} accessibilityLabel={p.name} tooltip={p.name} onPress={p.press}
+  return <Button testID={`island-app-${p.id}`} accessibilityLabel={p.name} tooltip={<Hint text={p.name} />} onPress={p.press}
     class={`size-9 items-center justify-center ${feedback}`}>
     <If when={icon()} else={<Text class={label}>{p.name.slice(0, 1)}</Text>}>
       {src => <Image src={src()} class="size-7" />}
@@ -173,24 +180,28 @@ function Expanded(p: {
     ], at));
   }
 
-  return <View class="flex-1 px-3 pb-3">
-    <Scroll class="flex-1" contentClass="gap-1" testID="island-content" accessibilityLabel="Activity, playback, volume, servers and files">
+  return <View class="flex-1 pb-3">
+    <Scroll class="flex-1" contentClass="gap-1 px-3" fadingEdgeLength={16} testID="island-content" accessibilityLabel="Activity, playback, volume, servers and files">
       <Each of={p.items} key={item => item.id}>{item => (
         <Button testID={`island-activity-${item().id}`} accessibilityLabel={`${item().title}, ${status(item())}`}
           role={item().agent ? "link" : "button"} accessibilityHint={item().agent ? "Open Amp thread" : null}
           disabled={!item().agent && (!item().when || Bip.find(item().when!)?.kind !== "Application")}
-          onPress={() => openActivity(item())} class={`h-8 flex-row items-center gap-3 px-2 ${feedback}`}>
-          <Text class={`flex-1 ${label}`}>{item().title}</Text>
+          tooltip={<Hint text={item().title} />} onPress={() => openActivity(item())}
+          class={`min-h-8 flex-row items-center gap-2 px-2 py-1 ${feedback}`}>
+          <Text class={`flex-1 ${label} line-clamp-2`}>{item().title}</Text>
           <If when={item().progress !== null}>
-            <View class="w-[68px] h-1 rounded-full bg-veil">
+            <View class="w-[68px] h-1 rounded-full bg-on-blackout/35">
               <View class="h-1 rounded-full bg-on-blackout" style={{ width: 68 * (item().progress ?? 0) }} />
             </View>
           </If>
-          <Text class={note}>{item().agent ? `Amp · ${status(item())}` : status(item())}</Text>
+          <Text class={note} classList={{ "w-10 text-right tabular-nums": item().progress !== null }}>
+            {item().agent ? `Amp · ${status(item())}` : status(item())}
+          </Text>
         </Button>
       )}</Each>
       <If when={p.track}>{track => <View class="flex-row items-center">
         <Button class={`flex-1 h-12 flex-row items-center gap-2 px-2 ${feedback}`} testID="island-media-open"
+          tooltip={<Hint text={`${track().title || track().app} · ${track().artist || track().app}`} />}
           accessibilityLabel={`Open ${track().app}: ${track().title}`} onPress={() => p.media("open")}>
           <If when={track().artwork}>{src => <Image src={src()} class="size-9 rounded-lg" />}</If>
           <View class="flex-1">
@@ -230,6 +241,7 @@ function Expanded(p: {
           p.perform(Menu.popup([{ label: `Force Stop ${name}…`, onSelect: () => stop(id, true) }], e.pagePosition));
         }}>
           <Button testID={`server-${row().id}`} accessibilityLabel={`${row().name}, ${row().url ?? row().pid}`}
+            tooltip={<Hint text={`${row().name} · ${row().url ?? `PID ${row().pid}`}`} />}
             disabled={!row().url} class={`flex-1 h-8 flex-row items-center gap-2 px-2 ${feedback}`}
             onPress={() => p.perform(Bip.request({ method: "servers.open", id: row().id }))}>
             <Text class={`flex-1 ${label}`}>{row().name}</Text>
@@ -247,9 +259,9 @@ function Expanded(p: {
       <If when={!shelf()?.length && !shelf.error()}><Text class={`px-2 py-1 ${label}`}>Drop files here to keep them handy</Text></If>
       <Each of={shelf()} key={file => file.id}>{file => (
         <View class="flex-row items-center" onContextMenu={e => fileMenu(file(), e.pagePosition)}>
-          <Button class={`flex-1 h-8 flex-row items-center px-2 ${feedback}`} testID={`shelf-${file().id}`}
-            tooltip={file().path} accessibilityLabel={file().path} disabled={!file().available} onPress={() => p.perform(revealPath(file().path))}>
-            <Text class={`flex-1 ${label}`}>{file().name}</Text>
+          <Button class={`flex-1 h-8 flex-row items-center gap-2 px-2 ${feedback}`} testID={`shelf-${file().id}`}
+            tooltip={<Hint text={file().path} />} accessibilityLabel={file().path} disabled={!file().available} onPress={() => p.perform(revealPath(file().path))}>
+            <Text class={`flex-1 ${label}`} style={{ textOverflow: "ellipsis-middle" }}>{file().name}</Text>
             <If when={!file().available}><Text class={note}>Unavailable</Text></If>
           </Button>
           <Button class={`p-2 ${feedback}`} testID={`shelf-remove-${file().id}`} accessibilityLabel={`Remove ${file().name} from shelf`}
@@ -257,9 +269,11 @@ function Expanded(p: {
         </View>
       )}</Each>
     </Scroll>
-    <If when={String(p.message || servers.error() || shelf.error() || "")}>{error => <Text class={`px-2 ${note}`}>{error()}</Text>}</If>
-    <View class="flex-row items-center pt-2">
-      <Scroll horizontal scrollbar={false} class="flex-1 h-9" contentClass="flex-row gap-1" testID="island-favorites" accessibilityLabel="Favorite apps">
+    <If when={String(p.message || servers.error() || shelf.error() || "")}>{error => (
+      <Text class={`px-5 line-clamp-2 ${warning}`} tooltip={<Hint text={error()} />}>{error()}</Text>
+    )}</If>
+    <View class="flex-row items-center gap-2 px-3 pt-2">
+      <Scroll horizontal scrollbar={false} fadingEdgeLength={24} class="flex-1 h-9" contentClass="flex-row gap-0.5" testID="island-favorites" accessibilityLabel="Favorite apps">
         <Each of={favorites} key={app => app.id}>{app => <Favorite id={app().id} name={app().label} press={() => launch(app().id)} />}</Each>
       </Scroll>
       <Button testID="island-settings" accessibilityLabel="Island settings" class={`p-2 ${feedback}`} onPress={settings}>
@@ -320,7 +334,8 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
         return { title: "Amp", detail: count, brief: count };
       }
       const detail = item.agent === "waiting" ? "Approval" : status(item);
-      return { title: item.title, detail, brief: item.agent ? `${detail}: ${item.title}` : item.title };
+      const brief = item.agent || item.progress !== null ? `${detail}: ${item.title}` : item.title;
+      return { title: item.title, detail, brief };
     });
     for (const entry of providers()) {
       if (entry.limits.error()) continue;
@@ -408,7 +423,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
             )}</If>
           </Button>
         }>
-          <View class="flex-row items-center justify-center" style={{ height: notch()?.size.height ?? (notice() ? 28 : 10) }}>
+          <View class="flex-row items-center justify-center" style={{ height: notch()?.size.height ?? 28 }}>
             <If when={notice()}>{slots => <>
               <Text class={`flex-1 text-center ${label}`}>{slots()[0]}</Text>
               <View style={{ width: notch()?.size.width ?? 0 }} />
