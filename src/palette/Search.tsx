@@ -146,7 +146,8 @@ export function Search(p: {
   });
   keymap.bind("mod+k", toggle, { when: "always" });
   effect(() => {
-    if (browse() && !panel() && !selected() && profile()?.files) {
+    // A dotfile may be the only match, or sit below a selected app.
+    if (request() && !history() && !panel() && !selected()?.actions.includes("hidden")) {
       keymap.bind("shift+mod+.", p.toggleHidden, { when: "always" });
     }
     if (active() && card() < 0 && selected() === rows()[0]) {
