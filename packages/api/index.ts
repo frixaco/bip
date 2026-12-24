@@ -61,6 +61,12 @@ export const bip = {
     /** The current frontmost bundle id, or null if unavailable. */
     frontmost: () => host.call<string | null>("bip.apps.frontmost"),
   },
+  power: {
+    /** One idle-sleep hold per extension, released on disable or quit. */
+    hold: () => host.call<void>("bip.power.hold"),
+    /** Never stops a manual session or another extension's hold. */
+    release: () => host.call<void>("bip.power.release"),
+  },
   island: {
     /** Push the same id again to update its title and progress. */
     push: (activity: Activity) => host.call<void>("bip.island.push", activity),

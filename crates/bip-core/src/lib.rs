@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod island;
 pub mod kernel;
 pub mod links;
+pub mod power;
 pub mod recovery;
 mod translation;
 

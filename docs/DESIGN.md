@@ -371,7 +371,13 @@ stop_at_battery = 20
 stop_when_hot = true                   # ends a closed-lid session when the Mac runs hot
 start_on_power = true
 start_on_external_display = true
-start_with_apps = []
+start_with_apps = []                   # bundle IDs, any one counts as the app condition
+match = "any"                          # any or all enabled conditions
+unplug_delay = "0s"                    # only the power condition gets this grace period
+pause_while_locked = false
+start_at_launch = false
+move_pointer = false
+pointer_interval = "5m"               # 1m, 2m, 5m, 10m or 15m
 
 [switcher]
 window_pictures = true
@@ -650,9 +656,13 @@ The basic session is one OS call. On macOS it is a power assertion against idle 
 
 A session also starts by itself when the charger is in, when an external display is connected, or while an app you chose is open. Any one of these is enough, each has its own switch, and the app list is empty until you add an app. In Vorssaint all of this is off by default, so expect a difference: whenever the charger is in, the Mac stays awake. Whether that holds with the lid closed depends only on the `lid_closed` switch, which treats automatic sessions and the ones you start the same. Once you unplug the charger and the display, the session ends, and a Mac whose lid is shut goes to sleep.
 
-Automation follows Vorssaint's rules. Stopping an automatic session by hand suppresses automation until its conditions clear. The kernel saves that, so a restart does not turn keep awake back on. A timed manual session that runs out while the conditions still hold hands over to an automatic one. Automation never starts a session that the battery limit would end at once.
+Automation follows Vorssaint's rules. Stopping an automatic session by hand suppresses automation until its conditions clear or you change the rules. The kernel saves that, so a restart does not turn keep awake back on. A timed manual session that runs out while the conditions still hold hands over to an automatic one. With the power rule on, an open-ended manual session that has seen power ends after the unplug delay. A timed one keeps its end. Automation never starts a session that the battery limit would end at once.
+
+On this Mac, the signed prototype held one idle-system assertion and added a display assertion only when requested. A one-minute timer resumed after the app was killed with 57 seconds left and released its assertion at the original deadline. An extension's hold also released when the extension was disabled. These checks did not switch off lid sleep.
 
 The lid is different, because a power assertion does not cover it. Apple's documentation says the system "may still sleep for lid close", and the only mechanism the research found is `pmset disablesleep 1`, which needs root and switches sleep off for the whole system until it is switched back. Bip does what Vorssaint does: one admin prompt installs a sudoers rule that lets your user run exactly two commands, `pmset disablesleep 1` and `pmset disablesleep 0`, and bip checks the file with `visudo` before it trusts it. After that the toggle needs no password. The prompt appears only when you turn the switch on or start a session yourself. Until then an automatic session runs without closed-lid mode.
+
+In the Mac prototype only **Set Up…** in Keep Awake Settings can request this approval. Starting a timer, including from a hotkey, never prompts. The packaged helper checks Bip's own rule before each change and restores sleep if the kernel exits or stops checking in for ten seconds. The rule installation and real lid behavior still need separate tests.
 
 Switching sleep off this way has a side effect: macOS no longer turns the built-in display off when the lid closes, so it stays lit inside the closed Mac. `display_off_when_lid_closed`, on by default, turns it off while the session keeps running, and opening the lid brings it back. Vorssaint has the same switch, off by default, and does it by setting the brightness to zero.
 
@@ -660,7 +670,7 @@ Bip first puts the display to sleep, which needs no password, and checks that it
 
 Reports disagree on whether display sleep works at all while sleep is switched off, which is why there are two ways. The same doubt covers `display_may_sleep` with the lid open: if macOS's own timer turns out not to run during such a session, bip turns the display off itself after the idle time set in System Settings. M4 tests both on your Mac.
 
-`display_may_sleep` only lets macOS's own timer run, and that timer can be set to Never, as yours is on the charger. The switch then does nothing, so bip says so in a line under it, wherever the switch appears: "macOS never turns the screen off on the charger. Set a time in Lock Screen settings." A button beside the text opens that page. The line names the power source that is set to Never, and it goes away once both have a time. The kernel reads the two timers with `pmset -g custom`, which needs no permission, each time the switch is shown.
+`display_may_sleep` only lets macOS's own timer run, and that timer can be set to Never. The switch then does nothing, so bip says so in a line under it, wherever the switch appears: "macOS never turns the screen off on the charger. Set a time in Lock Screen settings." A button beside the text opens that page. The line names the power source that is set to Never, and it goes away once both have a time. The kernel reads the two timers with `pmset -g custom`, which needs no permission, each time the switch is shown.
 
 A Mac that cannot sleep in a closed bag is the one dangerous state in bip, so five guards surround it:
 

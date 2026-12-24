@@ -22,6 +22,7 @@ pub fn start(k: &'static Kernel) -> Result<(), String> {
     if listener.is_none() {
         *listener = Some(ipc::serve(&Mac, &k.data, move |req| dispatch(k, req))?);
     }
+    k.power.start(k)?;
     configure_agents(k)
 }
 
@@ -53,6 +54,7 @@ enum Request {
 pub fn dispatch(k: &Kernel, request: Value) -> Result<Value, String> {
     let catalog = || k.catalog.read().map_err(|_| "Catalog unavailable");
     match request["method"].as_str() {
+        Some(method) if method.starts_with("power.") => return k.power.dispatch(k, request),
         Some("island.list") => {
             let front = Mac.frontmost_bundle_id();
             let mut list = ACTIVITIES.dispatch(&request, front.as_deref())?;

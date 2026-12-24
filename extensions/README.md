@@ -52,4 +52,6 @@ Import `bip` from `@bip/api` in each `.ts` file. Register one callback per file:
 
 Use `bip.storage.get`, `set` and `remove` for persistent JSON, never secrets. Each extension gets up to 64 keys of 64 KiB each. `bip.apps.list()` returns names, bundle IDs and running status, and `bip.apps.frontmost()` returns a bundle ID or `null`. `bip.island.push({ id: "build", title: "Building", progress: 0.4 })` updates an activity owned by this extension. `bip.island.end("build", "Built")` shows the result briefly. Enable the island in Settings to see it.
 
+Use `await bip.power.hold()` during a job and `await bip.power.release()` in `finally`. Each extension has one shared hold, even across multiple views. Disabling the extension releases it. An extension alone cannot move the pointer or keep a closed Mac awake.
+
 NSH 0.10.1's macOS `AppView` has no per-view Rust module filter. Its `load` synchronously copies process-wide UI sets, which otherwise include `bip-native` even with an explicit capability policy. [The native component](../ext/bip-native/src/extensions/surface.rs) limits that snapshot to `nsh/base` on the main thread, restores the two shell sets, and skips registration of nested extension surfaces. Revisit the restore list if the shell adds another Rust UI set. This is in-process isolation, not protection against a native crash.

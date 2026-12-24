@@ -63,13 +63,17 @@ fn components(components: &nsh_platform_macos::Components) {
 }
 
 fn commands() -> Result<(), String> {
-    let commands = extensions::discover()?
+    let k = kernel()?;
+    let mut guests = extensions::discover()?;
+    guests.retain(|e| e.enabled);
+    k.power
+        .set_extensions(k, guests.iter().map(|e| e.name.clone()).collect())?;
+    let commands = guests
         .into_iter()
-        .filter(|e| e.enabled)
         .flat_map(|e| e.commands)
         .map(|c| (c.id, c.title, c.action))
         .collect();
-    kernel()?.catalog.write().unwrap().set_extensions(commands);
+    k.catalog.write().unwrap().set_extensions(commands);
     Ok(())
 }
 
@@ -92,6 +96,7 @@ impl Bip {
 
     /// A requested quit should leave the agent stopped until the next launch.
     pub fn prepare_quit() -> Result<(), String> {
+        kernel()?.power.quit()?;
         if let Some(state) = kernel::recovery() {
             state.quit(&Mac)?;
         }
@@ -141,6 +146,9 @@ impl Bip {
     pub async fn request(request: JsonValue) -> Result<JsonValue, String> {
         worker(move || {
             let k = kernel()?;
+            if request == json!({"method":"power.setup"}) {
+                return k.power.setup(k);
+            }
             let context = request["method"] == "island.context";
             let response = island::dispatch(k, request)?;
             // Only the shell, never a socket client, can keep the key filter live.
@@ -318,6 +326,7 @@ impl Bip {
             "codex"=>"https://chatgpt.com/codex/settings/usage",
             "antigravity"=>"https://antigravity.google.com/",
             "settings"=>kernel()?.config.to_str().ok_or("Invalid directory")?,
+            "lock-screen"=>"x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension",
             "audio"=>"x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
             "accessibility"=>"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
             _=>return Err("Unknown provider".into())

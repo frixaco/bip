@@ -27,6 +27,7 @@ pub struct Kernel {
     pub clipboard: Clipboard,
     pub headphones: Headphones,
     pub mixer: Mixer,
+    pub power: crate::power::Manager,
     pub events: Receiver<String>,
     sender: Sender<String>,
     watchers: Mutex<Vec<Box<dyn Send>>>,
@@ -129,6 +130,7 @@ impl Kernel {
             clipboard,
             headphones,
             mixer: Mixer::new(Mac),
+            power: crate::power::Manager::default(),
             sender,
             events,
             watchers: Mutex::new(watchers),
@@ -222,6 +224,7 @@ impl Kernel {
             .inspect_err(|e| self.catalog.write().unwrap().warning = Some(e.clone()))?;
         self.clipboard.set_filters(filters)?;
         self.headphones.set_enabled(pause)?;
+        self.power.refresh(self)?;
         crate::island::configure_agents(self)
     }
 

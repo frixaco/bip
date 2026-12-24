@@ -48,7 +48,11 @@ On macOS 27.3, click **+** and search for **Bip Prototype**. The build in `out/`
 
 Restart, Shut Down, Log Out, Empty Trash and Quit All Applications ask for confirmation, including from a hotkey. Escape cancels. If you set `[actions].confirm`, your list replaces the defaults. Test these actions only in a disposable macOS VM.
 
-Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The prototype leaves ⌘Tab alone pending the [signed switcher test](spikes/4-switcher/README.md). It has no signed update feed or keep-awake mode.
+Type `keep awake 2h`, `keep awake until 18:30`, `keep awake extend 30m` or `Stop Keep Awake`. The packaged command supports the same controls, for example `bip keep-awake status`. In **Keep Awake Settings**, automatic sessions start on power or an external display by default. Stopping one suppresses it until the conditions clear. When a manual timer expires, automatic conditions can keep the Mac awake. If you already have a custom widget layout, add **Keep Awake** in **Widgets**.
+
+Ordinary sessions need no administrator access. **Set Up…** for closed-lid mode is experimental: it installs a per-user rule for the two `pmset disablesleep` commands. Test setup only in a disposable VM. An alternate config or data directory disables setup. Do not rely on closed-lid operation until the guard and display have been tested on hardware.
+
+Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The prototype leaves ⌘Tab alone pending the [signed switcher test](spikes/4-switcher/README.md). It has no signed update feed.
 
 ## Features
 

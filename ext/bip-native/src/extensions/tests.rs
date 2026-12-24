@@ -184,6 +184,8 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
             "bip.storage.remove",
             "bip.apps.list",
             "bip.apps.frontmost",
+            "bip.power.hold",
+            "bip.power.release",
             "bip.island.push",
             "bip.island.end",
         ]
@@ -193,6 +195,8 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     assert!(!access.allows_host("bip.exec"));
     assert!(!access.allows_host("bip.request"));
     assert!(!access.allows_host("bip.apps.launch"));
+    assert!(!access.allows_host("bip.power.setup"));
+    assert!(!access.allows_host("bip.power.stop"));
     assert!(!access.allows_host("bip.island.list"));
     assert!(!access.allows_home_dir());
     assert!(!access.allows_open_url("https://example.org"));
@@ -219,6 +223,8 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
               const name = await bip.storage.get("last");
               await bip.storage.remove("last");
               if (await bip.storage.get("absent") !== undefined) throw Error("missing");
+              await bip.power.hold();
+              await bip.power.release();
               await bip.island.push({ id: "job", title: name, progress: 0.4, when: id });
               await bip.island.end("job", "Finished");
               result.set(name);
@@ -248,6 +254,7 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
             }
             "bip.storage.get" => assert_eq!(args, json!({"key":"absent"})),
             "bip.storage.remove" => assert_eq!(args, json!({"key":"last"})),
+            "bip.power.hold" | "bip.power.release" => assert!(args.is_null()),
             "bip.island.push" => assert_eq!(
                 args,
                 json!({"id":"job","title":"Demo","progress":0.4,"when":"org.demo"})

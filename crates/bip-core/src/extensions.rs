@@ -15,6 +15,8 @@ pub const METHODS: &[&str] = &[
     "bip.storage.remove",
     "bip.apps.list",
     "bip.apps.frontmost",
+    "bip.power.hold",
+    "bip.power.release",
     "bip.island.push",
     "bip.island.end",
 ];
@@ -27,6 +29,10 @@ pub fn call(k: &Kernel, owner: &str, method: &str, args: Value) -> Result<Value,
         }
         "bip.apps.list" if args.is_null() => Ok(apps(Mac.bundles(), Mac.running())),
         "bip.apps.frontmost" if args.is_null() => Ok(json!(Mac.frontmost_bundle_id())),
+        "bip.power.hold" | "bip.power.release" if args.is_null() => {
+            k.power.extension(k, owner, method == "bip.power.hold")?;
+            Ok(Value::Null)
+        }
         "bip.island.push" | "bip.island.end" => island::dispatch(k, activity(owner, method, args)?),
         _ => Err("Unsupported extension call or arguments".into()),
     }

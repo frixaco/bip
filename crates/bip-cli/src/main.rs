@@ -8,6 +8,7 @@ use std::{env, process::ExitCode};
 const HELP: &str = "Usage: bip --version
        bip run <command> [args...]
        bip search <query>
+       bip keep-awake [2h | until HH:MM | extend 30m | stop | toggle | status]
        bip ext new <name> | reload <name>
        bip config check | schema
        bip island push --id ID --title TITLE [--progress 0..1] [--when BUNDLE_ID]
@@ -24,6 +25,16 @@ fn request(args: &[&str]) -> Result<Value, String> {
         }
         ["search", query @ ..] if !query.is_empty() => {
             json!({"method":"search","query":query.join(" ")})
+        }
+        ["keep-awake", action @ ("stop" | "toggle" | "status")] => {
+            json!({"method":format!("power.{action}")})
+        }
+        ["keep-awake", "extend", value] => json!({"method":"power.extend", "value":value}),
+        ["keep-awake", "until", time] => {
+            json!({"method":"power.start", "value":format!("until {time}")})
+        }
+        ["keep-awake"] | ["keep-awake", _] => {
+            json!({"method":"power.start", "value":args.get(1).unwrap_or(&"")})
         }
         ["ext", "reload", name] => json!({"method":"ext.reload", "name":name}),
         ["config", action @ ("check" | "schema")] => json!({"method":format!("config.{action}")}),
@@ -67,6 +78,7 @@ fn request(args: &[&str]) -> Result<Value, String> {
 
 fn run(args: &[&str]) -> Result<(), String> {
     match args {
+        ["--lid-guard"] => bip_platform::lid::run_guard()?,
         ["ext", "new", name] => scaffold::create(name)?,
         ["--help" | "-h"] => println!("{HELP}"),
         ["--version" | "-V" | "version"] => println!(

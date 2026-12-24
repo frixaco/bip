@@ -60,6 +60,34 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
     ("calculator", &[("enabled", Bool), ("currency", Currency)]),
     ("web_search", &[("with", Provider)]),
     ("actions", &[("confirm", Strings)]),
+    (
+        "keep_awake",
+        &[
+            ("display_may_sleep", Bool),
+            ("lid_closed", Bool),
+            ("display_off_when_lid_closed", Bool),
+            ("stop_at_battery", Percent),
+            ("stop_when_hot", Bool),
+            ("start_on_power", Bool),
+            ("start_on_external_display", Bool),
+            ("start_with_apps", Strings),
+            ("match", Choice(&["any", "all"])),
+            (
+                "unplug_delay",
+                Choice(&[
+                    "0s", "5s", "10s", "15s", "20s", "25s", "30s", "35s", "40s", "45s", "50s",
+                    "55s", "60s",
+                ]),
+            ),
+            ("pause_while_locked", Bool),
+            ("start_at_launch", Bool),
+            ("move_pointer", Bool),
+            (
+                "pointer_interval",
+                Choice(&["1m", "2m", "5m", "10m", "15m"]),
+            ),
+        ],
+    ),
     ("audio", &[("pause_on_disconnect", Bool)]),
     (
         "switcher",
