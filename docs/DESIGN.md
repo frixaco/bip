@@ -596,7 +596,7 @@ An amount with no target, such as `100 usd`, is converted to the currency of you
 
 The kernel fetches exchange rates at most once a day, caches them on disk so the last snapshot answers offline, and hands the table to the engine with each call. Fiat rates come from Frankfurter, an open-source service that needs no key and blends central banks' published rates. The European Central Bank's list alone would not do: it has about 30 currencies, and UZS and KZT are not among them. I called Frankfurter on 2026-12-21 and it returned USD to UZS, KZT, RUB and EUR.
 
-Crypto rates come from the `currency-api` project's daily files, fetched by date with its mirror as the fallback, because its `latest` address can be cached for a week. That project names no source for its numbers, so crypto answers are approximate. Both sources are set under `[calculator]` and can be replaced.
+Crypto rates come from the `currency-api` project's daily files, fetched by date with its mirror as the fallback, because its `latest` address can be cached for a week. Just after midnight UTC, both hosts can return 404 before the day's file is published. Only then does bip ask for the previous day. It checks the date inside each file against the date it requested. That project names no source for its numbers, so crypto answers are approximate. Both sources are set under `[calculator]` and can be replaced.
 
 ## The rest of Tinycast becomes catalog entries, extensions, or is left out
 
@@ -924,7 +924,7 @@ The packaged Mac prototype opened Calculator, hid and reopened with ⌃⌥Space 
 - That macOS counts a program bip starts as bip comes from an Apple engineer's answer on the developer forum. That the private call undoes this comes from Chromium's use of it. I tested neither.
 - How macOS 27.3 treats an app with a partial Accessibility grant comes from Apple's release notes and support page, reports by two developers, and Tinycast's source. I tested none of it.
 - The tap limits in the mixer section come from FineTune's issue tracker and two developers' write-ups, not from a tap of my own.
-- Frankfurter was called once. Its terms, limits and uptime are not checked, and neither is the crypto source.
+- The Mac prototype fetched 204 USD quotes including 39 crypto rates, and the mirrored BTC quote matched. The providers' terms, limits and uptime remain unchecked.
 - A headless NSH engine in the Linux daemon is an idea from a dependency list, not a test. That Omarchy serves the PulseAudio protocol is inferred from `pamixer` in its package list.
 - Packaging the full release with its helper, launch agent, Developer ID and update signature has not been tested.
 - That the island passes clicks through its empty area and gets hover without activating comes from NSH's documentation and source, not from a run.

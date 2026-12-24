@@ -61,8 +61,7 @@ fn rates_at(
         Ok(table) => table,
         Err(error) => return cached.ok_or(error),
     };
-    let Ok(coins) = crypto(source, now.date(), false).or_else(|_| crypto(source, now.date(), true))
-    else {
+    let Some(coins) = published_coins(source, now.date()) else {
         // A partial first download can answer fiat for this session, but must
         // not displace or renew the last complete offline snapshot.
         return Ok(cached.unwrap_or(rates));
@@ -106,13 +105,34 @@ fn fiat(bytes: &[u8]) -> Result<Table, String> {
     Ok(table)
 }
 
-fn crypto(source: &impl Rates, date: Date, mirror: bool) -> Result<Table, String> {
+fn published_coins(source: &impl Rates, date: Date) -> Option<Table> {
+    // At UTC midnight both hosts can still be waiting for the daily release.
+    // Do not treat an outage or a malformed response as a publication delay.
+    let primary = crypto(source, date, false);
+    if let Ok(Some(values)) = primary {
+        return Some(values);
+    }
+    match crypto(source, date, true) {
+        Ok(Some(values)) => Some(values),
+        Ok(None) if matches!(primary, Ok(None)) => {
+            let previous = date.previous_day()?;
+            [false, true]
+                .into_iter()
+                .find_map(|mirror| crypto(source, previous, mirror).ok().flatten())
+        }
+        _ => None,
+    }
+}
+
+fn crypto(source: &impl Rates, date: Date, mirror: bool) -> Result<Option<Table>, String> {
     #[derive(Deserialize)]
     struct Daily {
         date: String,
         usd: Table,
     }
-    let bytes = source.crypto((date.year(), date.month() as u8, date.day()), mirror)?;
+    let Some(bytes) = source.crypto((date.year(), date.month() as u8, date.day()), mirror)? else {
+        return Ok(None);
+    };
     let daily: Daily = serde_json::from_slice(&bytes).map_err(|_| "Invalid crypto rates")?;
     if daily.date != date.to_string() || daily.usd.get("usd") != Some(&1.) {
         return Err("Unexpected crypto snapshot".into());
@@ -129,7 +149,7 @@ fn crypto(source: &impl Rates, date: Date, mirror: bool) -> Result<Table, String
     if !coins.contains_key("BTC") {
         return Err("Incomplete crypto rates".into());
     }
-    Ok(coins)
+    Ok(Some(coins))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -242,15 +262,48 @@ mod tests {
             Ok(self.fiat.ok_or("offline")?.into())
         }
 
-        fn crypto(&self, date: (i32, u8, u8), mirror: bool) -> Result<Vec<u8>, String> {
+        fn crypto(&self, date: (i32, u8, u8), mirror: bool) -> Result<Option<Vec<u8>>, String> {
             assert_eq!(date, (2024, 2, 29));
             self.calls
                 .borrow_mut()
                 .push(if mirror { "mirror" } else { "primary" });
-            Ok((if mirror { self.mirror } else { self.primary })
-                .ok_or("offline")?
-                .into())
+            Ok(Some(
+                (if mirror { self.mirror } else { self.primary })
+                    .ok_or("offline")?
+                    .into(),
+            ))
         }
+    }
+
+    #[test]
+    fn both_hosts_must_report_an_unpublished_day_before_using_yesterday() {
+        struct Publication {
+            published: bool,
+        }
+        impl Rates for Publication {
+            fn fiat(&self) -> Result<Vec<u8>, String> {
+                Ok(FIAT.into())
+            }
+            fn crypto(&self, date: (i32, u8, u8), mirror: bool) -> Result<Option<Vec<u8>>, String> {
+                match date {
+                    (2024, 3, 1) if self.published && mirror => Ok(Some(
+                        CRYPTO
+                            .replace("02-29", "03-01")
+                            .replace("0.00001", "0.00002")
+                            .into(),
+                    )),
+                    (2024, 3, 1) => Ok(None),
+                    (2024, 2, 29) if !self.published => Ok(Some(CRYPTO.into())),
+                    _ => panic!("Unexpected request for {date:?}"),
+                }
+            }
+        }
+        let data = tempfile::tempdir().unwrap();
+        let now = datetime!(2024-03-01 00:04 UTC);
+        let first = rates_at(data.path(), false, now, &Publication { published: false }).unwrap();
+        assert_eq!(first["BTC"], 0.00001);
+        let latest = rates_at(data.path(), true, now, &Publication { published: true }).unwrap();
+        assert_eq!(latest["BTC"], 0.00002);
     }
 
     #[test]
@@ -381,7 +434,13 @@ mod tests {
         for code in ["EUR", "KZT", "RUB", "UZS", "BTC", "ETH"] {
             assert!(table[code] > 0.);
         }
-        let mirror = crypto(&Mac, OffsetDateTime::now_utc().date(), true).unwrap();
+        let today = OffsetDateTime::now_utc().date();
+        let mirror = crypto(&Mac, today, true).unwrap().unwrap_or_else(|| {
+            assert!(crypto(&Mac, today, false).unwrap().is_none());
+            crypto(&Mac, today.previous_day().unwrap(), true)
+                .unwrap()
+                .unwrap()
+        });
         assert_eq!(table["BTC"], mirror["BTC"]);
         assert!(dir.path().join(CACHE).is_file());
         println!(
