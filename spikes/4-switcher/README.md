@@ -1,6 +1,8 @@
 # S4 — can a session tap own ⌘Tab without changing macOS?
 
-No verdict yet. This is a disposable AppKit probe, not the switcher. **It never changes a symbolic shortcut.** Its only private hotkey query reads ID 1. The two picture buttons target the bundled test letters, not arbitrary windows. No screenshots are saved by the probe.
+**Prototype verdict on macOS 27.3.1: session event tap and ScreenCaptureKit.** The owner saw only the probe on 10/10 physical presses and the native switcher on the first press after a forced exit. The shortcut stayed enabled throughout. Secure Input suspended interception and the same tap resumed for 12 presses. Both capture routes showed the correct normal, minimized, hidden and other-Space letters, so neither private takeover nor private capture is needed. The uncut recordings, visual confirmation during Secure Input and long-term prompt frequency remain unverified.
+
+This is a disposable AppKit probe, not the switcher. **It never changes a symbolic shortcut.** Its only private hotkey query reads ID 1. The two picture buttons target the bundled test letters, not arbitrary windows. No screenshots are saved by the probe.
 
 ## Build only (repository root, macOS 27.3 SDK or newer)
 

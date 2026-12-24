@@ -380,6 +380,7 @@ move_pointer = false
 pointer_interval = "5m"               # 1m, 2m, 5m, 10m or 15m
 
 [switcher]
+enabled = false                        # opt in after quitting FinderTab
 window_pictures = true
 hide_apps_without_windows = "all"      # all, finder or none
 
@@ -740,16 +741,9 @@ Bip takes over FinderTab's job and goes further. Every ⌘Tab opens bip's switch
 
 The keys stay FinderTab's: Tab and ⇧Tab or the arrow keys to move, Return or releasing ⌘ to switch, Escape to cancel, H to hide and Q to quit the selected app, and a click to pick. Clicking one picture goes to that window. The panel keeps its glass look and its ordering by most recent use. While another app holds Secure Input, bip gives ⌘Tab back to macOS, because an event tap sees no keys then.
 
-Two things here are uncertain, and the fourth spike settles both on your macOS before any switcher code is written:
+The [fourth spike](../spikes/4-switcher/README.md) chose a session event tap and ScreenCaptureKit on macOS 27.3.1. The native shortcut stayed enabled across ten physical presses and worked on the first press after a forced exit. The public capture API showed all four test windows, including one on another Space. How often macOS repeats its consent prompt remains unknown.
 
-- Taking over ⌘Tab. FinderTab does it with an event tap alone. Vorssaint's source says that is not enough, because the Dock's ⌘Tab "is a symbolic hotkey, not an event the session tap can swallow". It can switch the system shortcut off through a private call, but that setting is off by default, so out of the box it also relies on the tap. Both cannot be right for the same macOS version.
-- Thumbnails. The public route is ScreenCaptureKit, which needs the Screen Recording permission and, on macOS 15, showed a consent prompt again every month. Whether macOS 26 and 27 still do is not verified. Vorssaint uses a private capture call first, which also returns minimized windows and windows on other Spaces.
-
-One rule holds whichever route the spike picks: **while the switcher is on and bip is running, ⌘Tab is bip's, and in every other case it is macOS's own.** Turning the switcher off, quitting bip and a crash all give ⌘Tab back at once, with nothing for you to do.
-
-The event tap is the first choice, because it keeps that rule for free: a tap ends with the process that owns it. The private call is used only if the tap cannot swallow ⌘Tab on your macOS. It leaves the system's shortcut off after bip exits, so bip then runs the same small guard process that closed-lid mode uses, for as long as the shortcut is off. The guard waits for the app to exit for any reason and switches the shortcut back on. Bip switches it back itself when it quits or the switcher is turned off. It also writes a marker before switching the shortcut off, so that a launch after both bip and the guard were killed still restores it.
-
-Both private calls fall under [decision 3](#decisions-you-made). Without Screen Recording, the switcher shows app icons and window titles only. The switcher is for the Mac only.
+**While the switcher is on and bip is running, ⌘Tab is bip's, and in every other case it is macOS's own.** The tap ends with its process. Bip never disables the symbolic shortcut. Without Screen Recording, the switcher shows app icons and window titles only.
 
 ## Dynamic island: activities that need you, and modules that follow the front app
 

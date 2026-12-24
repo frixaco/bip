@@ -54,7 +54,7 @@ Ordinary sessions need no administrator access. **Set Up…** for closed-lid mod
 
 Look for **Active now** beside **Keep awake with the lid closed** before closing the lid. The switch alone means the mode is available for sessions. After a crash, Bip restores sleep and leaves closed-lid mode off until you start a session yourself or choose **Enable Again…**. The [hardware test](docs/DESIGN.md#keep-awake-matches-vorssaint-and-closed-lid-mode-costs-one-admin-prompt) covered a MacBook on power with no external display.
 
-Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The prototype leaves ⌘Tab alone pending the [signed switcher test](spikes/4-switcher/README.md). It has no signed update feed.
+Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The [signed switcher test](spikes/4-switcher/README.md) found that a session tap can intercept ⌘Tab without disabling the macOS shortcut. The prototype has no signed update feed.
 
 ## Features
 
