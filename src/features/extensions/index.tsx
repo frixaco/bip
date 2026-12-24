@@ -1,9 +1,10 @@
-import { List, computed, effect, resource, signal, Text, View } from "nsh";
+import { List, cleanup, computed, effect, resource, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { Extensions, ExtensionSurface, type ResultRow } from "bip-native";
-import { guests, profile } from "../../state/profile";
-
-const button = "rounded-lg px-3 py-2 hover:bg-keycap focus-visible:bg-accent active:opacity-70";
+import { Extensions, ExtensionSurface, type ExtensionCommand, type ExtensionInfo, type ResultRow } from "bip-native";
+import { commands } from "../../state/commands";
+import { guests, message, profile } from "../../state/profile";
+import { Hint } from "../../ui";
+import { Control } from "../../ui/Controls";
 
 // One timer per manifest entry, independent of the number of visible widgets.
 export function backgroundTasks() {
@@ -63,53 +64,153 @@ export function providerResults(query: () => string) {
   });
 }
 
-/** The palette owns navigation; discovery never starts an extension. */
-export function ManageExtensions(p: { onOpen: (command: string) => void; onChange?: () => void }) {
-  const catalog = resource(profile, () => Extensions.list());
-  function refresh() {
-    catalog.refetch();
-    p.onChange?.();
+function contributions(row: ExtensionInfo) {
+  const count = row.commands.length;
+  return [count && `${count} command${count === 1 ? "" : "s"}`, row.launcher.length && "Launcher widget",
+    row.island.length && "Island widget", row.search && "Search provider", row.background.length && "Background task"]
+    .filter(Boolean).join(" · ");
+}
+
+function diagnostic(error: unknown) {
+  return String(error).replace(/^(Error: )+/, "");
+}
+
+// The host accepts a reload request synchronously. Only the surface can report a build failure.
+function Reload(p: { name: string; disabled?: boolean }) {
+  const requested = signal("");
+  let timer: ReturnType<typeof setTimeout>;
+  cleanup(() => clearTimeout(timer));
+  function reload() {
+    Extensions.reload(p.name);
+    requested.set(p.name);
+    clearTimeout(timer);
+    timer = setTimeout(() => requested.set(""), 1500);
   }
+  return <View tooltip={<Hint text={`Restart all open views and widgets for ${p.name}`} />}>
+    <Control id={`reload-${p.name}`} label={requested() === p.name ? "Reload requested" : "Reload"}
+      subject={p.name} press={reload} disabled={p.disabled || requested() === p.name} />
+  </View>;
+}
+
+/** The palette owns navigation; discovery never starts an extension. */
+export function ManageExtensions(p: {
+  onOpen: (command: string) => void | Promise<void>;
+  onChange?: () => void | Promise<void>;
+}) {
+  const catalog = resource(profile, () => Extensions.list());
+  const pending = signal(false);
+  const running = signal("");
+  const failure = signal("");
+  const busy = () => pending() || catalog.loading() || !!running();
+  const error = () => failure() || (catalog.error() ? `Couldn’t read extensions: ${diagnostic(catalog.error())}` : "");
+  const blocked = () => busy() || !!error();
+  let disposed = false;
+  cleanup(() => { disposed = true; });
+
+  async function open(command: ExtensionCommand) {
+    if (blocked()) return;
+    if (command.action) running.set(command.id);
+    try {
+      await p.onOpen(command.id);
+    } catch (e) {
+      if (!disposed) failure.set(`Command unavailable: ${diagnostic(e)}`);
+    } finally {
+      // The palette stays here on action failure. Read the host's last error.
+      if (command.action && !disposed) {
+        running.set("");
+        catalog.refetch();
+      }
+    }
+  }
+
+  async function refresh(row?: ExtensionInfo) {
+    if (busy()) return;
+    const previous = profile();
+    pending.set(true);
+    failure.set("");
+    try {
+      if (row) Extensions.setEnabled(row.name, !row.enabled);
+      // The palette updates the catalog and publishes a new profile. Wait for it
+      // before offering commands, especially ones that have just been enabled.
+      await p.onChange?.();
+      if (!disposed && previous === profile()) {
+        if (p.onChange && message()) failure.set(`Couldn’t refresh extensions: ${diagnostic(message())}`);
+        catalog.refetch();
+      }
+    } catch (e) {
+      if (!disposed) failure.set(`Couldn’t refresh extensions: ${diagnostic(e)}`);
+    } finally {
+      if (!disposed) pending.set(false);
+    }
+  }
+
   return (
     <View class="flex-1">
       <View class="flex-row items-center px-4 py-2 border-b border-border">
-        <Text class="flex-1 text-sm text-muted-foreground">{catalog.loading() ? "Reading manifests…" : "Changes apply until Bip quits"}</Text>
-        <Button class={button} onPress={refresh}><Text class="text-sm text-foreground">Refresh</Text></Button>
+        <Text class="flex-1 text-sm text-muted-foreground" accessibilityLiveRegion="polite">
+          {running() ? "Running action…" : busy() ? "Reading extensions…" : "Changes last until Bip quits"}
+        </Text>
+        <Control id="extensions-refresh" label="Refresh" subject="extensions" disabled={busy()} press={() => refresh()} />
       </View>
-      <If when={catalog.error()}><Text class="p-4 text-destructive">{String(catalog.error())}</Text></If>
-      <List each={catalog() ?? []} keyExtractor={row => row.name} estimatedItemSize={80} class="flex-1">
-        {row => (
-          <View class="px-4 py-3 gap-1 border-b border-border">
+      <If when={error()}>
+        <Text role="alert" class="px-4 py-2 text-sm text-destructive select-text">{error()}</Text>
+      </If>
+      <List testID="extensions" accessibilityLabel="Extensions" each={catalog() ?? []} keyExtractor={row => row.name}
+        estimatedItemSize={84} class="flex-1" contentClass="pb-3"
+        empty={<If when={!error() && !busy()}>
+          <Text class="pt-20 text-center text-sm text-muted-foreground">
+            {profile() ? "No extensions found. Add an extension and refresh the list." : "Waiting for Bip to load your profile…"}
+          </Text>
+        </If>}>
+        {row => {
+          const details = computed(() => contributions(row()));
+          return <View class="px-4 py-2.5 gap-1 border-b border-border">
             <View class="flex-row items-center gap-2">
-              <Text class="flex-1 font-semibold text-foreground">{row().title}</Text>
-              <If when={row().search || row().commands.length + row().launcher.length + row().island.length + row().background.length > 0}>
-                <Button class={button} onPress={() => { Extensions.setEnabled(row().name, !row().enabled); refresh(); }}>
-                  <Text class="text-sm text-muted-foreground">{row().enabled ? "Disable" : "Enable"}</Text>
-                </Button>
+              <View class="flex-1 min-w-0 gap-1" tooltip={<Hint text={`${row().title} (${row().name})`} />}>
+                <Text role="header" class="line-clamp-1 font-semibold text-foreground">{row().title}</Text>
+                <Text class="text-xs text-muted-foreground">
+                  {details() ? `${row().enabled ? "Enabled" : "Disabled"} · ${details()}` : "Unavailable · Fix the issue below, then refresh"}
+                </Text>
+              </View>
+              <If when={details()}>
+                <If when={row().enabled}><Reload name={row().name} disabled={blocked()} /></If>
+                <Control id={`toggle-${row().name}`} label={row().enabled ? "Disable" : "Enable"} subject={row().title}
+                  disabled={blocked()} press={() => refresh(row())} />
               </If>
             </View>
-            <If when={row().error}><Text class="text-sm text-destructive">{row().error}</Text></If>
+            <If when={row().error}>
+              <Text class="text-sm text-destructive select-text">{details() ? `Last error: ${diagnostic(row().error)}` : row().error}</Text>
+            </If>
             <If when={row().enabled}>
               <Each of={row().commands} key={command => command.id}>
-                {command => <Button class={button} onPress={() => p.onOpen(command().id)}>
-                  <Text class="text-sm text-primary">{command().title}</Text>
-                </Button>}
+                {command => {
+                  const verb = () => commands[command().action ? "extension" : "view"].label;
+                  return <Button testID={command().id} accessibilityLabel={`${verb()}: ${command().title} (${row().name})`}
+                    tooltip={<Hint text={command().title} />} disabled={blocked()} onPress={() => open(command())}
+                    class="flex-row items-center gap-3 rounded-lg px-2.5 py-1.5 hover:bg-keycap focus-visible:bg-accent active:bg-accent disabled:opacity-50">
+                    <Text class="flex-1 line-clamp-1 text-sm text-primary">{command().title}</Text>
+                    <Text class="text-xs font-medium text-muted-foreground">{running() === command().id ? "Running…" : verb()}</Text>
+                  </Button>;
+                }}
               </Each>
             </If>
-          </View>
-        )}
+          </View>;
+        }}
       </List>
     </View>
   );
 }
 
 export function ExtensionView(p: { command: string }) {
+  const name = () => p.command.slice(4).split("/")[0];
   return (
     <View class="flex-1">
       <ExtensionSurface command={p.command} class="flex-1" />
-      <Button class={`${button} self-end mr-2 mb-1`} onPress={() => Extensions.reload(p.command.slice(4).split("/")[0])}>
-        <Text class="text-sm text-muted-foreground">Reload</Text>
-      </Button>
+      <View class="flex-row items-center gap-3 px-4 py-2 border-t border-border">
+        <Text class="flex-1 line-clamp-1 text-sm text-muted-foreground">Extension: {name()}</Text>
+        <Text class="text-xs text-muted-foreground">Esc to go back</Text>
+        <Reload name={name()} />
+      </View>
     </View>
   );
 }
