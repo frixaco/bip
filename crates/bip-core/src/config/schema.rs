@@ -22,6 +22,7 @@ enum Rule {
 const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
     ("favorites", &[("*", Bool)]),
     ("hidden", &[("*", Bool)]),
+    ("window_access", &[("*", Bool)]),
     ("aliases", &[("*", Text)]),
     ("quicklinks", &[("*", Text)]),
     ("hotkeys", &[("*", Text)]),

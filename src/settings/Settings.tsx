@@ -16,6 +16,36 @@ const source = (key:string) => profile()?.sources[key] ?? "Default";
 const values = () => profile()?.values;
 const open = (id:string) => Bip.provider(id).catch(e=>message.set(String(e)));
 
+function Switcher() {
+  const prefs = () => values()?.switcher;
+  const pictures = () => prefs()?.window_pictures !== false;
+  const filter = () => prefs()?.hide_apps_without_windows ?? "all";
+  const native = () => !pictures() && filter() === "none";
+  const note = () => profile()?.switcherError || (!prefs()?.enabled || native() ? "macOS handles ⌘Tab." :
+    !pictures() && filter() === "finder" ? "Bip steps in only when Finder has no windows." : "Release ⌘ to switch. Escape cancels.");
+  return <View>
+    <Option title="Use ⌘Tab" note={note()}>
+      <If when={profile()?.switcherError}><Control id="switcher-retry" label="Try Again" press={()=>refresh("accessibility")} /></If>
+      <Toggle id="switcher-enabled" label="Use ⌘Tab" checked={!!prefs()?.enabled} set={v=>save("switcher","enabled",v)} />
+    </Option>
+    <Option title="Window previews" note={!pictures() ? "Show app icons only." : !profile()?.screenAccess ? "Icons and titles until Screen Recording is allowed." : "Click a preview to focus that window."}>
+      <If when={pictures() && prefs()?.enabled && !profile()?.screenAccess}>
+        <Control id="switcher-recording" label="Allow Previews" press={()=>open("screen-recording")} />
+      </If>
+      <Toggle id="switcher-pictures" label="Window previews" checked={pictures()} set={v=>save("switcher","window_pictures",v)} />
+    </Option>
+    <Option title="Hide apps without windows">
+      <Choices id="switcher-hide" options={{all:"All",finder:"Finder",none:"None"}} value={filter()} set={v=>save("switcher","hide_apps_without_windows",v)} />
+    </Option>
+    <Accessibility id="ax" onGrant={async()=>{if(profile()?.switcherError) await refresh("accessibility");}} />
+    <Each of={guests()} key={g=>g.name}>{guest=>(
+      <Option title={guest().title} note="Allow this extension to read window titles and focus windows.">
+        <Toggle id={`windows-${guest().name}`} label={`Window access for ${guest().title}`} checked={!!values()?.window_access?.[guest().name]} set={v=>save("window_access",guest().name,v)} />
+      </Option>
+    )}</Each>
+  </View>;
+}
+
 function General() {
   const currency = signal(values()?.calculator?.currency || profile()?.currency || "");
   const apply = () => save("calculator", "currency", currency().trim().toUpperCase() || null);
@@ -328,10 +358,7 @@ export function Settings() {
           <Option title="Agent sounds"><Toggle id="sounds" label="Agent sounds" checked={values()?.sounds?.agents !== false} set={v=>save("sounds","agents",v)} /></Option>
           <WidgetPlacement surface="island" />
         </If>
-        <If when={section()==="switcher"}>
-          <Option title="⌘Tab stays with macOS" note="The signed switcher probe needs a live test with FinderTab closed before Bip can take over this shortcut." />
-          <Accessibility id="ax" />
-        </If>
+        <If when={section()==="switcher"}><Switcher /></If>
       </Scroll>
       <If when={message()}><Text class="text-[12px] text-destructive line-clamp-3">{message()}</Text></If>
     </View>
@@ -340,7 +367,7 @@ export function Settings() {
 
 export function SettingsWindow(p:{close:()=>void}) {
   return <Window id="settings" title="Bip Settings" kind="normal" open={!!section()} onOpenChange={e=>{if(!e.open)p.close();}}
-    onFocusChange={({focused})=>{if(focused && section()==="island" && values()?.island?.media_keys) void refresh("accessibility");}}
+    onFocusChange={({focused})=>{if(focused && (section()==="switcher" || (section()==="island" && values()?.island?.media_keys))) void refresh("accessibility");}}
     defaultSize={{width:672,height:418}} defaultPosition="center" restoreBounds closeOnEscape
     transparent shadow resizable={false} maximizable={false} frame="none">
     <Settings />

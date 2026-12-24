@@ -12,6 +12,7 @@ use bip_platform::{
     launcher::Launcher,
     pasteboard::Pasteboard,
     processes::LocalSocket,
+    switcher::Switcher,
 };
 use serde_json::{Value, json};
 use std::{
@@ -41,6 +42,7 @@ struct Registration {
     needs_accessibility: bool,
     media_keys: Option<Box<dyn Send>>,
     media_key_error: Option<String>,
+    switcher_error: Option<String>,
 }
 
 impl Registration {
@@ -168,8 +170,19 @@ impl Kernel {
             })
             .err();
         let island = self.catalog.read().unwrap().preferences["island"].clone();
+        let switcher = self.catalog.read().unwrap().preferences["switcher"].clone();
+        let switcher_error = Mac
+            .configure_switcher(
+                switcher["enabled"] == true,
+                switcher["window_pictures"] != false,
+                switcher["hide_apps_without_windows"]
+                    .as_str()
+                    .unwrap_or("all"),
+            )
+            .err();
         let enabled = island["enabled"] == true && island["media_keys"] == true;
         let mut registration = self.diagnostics.lock().unwrap();
+        registration.switcher_error = switcher_error;
         registration.warnings = warnings;
         registration.shortcut_error = shortcut_error;
         registration.needs_accessibility = enabled && !Mac.full_access();
@@ -253,6 +266,8 @@ impl Kernel {
             "shortcutError": registration.shortcut_error, "currency": c.calc.currency,
             "needsAccessibility": registration.needs_accessibility,
             "mediaKeyError": registration.media_key_error,
+            "switcherError": registration.switcher_error,
+            "screenAccess": Mac.screen_access(),
             "headphones": self.headphones.status().ok(),
         })
     }

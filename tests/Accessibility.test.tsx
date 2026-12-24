@@ -59,6 +59,41 @@ test("Bip can reveal its own bundle and notices a grant without another click", 
   expect(app.texts()).not.toContain("Open Settings");
 });
 
+test("switcher leaves unfiltered icons to macOS and requests pictures only on click", async () => {
+  const opened: string[] = [];
+  const switcher: Record<string, boolean | string> = {};
+  const state = () => ({ values: { switcher: { ...switcher } }, bindings: [], sources: {}, screenAccess: false });
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: { "bip-native": {
+      "Bip.start": state(), "Bip.refresh": state,
+      "Bip.request": () => ({ granted: true, settingsFront: false }),
+      "Bip.edit": (group: string, key: string, value: boolean | string) => {
+        expect(group).toBe("switcher");
+        switcher[key] = value;
+        return state();
+      },
+      "Bip.provider": (name: string) => { opened.push(name); },
+    } },
+  });
+  await app.waitFor("Suggestions");
+  await app.keyboard.press("mod+,");
+  await app.press("id:settings-switcher");
+  await app.waitFor("macOS handles ⌘Tab.");
+  await app.press("id:switcher-enabled");
+  await app.waitFor("Allow Previews");
+  expect(opened).toEqual([]);
+  await app.press("id:switcher-recording");
+  expect(opened).toEqual(["screen-recording"]);
+  await app.press("id:switcher-pictures");
+  await app.waitUntil(() => !app.texts().includes("Allow Previews"));
+  await app.press("id:switcher-hide-none");
+  await app.waitFor("macOS handles ⌘Tab.");
+  expect(switcher).toEqual({enabled:true, window_pictures:false, hide_apps_without_windows:"none"});
+  await app.press("id:switcher-hide-finder");
+  await app.waitFor("Bip steps in only when Finder has no windows.");
+});
+
 test("a media key conflict can be rechecked without a permission prompt or changing the switch", async () => {
   const state = { values: { island: { enabled: true, media_keys: true } }, sources: {}, bindings: [] };
   const reason = "Paused while Vorssaint is running.";

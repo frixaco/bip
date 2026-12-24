@@ -56,6 +56,8 @@ Look for **Active now** beside **Keep awake with the lid closed** before closing
 
 Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before testing their features. The [signed switcher test](spikes/4-switcher/README.md) found that a session tap can intercept ⌘Tab without disabling the macOS shortcut. The prototype has no signed update feed.
 
+Quit FinderTab and enable **Settings → App Switcher → Use ⌘Tab**. Full Accessibility is required. Screen Recording is optional: without it Bip shows icons and titles. Hold ⌘ and use Tab, Shift-Tab or arrows to choose an app. Release ⌘ or press Return to switch, Escape to cancel, H to hide or Q to quit. Click a window to focus it. Extension access to window titles and focus is off by default and granted separately on this page.
+
 ## Features
 
 These are the planned milestones, including work beyond the prototype.

@@ -184,6 +184,8 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
             "bip.storage.remove",
             "bip.apps.list",
             "bip.apps.frontmost",
+            "bip.windows.list",
+            "bip.windows.focus",
             "bip.power.hold",
             "bip.power.release",
             "bip.island.push",
@@ -195,6 +197,7 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     assert!(!access.allows_host("bip.exec"));
     assert!(!access.allows_host("bip.request"));
     assert!(!access.allows_host("bip.apps.launch"));
+    assert!(!access.allows_host("bip.windows.close"));
     assert!(!access.allows_host("bip.power.setup"));
     assert!(!access.allows_host("bip.power.stop"));
     assert!(!access.allows_host("bip.island.list"));
@@ -219,6 +222,8 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
             try {
               const id = await bip.apps.frontmost();
               const app = (await bip.apps.list()).find(a => a.id === id);
+              const target = (await bip.windows.list()).find(w => w.bundle === id);
+              await bip.windows.focus(target.id);
               await bip.storage.set("last", app.name);
               const name = await bip.storage.get("last");
               await bip.storage.remove("last");
@@ -248,6 +253,11 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
             "bip.apps.list" if args.is_null() => {
                 return Ok(json!([{"id":"org.demo","name":"Demo","running":true}]));
             }
+            "bip.windows.list" if args.is_null() => {
+                return Ok(json!([{"id":42,"pid":7,"title":"Draft","minimized":true,
+                    "hidden":false,"app":"Demo","bundle":"org.demo"}]));
+            }
+            "bip.windows.focus" => assert_eq!(args, json!({"id":42})),
             "bip.storage.set" => assert_eq!(args, json!({"key":"last","value":"Demo"})),
             "bip.storage.get" if args == json!({"key":"last"}) => {
                 return Ok(json!({"value":"Demo"}));

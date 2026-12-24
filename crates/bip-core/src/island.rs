@@ -56,6 +56,7 @@ enum Request {
 pub fn dispatch(k: &Kernel, request: Value) -> Result<Value, String> {
     let catalog = || k.catalog.read().map_err(|_| "Catalog unavailable");
     match request["method"].as_str() {
+        Some("windows.list" | "windows.focus") => return crate::extensions::windows(&request),
         Some(method) if method.starts_with("power.") => return k.power.dispatch(k, request),
         Some("island.list") => {
             let front = Mac.frontmost_bundle_id();

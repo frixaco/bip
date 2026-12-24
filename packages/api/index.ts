@@ -23,6 +23,17 @@ function state<T extends number | boolean | string>(key: string, initial: T) {
 /** A regular application, identified by its bundle id. */
 export type App = { id: string; name: string; running: boolean };
 
+/** A switcher window. Use its window id, not the app's pid, to focus it. */
+export type Window = {
+  id: number;
+  pid: number;
+  title: string;
+  minimized: boolean;
+  hidden: boolean;
+  app: string;
+  bundle: string;
+};
+
 /** An extension-local activity. Progress is a fraction; `when` is a bundle id. */
 export type Activity = { id: string; title: string; progress?: number; when?: string };
 
@@ -60,6 +71,12 @@ export const bip = {
     list: () => host.call<App[]>("bip.apps.list"),
     /** The current frontmost bundle id, or null if unavailable. */
     frontmost: () => host.call<string | null>("bip.apps.frontmost"),
+  },
+  /** Both calls require Bip to have Accessibility access to the entire Mac. */
+  windows: {
+    list: () => host.call<Window[]>("bip.windows.list"),
+    /** Focus a window returned by list(). It may have closed since then. */
+    focus: (id: number) => host.call<void>("bip.windows.focus", { id }),
   },
   power: {
     /** One idle-sleep hold per extension, released on disable or quit. */

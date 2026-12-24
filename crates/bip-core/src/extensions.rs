@@ -1,8 +1,11 @@
-//! Permission-free guest calls. The embedding host supplies the authenticated
+//! Scoped guest calls. The embedding host supplies the authenticated
 //! manifest name separately from the untrusted JSON argument.
 
 use crate::{island, kernel::Kernel};
-use bip_platform::{Bundle, Desktop, Mac, launcher::Launcher, pasteboard::Pasteboard};
+use bip_platform::{
+    Accessibility, Bundle, Desktop, Mac, launcher::Launcher, pasteboard::Pasteboard,
+    switcher::Switcher,
+};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,6 +18,8 @@ pub const METHODS: &[&str] = &[
     "bip.storage.remove",
     "bip.apps.list",
     "bip.apps.frontmost",
+    "bip.windows.list",
+    "bip.windows.focus",
     "bip.power.hold",
     "bip.power.release",
     "bip.island.push",
@@ -23,18 +28,53 @@ pub const METHODS: &[&str] = &[
 
 /// Run on a worker, never the main thread or a guest's JS thread.
 pub fn call(k: &Kernel, owner: &str, method: &str, args: Value) -> Result<Value, String> {
+    if method.starts_with("bip.windows.")
+        && k.catalog.read().unwrap().preferences["window_access"][owner] != true
+    {
+        return Err("Allow this extension in Bip Settings → App Switcher.".into());
+    }
     match method {
         "bip.storage.get" | "bip.storage.set" | "bip.storage.remove" => {
             storage(&k.data, owner, method, args).map_err(|e| e.to_string())
         }
         "bip.apps.list" if args.is_null() => Ok(apps(Mac.bundles(), Mac.running())),
         "bip.apps.frontmost" if args.is_null() => Ok(json!(Mac.frontmost_bundle_id())),
+        "bip.windows.list" if args.is_null() => windows(&json!({"method":"windows.list"})),
+        "bip.windows.focus" if args.is_object() && args.get("method").is_none() => {
+            let mut request = args;
+            request["method"] = "windows.focus".into();
+            windows(&request)
+        }
         "bip.power.hold" | "bip.power.release" if args.is_null() => {
             k.power.extension(k, owner, method == "bip.power.hold")?;
             Ok(Value::Null)
         }
         "bip.island.push" | "bip.island.end" => island::dispatch(k, activity(owner, method, args)?),
         _ => Err("Unsupported extension call or arguments".into()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "method", deny_unknown_fields)]
+enum WindowRequest {
+    #[serde(rename = "windows.list")]
+    List {},
+    #[serde(rename = "windows.focus")]
+    Focus { id: std::num::NonZeroU32 },
+}
+
+fn window_request(request: &Value, full_access: bool) -> Result<WindowRequest, String> {
+    if !full_access {
+        return Err("Windows require Accessibility access to the entire Mac".into());
+    }
+    WindowRequest::deserialize(request).map_err(|e| e.to_string())
+}
+
+/// Shared by the socket and guest worker. A grant can change while a guest runs.
+pub fn windows(request: &Value) -> Result<Value, String> {
+    match window_request(request, Mac.full_access())? {
+        WindowRequest::List {} => Mac.windows(),
+        WindowRequest::Focus { id } => Mac.focus_window(id.get()).map(|()| Value::Null),
     }
 }
 
@@ -277,6 +317,39 @@ mod tests {
         assert_eq!(rows[1]["title"], "Done");
         send("two", "bip.island.end", json!({"id":"job"})).unwrap();
         assert_eq!(list().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn window_requests_reject_invalid_ids_and_extra_authority() {
+        let list = json!({"method":"windows.list"});
+        let focus = json!({"method":"windows.focus", "id":42});
+        assert!(window_request(&list, false).is_err());
+        assert!(window_request(&focus, false).is_err());
+        assert!(matches!(
+            window_request(&list, true),
+            Ok(WindowRequest::List {})
+        ));
+        assert!(
+            matches!(window_request(&focus, true), Ok(WindowRequest::Focus { id }) if id.get() == 42)
+        );
+        for id in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(4294967296_u64),
+            json!("1"),
+            Value::Null,
+        ] {
+            assert!(window_request(&json!({"method":"windows.focus", "id":id}), true).is_err());
+        }
+        for request in [
+            json!({"method":"windows.list", "id":1}),
+            json!({"method":"windows.focus", "id":1, "granted":true}),
+            json!({"method":"windows.focus"}),
+            json!({"method":"run", "id":1}),
+        ] {
+            assert!(window_request(&request, true).is_err());
+        }
     }
 
     #[test]

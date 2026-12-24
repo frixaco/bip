@@ -11,6 +11,7 @@ pub mod pasteboard;
 pub mod power;
 pub mod processes;
 pub mod rates;
+pub mod switcher;
 pub mod translation;
 pub mod widgets;
 

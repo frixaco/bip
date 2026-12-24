@@ -6,7 +6,7 @@ use bip_core::{
 };
 use bip_platform::{
     Accessibility, Desktop, Mac, island::IslandDisplay, launcher::Launcher, login::Login,
-    pasteboard::Pasteboard, widgets::Widgets,
+    pasteboard::Pasteboard, switcher::Switcher, widgets::Widgets,
 };
 use nsh_core::{JsonValue, prelude::*};
 use serde_json::json;
@@ -334,6 +334,12 @@ impl Bip {
                     "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
                 }
                 "accessibility" => return Mac.request_access(),
+                "screen-recording" => {
+                    if !Mac.screen_access() {
+                        Mac.request_screen_access();
+                    }
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                }
                 "reveal-bip" => return Mac.reveal_app(),
                 _ => return Err("Unknown provider".into()),
             };

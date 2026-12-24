@@ -15,6 +15,7 @@
     "entitlements": { "com.apple.security.automation.apple-events": true },
     "infoPlist": {
       "LSMinimumSystemVersion": "26.0",
+      "NSScreenCaptureUsageDescription": "Bip shows previews of the selected app’s windows while you use the app switcher.",
       "NSAudioCaptureUsageDescription": "Bip adjusts the volume of the selected app by processing its audio locally.",
       "NSAppleEventsUsageDescription": "Bip uses Apple Events to carry out the system action you selected."
     }

@@ -31,7 +31,7 @@ Linux means a Wayland compositor with layer-shell: KDE, Hyprland, Sway, niri or 
 
 | Question | Decision | Reason |
 | --- | --- | --- |
-| How many processes? | One on macOS and Windows, plus a small guard process while closed-lid mode is on or the system's ⌘Tab is switched off. Two on Linux: the bip daemon and Quickshell | A launcher is already a background app. Hot reload needs the front end to restart, never the kernel. |
+| How many processes? | One on macOS and Windows, plus a small guard process while closed-lid mode is on. Two on Linux: the bip daemon and Quickshell | A launcher is already a background app. Hot reload needs the front end to restart, never the kernel. |
 | Which UI framework? | NSH on macOS and Windows, Quickshell on Linux | NSH gives TSX and the platform's own views, but cannot make a launcher window on Linux. Quickshell gives layer-shell windows and reload on save there. |
 | Where does logic live? | Rust kernel with no NSH dependency | NSH is at 0.10 with no compatibility contract in force, and on Linux the same kernel runs with no NSH at all. |
 | How do extensions run? | Each surface in its own NSH engine, loaded from unsigned TSX on disk | NSH's own extension packages need signatures, load only at app start, cannot unload, and share one VM. |
@@ -122,7 +122,7 @@ Bip runs as an accessory app with no Dock icon and no place in ⌘Tab. NSH suppo
 
 A program started at login does not get your shell's environment, so `claude`, `codex` and `amp` would not be found on its `PATH`. At launch the kernel runs your login shell once, with `-ilc`, and uses that environment for script commands and for every `exec` an extension makes. Tinycast starts a new shell for each command instead. An `[env]` table in the configuration overrides it.
 
-A second process exists in two cases. While closed-lid mode is on, the `bip` command runs as a small guard that waits for the app to exit, turns system sleep back on and puts the Mac to sleep if the lid is shut, so a crash cannot leave the Mac awake in a bag. If [the switcher](#app-switcher-every-app-that-has-a-window-with-pictures) has to switch the system's ⌘Tab off, the same guard runs while it is off and switches it back on when the app exits. The file indexer may also move into a child process if the spike shows it bloats the main process, which is the reason Tinycast gives for its own helper. No bip process runs as root.
+While closed-lid mode is on, the `bip` command runs as a small guard that waits for the app to exit, turns system sleep back on and puts the Mac to sleep if the lid is shut, so a crash cannot leave the Mac awake in a bag. The file indexer may also move into a child process if the spike shows it bloats the main process, which is the reason Tinycast gives for its own helper. No bip process runs as root.
 
 The `bip` command talks to the running app over a local socket: a Unix socket on macOS and Linux, a named pipe on Windows. It carries JSON lines. This is how scripts and agents reach bip: `bip run <command>`, `bip island push`, `bip keep-awake 1h`, `bip config check`, `bip ext reload`. The command sits inside the app, at `Contents/Helpers/bip`. Programs that bip starts find it there, and for your own shell you add that folder to your `PATH` once. The same socket makes bip single-instance on macOS, where NSH does not report a second launch.
 
@@ -140,7 +140,7 @@ NSH's own launch at login registers `SMAppService.mainApp`, which opens an app a
 - Bip writes a start marker at launch and clears it after 20 seconds or at a normal quit. When two starts in a row leave the marker behind, the next one runs with extensions off and a toast says so. **Manage Extensions** turns them back on one at a time. Without this rule, a widget that crashes NSH would crash it again at every restart.
 - Restarting has an end. Each start that finds the last run died is counted, and the fifth within ten minutes shows a notification, if you have allowed them, and exits with status 0, so launchd leaves bip down until you open it. That start runs with extensions off and shows the last error.
 
-A crash can also leave system settings changed: disabled sleep, the built-in display's brightness, the ⌘Tab shortcut and muted speakers. The [keep-awake](#keep-awake-matches-vorssaint-and-closed-lid-mode-costs-one-admin-prompt), [app switcher](#app-switcher-every-app-that-has-a-window-with-pictures) and [headphones](#when-headphones-disconnect-bip-pauses-what-is-playing) sections say how each is put back. How Windows starts bip again after a crash is decided in M5.
+A crash can also leave system settings changed: disabled sleep, the built-in display's brightness and muted speakers. The [keep-awake](#keep-awake-matches-vorssaint-and-closed-lid-mode-costs-one-admin-prompt) and [headphones](#when-headphones-disconnect-bip-pauses-what-is-playing) sections say how each is put back. How Windows starts bip again after a crash is decided in M5.
 
 ## On Linux the kernel is a daemon and Quickshell draws the UI
 
@@ -383,6 +383,9 @@ pointer_interval = "5m"               # 1m, 2m, 5m, 10m or 15m
 enabled = false                        # opt in after quitting FinderTab
 window_pictures = true
 hide_apps_without_windows = "all"      # all, finder or none
+
+[window_access]                       # extension folder name → boolean, default false
+# example = true                      # allow reading window titles and focusing windows
 
 [island]
 open_on = "hover"                      # hover or click

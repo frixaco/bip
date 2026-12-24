@@ -9,6 +9,8 @@ type Profile = {
   shortcutError?: string;
   needsAccessibility?: boolean;
   mediaKeyError?: string;
+  switcherError?: string;
+  screenAccess?: boolean;
   warning?: string;
   headphones?: { enabled: boolean; pending: boolean; warning?: string };
   bindings: string[];
@@ -17,6 +19,8 @@ type Profile = {
     launcher?: { reopen_within?: string; widgets?: string[][]; widgets_hidden?: boolean; usage?: boolean };
     files?: { roots?: string[]; hidden?: boolean; enter?: string };
     clipboard?: { keep?: string };
+    switcher?: { enabled?: boolean; window_pictures?: boolean; hide_apps_without_windows?: string };
+    window_access?: Record<string, boolean>;
     keep_awake?: {
       display_may_sleep?: boolean;
       lid_closed?: boolean;
