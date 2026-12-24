@@ -4,7 +4,7 @@ import { providerResults } from "../features/extensions";
 import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
 import { fileRevision, message, profile, save, widgets } from "../state/profile";
-import { ActionPanel, Footer, Results, type CommandRef } from "../ui";
+import { ActionPanel, ClearSearch, Footer, Results, type CommandRef } from "../ui";
 import { Control } from "../ui/Controls";
 import { unfocusedRow } from "../ui/tokens";
 import { Widgets } from "../ui/Widgets";
@@ -42,6 +42,7 @@ export function Search(p: {
   const highlight = signal<string | null>(null);
   const panel = signal(false);
   const handlers = signal<{ row: ResultRow; apps: { id: string; label: string }[] }>();
+  let opening: object | undefined;
   const card = signal(-1);
   const browse = () => p.page === "files.search";
   const history = () => p.page === "calc.history";
@@ -130,7 +131,13 @@ export function Search(p: {
     }
     return list;
   });
-  function close() { handlers.set(undefined); panel.set(false); field?.focus(); }
+  function close() { opening = undefined; handlers.set(undefined); panel.set(false); field?.focus(); }
+  function change(query: string) {
+    p.set(query);
+    highlight.set(null);
+    card.set(-1);
+    p.fail("");
+  }
   async function run(row?: ResultRow, action?: string) {
     if (action === "show-widgets") {
       close();
@@ -142,14 +149,20 @@ export function Search(p: {
       return items.find(a => a.id === (action ?? "open"))?.run();
     }
     if (row && action === "open-with") {
+      if (opening) return;
+      const request = opening = {};
       panel.set(true);
       try {
         const input = web() ? `web ${p.query}` : p.query;
         const list = await Bip.perform(row.id, input, action, browse(), p.hidden, []) as { apps: {id: string; name: string}[] };
-        if (!panel() || selected()?.id !== row.id) return;
+        if (opening !== request || selected()?.id !== row.id) return;
         if (!list.apps.length) { close(); return p.fail("No application can open this item."); }
         handlers.set({ row, apps: list.apps.map(app => ({ id: app.id, label: app.name })) });
-      } catch (e) { close(); p.fail(String(e)); }
+      } catch (e) {
+        if (opening === request) { close(); p.fail(String(e)); }
+      } finally {
+        if (opening === request) opening = undefined;
+      }
     } else {
       close();
       p.run(row, action);
@@ -171,6 +184,7 @@ export function Search(p: {
   });
   keymap.bind("mod+k", toggle, { when: "always" });
   effect(() => {
+    if (handlers()) return;
     // A dotfile may be the only match, or sit below a selected app.
     if (request() && !history() && !panel() && !selected()?.actions.includes("hidden")) {
       keymap.bind("shift+mod+.", p.toggleHidden, { when: "always" });
@@ -200,6 +214,7 @@ export function Search(p: {
         onMouseMove={widget() ? e => pointAt(e.pagePosition.y) : undefined}
         itemClass={widget() ? unfocusedRow : undefined}
         searchPrefix={p.page ? <Control id="back" label="‹ Back" press={p.back} /> : undefined}
+        searchSuffix={<If when={!!p.query && !panel()}><ClearSearch clear={() => { change(""); field?.focus(); }} /></If>}
         listStyle={{ marginTop: cardHeight(), marginRight: browse() && rows().length ? 292 : 0 }}
         loading={!profile() || (!matches().length && loading())}
         items={rows().map(r => ({ id: r.id, label: r.label, group: r.group,
@@ -210,7 +225,7 @@ export function Search(p: {
           <Text class="text-[15px] text-muted-foreground">Choose which folders to search</Text>
           <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
         </View> : undefined}
-        onQueryChange={e => { p.set(e.query); highlight.set(null); card.set(-1); p.fail(""); }}
+        onQueryChange={e => change(e.query)}
         onHighlightChange={e => highlight.set(e.highlighted)} onCancel={p.back}
         onSelect={e => run(rows().find(r => r.id === e.id))} />
       <If when={browse() ? selected() : undefined}>{row => <Preview row={row()} query={p.query} hidden={p.hidden} />}</If>
@@ -219,13 +234,14 @@ export function Search(p: {
           hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
       </View>
     </View>
-    <Footer primary={choices()[0]?.label} onRun={() => run(selected())} onActions={toggle}
-      message={String(p.error || message() || (request() && response.error()) || rateError() ||
+    <Footer primary={panel() ? undefined : choices()[0]?.label} onRun={() => run(selected())} onActions={toggle}
+      message={panel() ? widget() ? "Widget actions" : `${handlers() ? "Open With" : "Actions"} · ${selected()?.label}` :
+        String(p.error || message() || (request() && response.error()) || rateError() ||
         (profile()?.shortcutError ? "⌃⌥Space unavailable" : !profile() ? "Loading apps…" : loading() ? "Searching…" :
           p.hidden && request() && !history() ? "Hidden files included" : ""))} />
     <If when={panel() && !handlers()}><ActionPanel items={choices()} close={close} run={id => run(selected(), id)} /></If>
     <If when={handlers()}>{menu =>
-      <ActionPanel items={menu().apps} close={() => handlers.set(undefined)} run={id => {
+      <ActionPanel apps items={menu().apps} close={() => handlers.set(undefined)} run={id => {
         const row = menu().row;
         close();
         p.run(row, "open-with", [id]);

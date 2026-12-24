@@ -1,12 +1,26 @@
-import { Image, Text, View, keymap, resource, token, type JSX } from "nsh";
-import { Button, Command, type CommandProps, type CommandRef } from "nsh/base";
+import { Image, Text, View, keymap, resource, signal, token, type JSX } from "nsh";
+import { Button, Command, Tooltip, type CommandProps, type CommandRef } from "nsh/base";
 import { Bip } from "bip-native";
 import { actionRow, compactRow, glass, row, searchBar, searchText } from "./tokens";
 
 export type { CommandRef };
 
+export function Hint(p: { text: string }) {
+  return <Tooltip class="max-w-96 rounded-lg bg-popover px-2.5 py-1.5 shadow-md">
+    <Text class="text-[12px] text-foreground">{p.text}</Text>
+  </Tooltip>;
+}
+
 const paths: Record<string, string> = {
   search: "M17 17l5 5M19 11a8 8 0 1 1-16 0 8 8 0 1 1 16 0",
+  clear: "M6 6l12 12M6 18 18 6",
+  history: "M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l4 2",
+  paste: "M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6M9 16h4",
+  swap: "M3 8h18l-5-5M21 16H3l5 5",
+  link: "M9 15l6-6M7 12l-2 2a4 4 0 0 0 6 6l3-3M17 12l2-2a4 4 0 0 0-6-6l-3 3",
+  edit: "M5 15 17 3l4 4L9 19l-5 1zM14 6l4 4",
+  hide: "M3 3l18 18M9 5c5-1 10 2 13 7l-3 4M6 7l-4 5q6 9 14 6",
+  contents: "M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10",
   open: "M7 17 18 6M8 6h10v10",
   reveal: "M3 19V5h7l2 3h9v11z",
   "open-with": "M14 3h7v7m0-7-10 10m-1-8H4v15h15v-6",
@@ -42,8 +56,16 @@ const paths: Record<string, string> = {
   file: "M6 2h8l5 5v15H6zM14 2v6h5",
 };
 
+const actionIcons: Record<string,string> = {
+  "quit-app": "quit", "force-quit": "quit", "restart-app": "refresh", "delete-link": "trash",
+  "edit-link": "edit", "duplicate-link": "copy", "save-link": "link", deeplink: "link", uninstall: "trash",
+  "copy-file": "copy", "paste-file": "paste", run: "play", terminal: "script", rates: "refresh", assign: "command",
+  unformatted: "copy", equation: "calc", duplicate: "copy", forget: "history", exclude: "hide", view: "open",
+};
+const destructive = new Set(["trash", "uninstall", "force-quit", "delete-link", "delete", "delete-all"]);
+
 function Icon(p: { name: string; size: number; accent?: boolean }) {
-  const svg = () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="${paths[p.name] ?? paths.copy}"/></svg>`;
+  const svg = () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="${paths[p.name] ?? paths.command}"/></svg>`;
   return <Image src={`data:image/svg+xml,${encodeURIComponent(svg())}`}
     style={{ width: p.size, height: p.size, tintColor: token(p.accent ? "primary" : "muted-foreground") }} />;
 }
@@ -74,7 +96,7 @@ export function Surface(p: { children: JSX.Element }) {
 
 export function Results(p: CommandProps) {
   return <Command {...p} autoFocus filterable={false} separator={false}
-    testID="palette" accessibilityLabel="Bip results" searchAccessibilityLabel="Search Bip"
+    testID="palette" accessibilityLabel="Bip results" searchAccessibilityLabel={p.placeholder ?? "Search Bip"}
     placeholder={p.placeholder ?? "Search or calculate…"} class="flex-1"
     searchPrefix={p.searchPrefix ?? <Icon name="search" size={21} />}
     searchBarClass={searchBar} searchClass={searchText}
@@ -86,7 +108,7 @@ export function Results(p: CommandProps) {
     renderItem={entry => (
       <View class="flex-1 flex-row items-center gap-3">
         <ItemIcon id={entry.id === "translating" ? "translate" : entry.id} kind={entry.keywords[0]} />
-        <Text style={{ numberOfLines: 1 }} class={entry.id === "calc" || entry.id === "translate" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
+        <Text tooltip={<Hint text={entry.label} />} style={{ numberOfLines: 1 }} class={entry.id === "calc" || entry.id === "translate" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
         <If when={entry.keywords[0] === "Application" && entry.keywords[1] === "Running"}>
           <View class="size-[6px] rounded-full bg-primary" accessibilityLabel="Running" />
         </If>
@@ -101,11 +123,11 @@ export function Results(p: CommandProps) {
 export function Footer(p: { primary?: string; onRun: () => void; onActions: () => void; message: string }) {
   return (
     <View class="h-[46px] px-[15px] flex-row items-center border-t border-border">
-      <View class="flex-1 flex-row items-center gap-2 pl-1" desktop={{windowDrag:true}}>
+      <View class="h-full flex-1 flex-row items-center gap-2 pl-1" desktop={{windowDrag:true}}>
         <View class="h-[16px] flex-row items-center gap-[2px]">
           <Each of={[8, 16, 12, 6]}>{h => <View class="w-[3px] rounded-full bg-primary" style={{height: h()}} />}</Each>
         </View>
-        <Text class="flex-1 line-clamp-1 text-[13px] text-muted-foreground font-medium">{p.message || "Bip"}</Text>
+        <Text tooltip={p.message ? <Hint text={p.message} /> : undefined} class="flex-1 line-clamp-1 text-[13px] text-muted-foreground font-medium">{p.message || "Bip"}</Text>
       </View>
       <If when={p.primary}>
         <Button onPress={p.onRun} testID="primary" accessibilityLabel={p.primary} class="h-8 flex-row gap-2 items-center px-2 rounded-lg hover:bg-keycap focus-visible:bg-accent">
@@ -120,21 +142,38 @@ export function Footer(p: { primary?: string; onRun: () => void; onActions: () =
   );
 }
 
-export function ActionPanel(p: { items: CommandProps["items"]; close: () => void; run: (id: string) => void }) {
+export function ClearSearch(p: { clear: () => void }) {
+  return <Button testID="clear-search" accessibilityLabel="Clear search" tooltip={<Hint text="Clear search (Esc)" />} onPress={p.clear}
+    class="size-7 items-center justify-center rounded-full hover:bg-keycap focus-visible:bg-accent active:bg-accent">
+    <Icon name="clear" size={16} />
+  </Button>;
+}
+
+export function ActionPanel(p: { items: CommandProps["items"]; close: () => void; run: (id: string) => void; apps?: boolean }) {
+  let field: CommandRef | undefined;
+  const query = signal("");
+  const search = p.apps ? "Search applications" : "Search actions";
   return <View class="absolute inset-0">
     <Button testID="dismiss" accessibilityLabel="Dismiss actions" class="absolute inset-0" onPress={p.close} />
-    <Command items={p.items} testID="action-panel" autoFocus placeholder="Search actions…"
-      accessibilityLabel="Actions" searchAccessibilityLabel="Search actions"
+    <Command items={p.items} testID="action-panel" autoFocus placeholder={`${search}…`}
+      ref={ref => field = ref} query={query()} onQueryChange={e => query.set(e.query)}
+      accessibilityLabel={p.apps ? "Open With" : "Actions"} searchAccessibilityLabel={search}
       onSelect={({ id }) => p.run(id)} onCancel={p.close}
-      class="absolute right-3 bottom-[52px] w-[282px] overflow-hidden rounded-[17px] border border-border bg-popover shadow-lg"
-      searchBarClass="flex-row h-[42px] px-4 gap-2 items-center border-b border-border"
-      searchPrefix={<Icon name="search" size={15} />}
+      class="absolute right-3 bottom-[52px] w-[296px] overflow-hidden rounded-[17px] border border-border bg-popover shadow-lg"
+      searchBarClass="flex-row h-[42px] px-3 gap-2 items-center border-b border-border"
+      searchPrefix={p.apps ? <Button testID="back-to-actions" accessibilityLabel="Back to actions" onPress={p.close}
+        class="size-7 items-center justify-center rounded-lg hover:bg-keycap focus-visible:bg-accent"><Icon name="left" size={16} /></Button> : <Icon name="search" size={15} />}
+      searchSuffix={<If when={!query() && (p.items?.length ?? 0) > 7}><Text class="text-xs text-muted-foreground">{p.items?.length}</Text></If>}
       searchClass="h-full flex-1 text-[14px] text-foreground placeholder:text-muted-foreground caret-primary"
       itemClass={actionRow} listClass="max-h-[254px] p-1.5"
-      empty={<Text class="text-center pb-4 text-sm text-muted-foreground">No actions</Text>}
+      empty={<View class="flex-row items-center justify-center gap-2 py-2">
+        <Text class="text-sm text-muted-foreground">{p.apps ? "No applications" : "No actions"}</Text>
+        <Button testID="clear-actions" accessibilityLabel="Clear filter" class="rounded-lg px-2 py-1 hover:bg-keycap focus-visible:bg-accent"
+          onPress={() => { query.set(""); field?.focus(); }}><Text class="text-[13px] text-primary">Clear filter</Text></Button>
+      </View>}
       renderItem={entry => <View class="flex-1 flex-row gap-2.5 items-center">
-        <Icon name={entry.id} size={16} />
-        <Text class="flex-1 text-[13px] text-foreground">{entry.label}</Text>
+        <Icon name={p.apps ? "open" : actionIcons[entry.id] ?? entry.id} size={16} />
+        <Text tooltip={<Hint text={entry.label} />} class={`flex-1 text-[13px] line-clamp-1 ${destructive.has(entry.id) ? "text-destructive" : "text-foreground"}`}>{entry.label}</Text>
         <If when={entry.shortcutLabel}>{key => <Keys label={key()} />}</If>
       </View>} />
   </View>;

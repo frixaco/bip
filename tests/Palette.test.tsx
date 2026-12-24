@@ -12,8 +12,16 @@ test("search, clear, and narrow the selected app's actions", async () => {
   expect(app.texts()).not.toContain("Show in Finder");
   await app.keyboard.press("escape");
   await app.waitFor("Show in Finder");
+  await app.type("id:action-panel", "zzqqzz");
+  await app.waitFor("No actions");
+  await app.press("id:clear-actions");
+  await app.waitFor("Show in Finder");
   await app.keyboard.press("escape");
   expect(app.texts()).not.toContain("Show in Finder");
+  await app.press("id:clear-search");
+  await app.waitFor("Suggestions");
+  await app.keyboard.press("4");
+  await app.waitFor("id:clear-search");
   await app.keyboard.press("escape");
   await app.waitFor("Suggestions");
 });
