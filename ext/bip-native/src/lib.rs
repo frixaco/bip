@@ -80,8 +80,9 @@ pub struct Bip;
 #[module]
 impl Bip {
     /// A packaged agent can wait for the previous instance to release its socket.
-    pub async fn prepare_launch() -> Result<(), String> {
-        worker(|| Mac.launch().map(|_| ())).await
+    /// Returns whether this host may take keyboard focus.
+    pub async fn prepare_launch() -> Result<bool, String> {
+        worker(|| Mac.launch().map(|_| Mac.interactive())).await
     }
 
     /// Attach this shell engine before any extension, watcher or app window starts.

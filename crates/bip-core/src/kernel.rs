@@ -125,6 +125,9 @@ impl Kernel {
     /// A rejected shortcut stays in the saved configuration. Keep its diagnostic
     /// across unrelated refreshes until the next registration attempt.
     pub fn register(&'static self) {
+        if !Mac.interactive() {
+            return;
+        }
         let mut guards = self.watchers.lock().unwrap();
         static APPS: OnceLock<Result<(), String>> = OnceLock::new();
         let watch = APPS.get_or_init(|| {

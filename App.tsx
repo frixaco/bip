@@ -20,7 +20,7 @@ function position() {
   };
 }
 
-function App() {
+function App(p: { interactive: boolean }) {
   Application.setQuitMode("explicit");
   cleanup(Application.on("quitRequest", quit));
   backgroundTasks();
@@ -33,7 +33,6 @@ function App() {
   let hiddenAt = 0;
 
   function hide(clean = false) {
-    if (profile()?.shortcutError && !section() && !cleaning()) return quit();
     visible.set(false);
     hiddenAt = clean ? 0 : Date.now();
     Window.get("main")?.hide();
@@ -120,8 +119,9 @@ function App() {
     }).catch(fail);
   }));
 
+  // An NSPanel can take the real keyboard even in a background-only AppKit host.
   return <>
-    <Window id="main" title="Bip Prototype" kind="popup" transparent shadow
+    <Window id="main" title="Bip Prototype" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false} transparent shadow
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
       onFocusChange={({ focused }) => { if (!focused && visible()) hide(); }}>
@@ -139,8 +139,8 @@ function App() {
   </>;
 }
 
-Bip.prepareLaunch().then(() => {
-  if (Bip.attach()) mount(App);
+Bip.prepareLaunch().then(interactive => {
+  if (Bip.attach()) mount(() => <App interactive={interactive} />);
   else Application.quit();
 }).catch(error => {
   console.error("Bip could not start:", error);
