@@ -13,10 +13,10 @@ function QuestionBody(p: { message: string; choose: (choice: Choice) => void }) 
   const cancel = () => p.choose("cancel");
   keymap.bind("enter", cancel, { when: "always", forFocus: true });
   return <View role="alertdialog" accessibilityLabel="Open this Bip link?" testID="link-prompt"
-    class="flex-1 rounded-2xl bg-popover p-5 gap-3">
-    <Text role="header" class="text-base text-foreground font-semibold">Open this Bip link?</Text>
+    class="flex-1 bg-popover border border-border p-4 gap-2">
+    <Text role="header" class="text-[14px] text-foreground">Open this Bip link?</Text>
     <Scroll class="flex-1" testID="link-details" accessibilityLabel="Command and input">
-      <Text class="text-sm text-foreground">{p.message}</Text>
+      <Text class="text-[13px] text-foreground">{p.message}</Text>
     </Scroll>
     <Text class="text-xs text-muted-foreground">Always Allow applies only to this command and exact input.</Text>
     <View class="flex-row items-center gap-2">
@@ -37,7 +37,7 @@ function ask(message: string) {
     };
     const win = Window.open(() => <QuestionBody message={message} choose={choose} />, {
       id: "link", title: "Open this Bip link?", kind: "popup", defaultPosition: "center",
-      defaultSize: { width: 420, height: 244 }, transparent: true, shadow: true,
+      defaultSize: { width: 420, height: 244 },
       closeOnBlur: true, closeOnEscape: true, closeOnPress: true,
     });
     win.on("close", () => resolve(answer ?? "cancel"));

@@ -14,10 +14,10 @@ export function ScriptHud() {
     const timer = setTimeout(() => hud.set(""), 2000);
     return () => clearTimeout(timer);
   });
-  return <Window id="hud" title="Script Result" kind="popup" transparent activate={false} focusable={false}
-    pointerEvents="none" level="floating" defaultSize={{ width, height: 52 }} defaultPosition={origin}>
-    <Surface><View class="flex-1 justify-center items-center px-4">
-      <Text class="text-foreground font-medium text-[14px] line-clamp-1">{hud()}</Text>
+  return <Window id="hud" title="Script Result" kind="popup" activate={false} focusable={false}
+    pointerEvents="none" level="floating" defaultSize={{ width, height: 44 }} defaultPosition={origin}>
+    <Surface><View class="flex-1 justify-center items-center px-3">
+      <Text class="text-foreground text-[13px] line-clamp-1">{hud()}</Text>
     </View></Surface>
   </Window>;
 }
@@ -43,17 +43,17 @@ export function Prompt(p: {
     p.result.kind === "arguments" ? "" : p.result.output || (done() && !p.error ? "No output" : "");
   keymap.bind("escape", p.back, { when: "always" });
   effect(() => { if (done()) keymap.bind("enter", p.back, { when: "always" }); });
-  return <View class="flex-1 px-6 py-5 gap-3">
-    <View class="flex-row items-center gap-3" desktop={{windowDrag:true}}>
-      <Text class="flex-1 text-[18px] text-foreground font-semibold line-clamp-2">{p.title}</Text>
+  return <View class="flex-1 p-4 gap-3">
+    <View class="flex-row items-center gap-2" desktop={{ windowDrag: true }}>
+      <Text class="flex-1 text-[15px] text-foreground line-clamp-2">{p.title}</Text>
       <If when={running() || done()}>
-        <Text class={p.error ? "text-[13px] text-destructive" : "text-[13px] text-muted-foreground"}>
+        <Text class={p.error ? "text-[12px] text-destructive" : "text-[12px] text-muted-foreground"}>
           {running() ? "Running…" : p.error ? "Failed" : "Finished"}
         </Text>
       </If>
     </View>
-    <Scroll testID="prompt-body" accessibilityLabel={p.title} class="flex-1" contentClass="pr-3 gap-3" fadingEdgeLength={12} keyboardShouldPersistTaps="always">
-      <If when={content()}><Text style={{ userSelect: "text" }} class="text-[14px] text-foreground">{content()}</Text></If>
+    <Scroll testID="prompt-body" accessibilityLabel={p.title} class="flex-1" contentClass="pr-2 gap-2" keyboardShouldPersistTaps="always">
+      <If when={content()}><Text style={{ userSelect: "text" }} class="text-[13px] text-foreground">{content()}</Text></If>
       <Each of={labels()} key="index">{(label, index) => <View class="flex-row">
         <Field id={`arg-${index()}`} label={label()} example="" value={args()[index()]} focus={index() === 0}
           inputRef={ref => fields[index()] = ref} invalid={!!args()[index()] && !args()[index()].trim()}
@@ -61,11 +61,11 @@ export function Prompt(p: {
           set={v => args.update(a => a.map((s, i) => i === index() ? v : s))} />
       </View>}</Each>
       <If when={p.error}>
-        <Text style={{ userSelect: "text" }} class="text-destructive text-[13px]">{p.error.replace(/^Error: /, "")}</Text>
+        <Text style={{ userSelect: "text" }} class="text-destructive text-[12px]">{p.error.replace(/^Error: /, "")}</Text>
       </If>
     </Scroll>
     <View class="flex-row items-center gap-2">
-      <Text class="flex-1 text-[13px] text-muted-foreground line-clamp-1">{running() ? "The script keeps running if you dismiss it." :
+      <Text class="flex-1 text-[12px] text-muted-foreground line-clamp-1">{running() ? "The script keeps running if you dismiss it." :
         labels().length ? missing() < 0 ? "Press Return in the last field to run" : `Required: ${labels()[missing()]}` : ""}</Text>
       <Control id="cancel" label={done() ? "Done" : running() ? "Dismiss" : "Cancel"} press={p.back} />
       <If when={p.result.kind === "confirm"}>

@@ -26,6 +26,7 @@ jobs:
         run: scripts/nsh check
       - name: Run NSH UI tests
         run: |
+          set -e
           for f in tests/*.test.tsx; do
             scripts/nsh test "$f"
           done

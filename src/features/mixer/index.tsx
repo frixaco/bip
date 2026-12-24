@@ -3,11 +3,11 @@ import { Button, Select, Slider } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import type { AudioAction as Action, AudioDraft as Draft, AudioSnapshot as Snapshot } from "../../state/audio";
-import { BackButton, Hint } from "../../ui";
+import { BackButton } from "../../ui";
 import { Control } from "../../ui/Controls";
 import { searchBar } from "../../ui/tokens";
 
-const button = "h-8 items-center justify-center rounded-lg hover:bg-keycap active:bg-accent focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50";
+const button = "h-7 items-center justify-center border border-border focus-visible:bg-accent disabled:opacity-50";
 
 function Level(p: {
   id: string; name: string; master?: boolean; volume: number | null; muted: boolean | null;
@@ -34,11 +34,11 @@ function Level(p: {
           if (value === p.volume) return p.preview();
           p.send(p.master ? "volume" : "app-volume", p.id, value);
         }}
-        class="flex-1 flex-row gap-2 items-center" trackClass="h-8 flex-1 justify-center px-2"
-        indicatorClass="h-1.5 rounded-full bg-border"
-        rangeClass={p.muted || !p.canAdjust ? "rounded-full bg-muted-foreground/50" : "rounded-full bg-primary"}
-        thumbClass="size-4 rounded-full bg-popover border border-muted-foreground shadow-sm focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-60">
-        <Text class={`w-12 text-right text-[12px] tabular-nums ${boosted() ? "font-semibold text-primary" : "text-muted-foreground"}`}>{`${boosted() ? "↑" : ""}${value()}%`}</Text>
+        class="flex-1 flex-row gap-2 items-center" trackClass="h-7 flex-1 justify-center px-2"
+        indicatorClass="h-1 bg-border"
+        rangeClass={p.muted || !p.canAdjust ? "bg-muted-foreground/50" : "bg-primary"}
+        thumbClass="size-3 bg-popover border border-foreground disabled:opacity-60">
+        <Text class="w-12 text-right text-[12px] tabular-nums text-muted-foreground">{`${boosted() ? "↑" : ""}${value()}%`}</Text>
       </Slider>
     </If>
     <If when={p.master && !p.canMute && p.muted !== null}>
@@ -143,10 +143,8 @@ export function Mixer(p: { back: () => void }) {
       <Control id="mixer-privacy" label="Audio Privacy…" press={privacy} />
     </View>
     <If when={message()}>
-      <View class="px-5 pt-1.5 flex-row items-center gap-2">
-        <View class="flex-1" tooltip={<Hint align="start" text={message()} />}>
-          <Text testID="mixer-error" accessibilityLiveRegion="polite" class="line-clamp-2 text-xs text-destructive">{message()}</Text>
-        </View>
+      <View class="px-3 pt-1.5 flex-row items-center gap-2">
+        <Text testID="mixer-error" accessibilityLiveRegion="polite" class="flex-1 line-clamp-2 text-xs text-destructive">{message()}</Text>
         <Control id="mixer-refresh" label={retrying() ? "Refreshing…" : "Refresh"} disabled={retrying() || busy()} press={() => refresh(true)} />
       </View>
     </If>
@@ -166,12 +164,11 @@ export function Mixer(p: { back: () => void }) {
             <Text class="text-center text-xs text-muted-foreground">{devices().length ? "Choose an output below." : "Connect speakers or headphones to adjust volume."}</Text>
           </If>
         </View>}>
-        {app => <View class="py-2 border-b border-border">
+        {app => <View class="py-1.5 border-b border-border">
           <View class="flex-row items-center gap-2">
-            <View class="w-44 flex-row gap-2 items-center" accessibilityLabel={`${app().name}, ${app().playing ? "playing" : "idle"}`}
-              tooltip={<Hint align="start" text={`${app().name} · ${app().playing ? "Playing" : "Idle"}`} />}>
-              <View class={`size-2 rounded-full ${app().playing ? "bg-primary" : "border border-muted-foreground"}`} />
-              <Text style={{ textOverflow: "ellipsis-middle" }} class="flex-1 line-clamp-1 text-[14px] font-medium text-foreground">{app().name}</Text>
+            <View class="w-40 flex-row gap-1.5 items-center" accessibilityLabel={`${app().name}, ${app().playing ? "playing" : "idle"}`}>
+              <Text class="text-[11px] text-muted-foreground">{app().playing ? "•" : "○"}</Text>
+              <Text style={{ textOverflow: "ellipsis-middle" }} class="flex-1 line-clamp-1 text-[13px] text-foreground">{app().name}</Text>
             </View>
             <Level id={app().id} name={app().name} volume={app().volume} muted={app().muted}
               canAdjust={app().can_mix} canMute={app().can_mix} busy={blocked()} draft={draft()} preview={draft.set} send={send} />
@@ -179,7 +176,7 @@ export function Mixer(p: { back: () => void }) {
               <If when={app().tapped}>
                 <Button testID={`mixer-reset-${app().id}`} accessibilityLabel={`Reset ${app().name} volume`} disabled={blocked()}
                   class={button} onPress={() => send("reset", app().id, 0)}>
-                  <Text class="text-[13px] text-primary">Reset</Text>
+                  <Text class="text-[12px] text-foreground">Reset</Text>
                 </Button>
               </If>
             </View>
@@ -187,21 +184,20 @@ export function Mixer(p: { back: () => void }) {
           <If when={app().warning}><Text class="pl-4 text-xs text-muted-foreground">{app().warning}</Text></If>
         </View>}
       </List>
-      <View class="px-5 py-3.5 flex-row gap-4 items-center border-t border-border">
+      <View class="px-3 py-2 flex-row gap-3 items-center border-t border-border">
         <View class="gap-1">
-          <Text class="text-xs text-muted-foreground">Output</Text>
+          <Text class="text-[11px] text-muted-foreground">Output</Text>
           <Select testID="mixer-output" accessibilityLabel="Output device" items={devices()} value={selected()}
             disabled={blocked() || !devices().length} onOpenChange={({ open }) => choosing.set(open)}
             onChange={({ value }) => { if (value && value !== selected()) void send("output", value, 0); }}
-            placement="top" cover={false} popupClass="w-96 rounded-xl border border-border p-1 bg-popover shadow-lg" listClass="max-h-60"
-            itemClass="group rounded-lg px-3 py-2 focus:bg-accent"
+            placement="top" cover={false} popupClass="w-80 border border-border p-1 bg-popover" listClass="max-h-60"
+            itemClass="group px-2 py-1.5 focus:bg-accent"
             renderItem={entry => <View class="flex-row items-center gap-2">
-              <Text class="w-4 text-primary opacity-0 group-selected:opacity-100">✓</Text>
-              <Text style={{ textOverflow: "ellipsis-middle" }} class="flex-1 line-clamp-1 text-[13px] text-foreground">{entry.title}</Text>
+              <Text class="w-4 text-foreground opacity-0 group-selected:opacity-100">✓</Text>
+              <Text style={{ textOverflow: "ellipsis-middle" }} class="flex-1 line-clamp-1 text-[12px] text-foreground">{entry.title}</Text>
             </View>}
-            trigger={<View tooltip={<Hint align="start" text={output() ?? ""} disabled={choosing() || !output()} />}
-              class="w-56 h-8 flex-row items-center gap-2 px-2.5 rounded-lg bg-keycap hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
-              <Text style={{ textOverflow: "ellipsis-middle" }} class="flex-1 line-clamp-1 text-[13px] text-foreground">{output() ?? (devices().length ? "Choose output" : "No outputs")}</Text>
+            trigger={<View class="w-52 h-7 flex-row items-center gap-2 px-2 border border-border bg-background disabled:opacity-50">
+              <Text style={{ textOverflow: "ellipsis-middle" }} class="flex-1 line-clamp-1 text-[12px] text-foreground">{output() ?? (devices().length ? "Choose output" : "No outputs")}</Text>
               <If when={devices().length}><Text class="text-muted-foreground">▾</Text></If>
             </View>} />
         </View>

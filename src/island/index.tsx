@@ -1,4 +1,4 @@
-import { Text, View, cleanup, computed, effect, reduceMotion, resource, signal, type ViewRef } from "nsh";
+import { Text, View, cleanup, computed, effect, resource, signal } from "nsh";
 import { Button } from "nsh/base";
 import { Window, displays, type Display } from "nsh/desktop";
 import { Bip } from "bip-native";
@@ -117,7 +117,6 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
   });
   const visible = () => !!notch() || expanded() || !!summary();
 
-  let shape: ViewRef | undefined;
   const delays: number[] = [];
   let disposed = false;
   function cancel() { delays.splice(0).forEach(clearTimeout); }
@@ -131,7 +130,6 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     cancel();
     if (expanded() === open) return;
     if (open) tick(true);
-    if (!reduceMotion()) shape?.animateLayout({ type: "bezier", bezier: [0.2, 0, 0, 1], duration: 200 });
     expanded.set(open);
     message.set("");
   }
@@ -165,8 +163,8 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     open={visible()} closeOnBlur={false} closeOnEscape={false} closeOnPress={false}
     onClosePress={() => resize(false)} onFocusChange={({ focused }) => { if (!focused) resize(false); }}>
     <View class="flex-1 items-center" style={{ pointerEvents: "box-none" }}>
-      <View ref={ref => shape = ref} testID="island-surface" accessibilityLabel="Dynamic Island, drop files here"
-        class={expanded() || !notch() ? `overflow-hidden bg-blackout ${notch() ? "rounded-b-[20px]" : "rounded-[20px]"}` : ""}
+      <View testID="island-surface" accessibilityLabel="Dynamic Island, drop files here"
+        class={expanded() || !notch() ? "overflow-hidden bg-blackout border border-border" : ""}
         style={expanded() ? frame : notch()?.size ?? { width: 48, height: 8 }}
         onMouseEnter={() => hover(true)} onMouseLeave={() => hover(false)}
         onFileDrop={({ uris }) => { open(); perform(Bip.request({ method: "shelf.add", uris })); }}>

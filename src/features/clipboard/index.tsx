@@ -55,18 +55,18 @@ function Editor(p: { draft: Draft; close: (saved: boolean) => void }) {
     }
   }
   keymap.bind("mod+enter", save, { when: "always" });
-  return <Dialog testID="history-editor" accessibilityLabel={title} animation="fade"
-    class="m-auto w-[480px] gap-3 rounded-[17px] border border-border bg-popover p-5 shadow-lg"
+  return <Dialog testID="history-editor" accessibilityLabel={title}
+    class="m-auto w-[460px] gap-2 border border-border bg-popover p-4"
     backdropClass="bg-transparent" closeOnBackdropPress={false} closeOnEscape={!saving()}
     onOpenChange={e => { if (!e.open) p.close(false); }}>
-    <Text class="text-[16px] font-semibold text-foreground">{title}</Text>
-    <Text class="text-[13px] text-muted-foreground">
+    <Text class="text-[14px] text-foreground">{title}</Text>
+    <Text class="text-[12px] text-muted-foreground">
       {multiline ? "Saving changes replaces the original formats with plain text." : "Clear the name to use the original label."}
     </Text>
     <Input testID="history-draft" accessibilityLabel={multiline ? "Clipboard text" : "Entry name"}
       value={value()} onChange={e => { value.set(e.value); error.set(""); }} multiline={multiline} readonly={saving()} autoCorrect={false}
       accessibilityState={{ invalid: !!error() }} submitBehavior={multiline ? "newline" : "submit"}
-      onSubmit={() => save()} class={`${multiline ? "h-[130px] py-1" : "h-9"} rounded-lg bg-veil px-3 text-[14px] text-foreground border border-border focus:border-primary caret-primary`} />
+      onSubmit={() => save()} class={`${multiline ? "h-[120px] py-1" : "h-8"} bg-background px-2 text-[13px] text-foreground border border-border`} />
     <If when={error()}>
       <Scroll testID="history-edit-error" accessibilityLabel="Save error" class="max-h-10">
         <Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{error()}</Text>
@@ -88,29 +88,29 @@ function Preview(p: { entry: Entry; actions: () => void }) {
     if (preview.trim()) return preview;
     return `Whitespace · ${preview.length} ${preview.length === 1 ? "character" : "characters"} in preview`;
   }
-  return <View testID="history-preview" class="absolute right-0 top-[60px] bottom-0 w-1/2 border-l border-border p-5 gap-3">
-    <Text class="text-xs font-medium text-muted-foreground">
-      {`${p.entry.kind}  ·  ${new Date(p.entry.copied_at * 1000).toLocaleString()}`}
+  return <View testID="history-preview" class="absolute right-0 top-12 bottom-0 w-1/2 border-l border-border p-3 gap-2">
+    <Text class="text-[11px] text-muted-foreground">
+      {`${p.entry.kind} · ${new Date(p.entry.copied_at * 1000).toLocaleString()}`}
     </Text>
     <If when={p.entry.missing}>
       <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-sm text-destructive">File moved, deleted or unavailable</Text>
-        <Control id="history-missing-actions" label={`Actions  ${keymap.label("mod+k")}`} press={p.actions} />
+        <Text class="flex-1 text-[12px] text-destructive">File moved, deleted or unavailable</Text>
+        <Control id="history-missing-actions" label={`Actions ${keymap.label("mod+k")}`} press={p.actions} />
       </View>
     </If>
     <If when={p.entry.kind === "image"} else={
       <Scroll class="flex-1" testID="history-content" accessibilityLabel="Clipboard contents">
         <If when={p.entry.kind === "color"}>
-          <View class="h-20 mb-3 rounded-xl border border-border" style={{ backgroundColor: p.entry.preview.trim() }} />
+          <View class="h-12 mb-2 border border-border" style={{ backgroundColor: p.entry.preview.trim() }} />
         </If>
-        <Text class="text-sm text-foreground">{contents()}</Text>
+        <Text class="text-[13px] text-foreground">{contents()}</Text>
       </Scroll>
     }>
       <If when={p.entry.missing ? null : p.entry.image}>
-        {path => <Image src={path()} accessibilityLabel="Copied image" class="flex-1 rounded-lg"
+        {path => <Image src={path()} accessibilityLabel="Copied image" class="flex-1"
           style={{ objectFit: "contain" }} onError={() => failed.set(p.entry.id)} />}
       </If>
-      <If when={failed() === p.entry.id}><Text class="text-sm text-muted-foreground">Preview unavailable</Text></If>
+      <If when={failed() === p.entry.id}><Text class="text-[12px] text-muted-foreground">Preview unavailable</Text></If>
     </If>
   </View>;
 }
@@ -320,19 +320,19 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
         <Command ref={ref => field = ref} autoFocus testID="history" accessibilityLabel="Clipboard history"
           searchAccessibilityLabel="Search clipboard history" placeholder="Search clipboard history…" class="flex-1"
           filterable={false} loading={entries.loading()} query={query()} onQueryChange={e => change(e.query)}
-          searchBarClass={searchBar} searchClass={searchText} itemClass={compactRow} listClass="flex-1 w-1/2 px-[9px] py-3"
+          searchBarClass={searchBar} searchClass={searchText} itemClass={compactRow} listClass="flex-1 w-1/2 px-2 py-1"
           searchPrefix={<BackButton id="history-back" back={p.back} />}
           searchSuffix={<Button testID="history-filter" accessibilityLabel={`Filter by type: ${kinds[kind()]}`} onPress={() => run("filter")}
-            class="px-2 h-8 rounded-lg justify-center hover:bg-keycap focus-visible:bg-accent" classList={{ "bg-accent": !!kind() }}>
-            <Text class="text-[13px] text-muted-foreground">{`${kinds[kind()]}  ${keymap.label(filter.shortcut)}`}</Text>
+            class="px-2 h-7 border border-border justify-center focus-visible:bg-accent" classList={{ "bg-accent": !!kind() }}>
+            <Text class="text-[12px] text-muted-foreground">{`${kinds[kind()]} ${keymap.label(filter.shortcut)}`}</Text>
           </Button>}
           items={rows().map(row => ({
             id: String(row.id), label: label(row), checked: row.pinned,
             keywords: row.missing ? [row.kind, "Unavailable"] : [row.kind],
           }))}
           onHighlightChange={e => select(e.highlighted)} onSelect={e => run("paste", Number(e.id))} onCancel={p.back}
-          empty={<View class="absolute inset-x-0 top-[160px] items-center gap-2">
-            <Text class="text-[15px] text-muted-foreground">
+          empty={<View class="pt-16 items-center gap-2">
+            <Text class="text-[14px] text-muted-foreground">
               {entries.error() ? "Couldn’t load history" : query() || kind() ? "No results" : "No copies yet"}
             </Text>
             <If when={entries.error()}>
@@ -340,17 +340,17 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             </If>
             <If when={!entries.error() && !query() && !kind()}>
               <Button testID="history-manage" accessibilityLabel="Manage history" onPress={toggle}
-                class="h-8 px-3 justify-center rounded-lg hover:bg-keycap focus-visible:bg-accent">
-                <Text class="text-[13px] text-primary">{`Manage History  ${keymap.label("mod+k")}`}</Text>
+                class="h-7 px-2 justify-center border border-border focus-visible:bg-accent">
+                <Text class="text-[12px] text-foreground">{`Manage History ${keymap.label("mod+k")}`}</Text>
               </Button>
             </If>
           </View>}
           renderItem={entry => <View testID={`history-${entry.id}`} class="flex-1 flex-row items-center gap-2">
-            <Text class="flex-1 line-clamp-1 text-[15px] font-medium text-foreground"
+            <Text class="flex-1 line-clamp-1 text-[13px] text-foreground"
               style={{ textOverflow: entry.keywords[0] === "files" ? "ellipsis-middle" : "ellipsis" }}>{entry.label}</Text>
-            <If when={entry.checked}><Text class="text-xs text-muted-foreground">Pinned</Text></If>
+            <If when={entry.checked}><Text class="text-[11px] text-muted-foreground">Pinned</Text></If>
             <If when={entry.keywords[1] || !entry.checked}>
-              <Text class={entry.keywords[1] ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>{entry.keywords[1] || entry.keywords[0]}</Text>
+              <Text class={entry.keywords[1] ? "text-[11px] text-destructive" : "text-[11px] text-muted-foreground"}>{entry.keywords[1] || entry.keywords[0]}</Text>
             </If>
           </View>} />
         {/* Keep scroll position on refresh, but not when moving to another entry. */}

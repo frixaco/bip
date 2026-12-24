@@ -63,9 +63,9 @@ export function Cards() {
       <Toggle id="show-widgets" label="Show widgets in the launcher" checked={!hidden()} set={show => save("launcher", "widgets_hidden", !show)} />
     </Option>
     <View class="py-3"><Choices id="layout" options={labels} value={chosen()} set={v => save("launcher", "widgets", options[v])} /></View>
-    <Each of={widgets()}>{row => <View class="flex-row gap-2 pb-2">
-      <Each of={row()}>{card => <View style={{ flex: Number(card().split(":").at(-1)) }} class="h-[64px] rounded-xl bg-keycap items-center justify-center">
-        <Text class="text-[13px] text-foreground font-medium line-clamp-1">{title(widgetId(card()))}</Text>
+    <Each of={widgets()}>{row => <View class="flex-row gap-1.5 pb-1.5">
+      <Each of={row()}>{card => <View style={{ flex: Number(card().split(":").at(-1)) }} class="h-12 border border-border bg-keycap items-center justify-center">
+        <Text class="text-[12px] text-foreground line-clamp-1">{title(widgetId(card()))}</Text>
       </View>}</Each>
     </View>}</Each>
     <Option title="Read AI limits" note="Read Codex and Antigravity (Gemini) through their local tools.">

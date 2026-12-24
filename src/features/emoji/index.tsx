@@ -190,23 +190,23 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
         value={query()} onChange={({ value }) => change(value)} placeholder="Search emoji…" class={searchText} />
       <If when={query() && !panel()}><ClearSearch clear={clear} /></If>
     </View>
-    <List ref={ref => grid = ref} testID="emoji-grid" accessibilityLabel="Emoji" class="flex-1 my-2.5" contentClass="px-4"
-      each={rows()} numColumns={columns} estimatedItemSize={50} keyExtractor={row => row.id}
+    <List ref={ref => grid = ref} testID="emoji-grid" accessibilityLabel="Emoji" class="flex-1 my-1" contentClass="px-2"
+      each={rows()} numColumns={columns} estimatedItemSize={44} keyExtractor={row => row.id}
       viewabilityConfig={{ itemVisibleThreshold: 1 }} onViewableItemsChange={({ viewableItems }) => {
         first = viewableItems[0]?.index ?? 0;
         last = viewableItems.at(-1)?.index ?? 0;
       }}
-      empty={<Text accessibilityLiveRegion="polite" class="pt-28 text-center text-[15px] text-muted-foreground">
+      empty={<Text accessibilityLiveRegion="polite" class="pt-16 text-center text-[14px] text-muted-foreground">
         {results.loading() ? "Searching…" : results.error() ? "Couldn’t load emoji" : "No results"}
       </Text>}>
       {(row, at) => <Button testID={row().id} accessibilityLabel={row().group === "Pinned" ? `${row().label}, pinned` : row().label} selected={index() === at()}
         focusable={false} onMouseMove={() => { if (!panel() && !editing() && at() !== index()) select(at()); }}
         onPress={() => run("paste", row().target)}
-        class="h-[50px] rounded-xl items-center justify-center selected:bg-accent active:bg-keycap">
-        <If when={row().kind === "Emoji name"} else={<Text class="text-[30px] text-foreground">{row().target}</Text>}>
-          <Text class="text-[11px] text-center text-muted-foreground line-clamp-3">{row().label}</Text>
+        class="h-11 items-center justify-center selected:bg-accent">
+        <If when={row().kind === "Emoji name"} else={<Text class="text-[24px] text-foreground">{row().target}</Text>}>
+          <Text class="text-[10px] text-center text-muted-foreground line-clamp-3">{row().label}</Text>
         </If>
-        <If when={row().group === "Pinned"}><View class="absolute top-1 right-1 size-1.5 rounded-full bg-primary" /></If>
+        <If when={row().group === "Pinned"}><Text class="absolute top-0.5 right-1 text-[9px] text-muted-foreground">•</Text></If>
       </Button>}
     </List>
     <Footer message={toneAction() ? `${toneAction()} with Skin Tone · ${selected()?.label}` :
@@ -222,16 +222,16 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
         run={id => run(panel() === "paste-tone" ? "paste" : "copy", id)} />
     </If>
     <If when={editing()}>
-      <Dialog testID="emoji-editor" accessibilityLabel="Set emoji keywords" animation="fade"
-        class="m-auto w-[410px] gap-3 rounded-[17px] border border-border bg-popover p-5 shadow-lg"
+      <Dialog testID="emoji-editor" accessibilityLabel="Set emoji keywords"
+        class="m-auto w-[400px] gap-2 border border-border bg-popover p-4"
         backdropClass="bg-transparent" closeOnBackdropPress={false} closeOnEscape={!saving()}
         onOpenChange={e => { if (!e.open) editing.set(""); }}>
-        <Text class="text-[16px] font-semibold text-foreground">{`Keywords for ${selected()?.kind === "Emoji name" ? selected()?.label : editing()}`}</Text>
-        <Text class="text-[13px] text-muted-foreground">Separate with commas. Leave blank to remove all keywords.</Text>
+        <Text class="text-[14px] text-foreground">{`Keywords for ${selected()?.kind === "Emoji name" ? selected()?.label : editing()}`}</Text>
+        <Text class="text-[12px] text-muted-foreground">Separate with commas. Leave blank to remove all keywords.</Text>
         <Input testID="emoji-keywords" accessibilityLabel="Keywords" placeholder="Keywords" value={keywords()}
           readonly={saving()} autoCorrect={false} submitBehavior="submit" onChange={e => keywords.set(e.value)}
           onSubmit={() => customize(editing(), "keywords", keywords())}
-          class="h-8 rounded-lg bg-veil px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground border border-border focus:border-primary caret-primary" />
+          class="h-7 bg-background px-2 text-[12px] text-foreground placeholder:text-muted-foreground border border-border" />
         <If when={editError()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{editError()}</Text></If>
         <View class="flex-row justify-end gap-2">
           <Control id="emoji-cancel" label="Cancel" press={() => editing.set("")} disabled={saving()} />

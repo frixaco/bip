@@ -3,7 +3,6 @@ import { Button } from "nsh/base";
 import { Extensions, ExtensionSurface, type ExtensionCommand, type ExtensionInfo, type ResultRow } from "bip-native";
 import { commands } from "../../state/commands";
 import { guests, message, profile } from "../../state/profile";
-import { Hint } from "../../ui";
 import { Control } from "../../ui/Controls";
 
 // One timer per manifest entry, independent of the number of visible widgets.
@@ -86,10 +85,8 @@ function Reload(p: { name: string; disabled?: boolean }) {
     clearTimeout(timer);
     timer = setTimeout(() => requested.set(""), 1500);
   }
-  return <View tooltip={<Hint align="end" text={`Restart all open views and widgets for ${p.name}`} />}>
-    <Control id={`reload-${p.name}`} label={requested() === p.name ? "Reload requested" : "Reload"}
-      subject={p.name} press={reload} disabled={p.disabled || requested() === p.name} />
-  </View>;
+  return <Control id={`reload-${p.name}`} label={requested() === p.name ? "Reload requested" : "Reload"}
+    subject={p.name} press={reload} disabled={p.disabled || requested() === p.name} />;
 }
 
 /** The palette owns navigation; discovery never starts an extension. */
@@ -164,11 +161,11 @@ export function ManageExtensions(p: {
         </If>}>
         {row => {
           const details = computed(() => contributions(row()));
-          return <View class="px-4 py-2.5 gap-1 border-b border-border">
+          return <View class="px-3 py-2 gap-1 border-b border-border">
             <View class="flex-row items-center gap-2">
-              <View class="flex-1 min-w-0 gap-1" tooltip={<Hint text={`${row().title} (${row().name})`} />}>
-                <Text role="header" class="line-clamp-1 font-semibold text-foreground">{row().title}</Text>
-                <Text class="text-xs text-muted-foreground">
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text role="header" class="line-clamp-1 text-[13px] text-foreground">{row().title}</Text>
+                <Text class="text-[11px] text-muted-foreground">
                   {details() ? `${row().enabled ? "Enabled" : "Disabled"} · ${details()}` : "Unavailable · Fix the issue below, then refresh"}
                 </Text>
               </View>
@@ -179,17 +176,17 @@ export function ManageExtensions(p: {
               </If>
             </View>
             <If when={row().error}>
-              <Text class="text-sm text-destructive select-text">{details() ? `Last error: ${diagnostic(row().error)}` : row().error}</Text>
+              <Text class="text-xs text-destructive select-text">{details() ? `Last error: ${diagnostic(row().error)}` : row().error}</Text>
             </If>
             <If when={row().enabled}>
               <Each of={row().commands} key={command => command.id}>
                 {command => {
                   const verb = () => commands[command().action ? "extension" : "view"].label;
                   return <Button testID={command().id} accessibilityLabel={`${verb()}: ${command().title} (${row().name})`}
-                    tooltip={<Hint text={command().title} />} disabled={blocked()} onPress={() => open(command())}
-                    class="flex-row items-center gap-3 rounded-lg px-2.5 py-1.5 hover:bg-keycap focus-visible:bg-accent active:bg-accent disabled:opacity-50">
-                    <Text class="flex-1 line-clamp-1 text-sm text-primary">{command().title}</Text>
-                    <Text class="text-xs font-medium text-muted-foreground">{running() === command().id ? "Running…" : verb()}</Text>
+                    disabled={blocked()} onPress={() => open(command())}
+                    class="flex-row items-center gap-2 px-2 py-1 border border-border focus-visible:bg-accent disabled:opacity-50">
+                    <Text class="flex-1 line-clamp-1 text-xs text-foreground">{command().title}</Text>
+                    <Text class="text-[11px] text-muted-foreground">{running() === command().id ? "Running…" : verb()}</Text>
                   </Button>;
                 }}
               </Each>

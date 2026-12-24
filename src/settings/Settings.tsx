@@ -22,18 +22,18 @@ export function Settings() {
   let pane: ScrollRef | undefined;
   effect(() => { if (section()) pane?.scrollTo({ y: 0, animated: false }); });
   return <Surface><View class="flex-1 flex-row" desktop={{ windowDrag: true }}>
-    <View class="w-[175px] px-3 py-4 border-r border-border gap-1">
-      <Text class="px-2.5 pb-3 text-[16px] font-semibold text-foreground">Bip Settings</Text>
+    <View class="w-[168px] p-2 border-r border-border gap-1">
+      <Text class="px-2 pb-2 text-[14px] text-foreground">Bip Settings</Text>
       <Each of={Object.keys(sections)}>{id => <Control wide id={`settings-${id()}`} label={sections[id()]} selected={section() === id()} press={() => section.set(id())} />}</Each>
       <View class="flex-1" />
       <Control id="config-folder" label="Open config folder" press={() => open("settings")} />
     </View>
-    <View class="flex-1 px-6 py-4 bg-veil">
-      <View class="flex-row items-center justify-between pb-2">
-        <Text class="text-[19px] font-semibold text-foreground">{sections[section()]}</Text>
+    <View class="flex-1 p-4 bg-background">
+      <View class="flex-row items-center justify-between pb-2 border-b border-border">
+        <Text class="text-[15px] text-foreground">{sections[section()]}</Text>
         <Control id="settings-close" label="Done" press={() => section.set("")} />
       </View>
-      <Scroll ref={ref => pane = ref} class="flex-1 -mr-3" contentClass="pr-3" fadingEdgeLength={12}
+      <Scroll ref={ref => pane = ref} class="flex-1" contentClass="pr-2"
         testID="settings-pane" accessibilityLabel={sections[section()]} keyboardShouldPersistTaps="always" desktop={{ windowDrag: false }}>
         <If when={section() === "general"}><General /></If>
         <If when={section() === "files"}><Files /></If>
@@ -54,7 +54,7 @@ export function SettingsWindow(p: { close: () => void }) {
   return <Window id="settings" title="Bip Settings" kind="normal" open={!!section()} onOpenChange={e => { if (!e.open) p.close(); }}
     onFocusChange={({ focused }) => { if (focused && (section() === "switcher" || (section() === "island" && values()?.island?.media_keys))) void refresh("accessibility"); }}
     defaultSize={{ width: 672, height: 418 }} defaultPosition="center" restoreBounds closeOnEscape
-    transparent shadow resizable={false} maximizable={false} frame="none">
+    resizable={false} maximizable={false} frame="none">
     <Settings />
   </Window>;
 }

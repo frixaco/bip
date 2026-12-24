@@ -114,22 +114,19 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
           if (bounds.size.width > 0 && bounds.size.height > 0) laidOut.add(screen().id);
           else laidOut.delete(screen().id);
         }} class={visible() ? "flex-1 items-end pt-10 pr-6 bg-blackout/5" : "flex-1 items-center justify-center bg-blackout"}>
-          <View class={`items-center bg-blackout rounded-2xl ${visible() ? "p-4 gap-2" : "p-6 gap-4"}`}>
-            <Text role="header" class={`font-semibold text-on-blackout ${visible() ? "text-base" : "text-2xl"}`}>
+          <View class={`items-center bg-blackout border border-on-blackout/30 ${visible() ? "p-3 gap-2" : "p-5 gap-3"}`}>
+            <Text role="header" class="text-base text-on-blackout">
               {stopping() ? "Unlocking…" : progress() === null ? "Preparing to lock…" : "Keyboard locked"}
             </Text>
-            <Text class="text-sm text-on-blackout/80">Press Escape five times to unlock.</Text>
-            <View class="flex-row gap-2" accessibilityLabel={`${progress() ?? 0} of 5 Escape presses`}>
-              <Each of={[1, 2, 3, 4, 5]}>{n => <View class={`rounded-full ${visible() ? "size-2" : "size-3"}`}
-                classList={{ "bg-on-blackout": n() <= (progress() ?? 0), "bg-on-blackout/30": n() > (progress() ?? 0) }} />}</Each>
-            </View>
-            <If when={problem()}><Text class="max-w-80 text-center text-sm text-on-blackout">{problem()}</Text></If>
+            <Text class="text-xs text-on-blackout/80">Press Escape five times to unlock.</Text>
+            <Text class="text-xs text-on-blackout" accessibilityLabel={`${progress() ?? 0} of 5 Escape presses`}>{`${progress() ?? 0} / 5`}</Text>
+            <If when={problem()}><Text class="max-w-80 text-center text-xs text-on-blackout">{problem()}</Text></If>
             <Button testID={`cleaning-unlock-${screen().id}`} accessibilityLabel="Unlock" disabled={stopping()}
-              onPress={() => void release()} class="h-9 w-36 rounded-xl items-center justify-center bg-on-blackout hover:opacity-90 active:opacity-75">
-              <Text class="text-sm font-semibold text-blackout">Unlock</Text>
+              onPress={() => void release()} class="h-8 px-4 items-center justify-center bg-on-blackout">
+              <Text class="text-xs text-blackout">Unlock</Text>
             </Button>
             <Button testID={`cleaning-visibility-${screen().id}`} accessibilityLabel={visible() ? "Black out screens" : "Show screens"}
-              onPress={() => visible.update(v => !v)} class="h-7 px-3 rounded-lg justify-center hover:bg-on-blackout/15">
+              onPress={() => visible.update(v => !v)} class="h-7 px-3 justify-center border border-on-blackout/30">
               <Text class="text-xs text-on-blackout">{visible() ? "Black out screens" : "Show screens"}</Text>
             </Button>
           </View>

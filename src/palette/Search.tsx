@@ -4,7 +4,7 @@ import { providerResults } from "../features/extensions";
 import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
 import { fileRevision, message, profile, save, widgets } from "../state/profile";
-import { ActionPanel, ClearSearch, Footer, Hint, Results, type CommandRef } from "../ui";
+import { ActionPanel, ClearSearch, Footer, Results, type CommandRef } from "../ui";
 import { Control } from "../ui/Controls";
 import { unfocusedRow } from "../ui/tokens";
 import { Widgets } from "./Widgets";
@@ -32,24 +32,23 @@ function Preview(p: { row: ResultRow; query: string; hidden: boolean }) {
     return [["Kind", kind], ["Size", fileSize(file.size), exactSize],
       ["Created", file.created], ["Modified", file.modified]];
   });
-  return <View class="absolute top-[60px] right-0 bottom-0 w-[292px] px-5 py-4 border-l border-border gap-2">
-    <View class="h-14 items-center justify-center">
-      <If when={data()?.icon}>{src => <Image src={src()} class="size-14" />}</If>
+  return <View class="absolute top-12 right-0 bottom-0 w-[292px] p-4 border-l border-border gap-2">
+    <View class="h-12 items-center justify-center">
+      <If when={data()?.icon}>{src => <Image src={src()} class="size-10" />}</If>
       <If when={info.loading()}><Text class="text-xs text-muted-foreground">Loading preview…</Text></If>
     </View>
-    <Text tooltip={<Hint align="end" text={p.row.label} />} style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }}
-      class="text-[15px] text-foreground font-semibold">{p.row.label}</Text>
-    <Text tooltip={<Hint align="end" text={p.row.target} />} style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
+    <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }}
+      class="text-[14px] text-foreground">{p.row.label}</Text>
+    <Text style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
       class="text-[12px] text-muted-foreground">{p.row.target.slice(0, p.row.target.lastIndexOf("/")) || "/"}</Text>
     <If when={info.error()}>
-      <Text class="text-[12px] text-destructive line-clamp-2" tooltip={<Hint align="end" text={String(info.error())} />}>Preview unavailable</Text>
+      <Text class="text-[12px] text-destructive line-clamp-2">Preview unavailable</Text>
       <Control id="retry-preview" label="Try Again" press={() => info.refetch()} />
     </If>
     <Each of={details()}>{pair => <If when={pair()[1]}>
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-[12px] text-muted-foreground">{pair()[0]}</Text>
-        <Text class="max-w-[176px] text-[12px] text-foreground line-clamp-1" style={{ userSelect: "text" }}
-          tooltip={<Hint align="end" text={pair()[2] ?? pair()[1]!} />}>
+        <Text class="max-w-[176px] text-[12px] text-foreground line-clamp-1" style={{ userSelect: "text" }}>
           {pair()[1]}
         </Text>
       </View>
@@ -227,11 +226,11 @@ export function Search(p: {
   const loading = () => !!request() && response.loading();
   const emptyFiles = () => browse() && !profile()?.files;
   const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : "Search or calculate…";
-  const cardHeight = () => cards().length * 72;
+  const cardHeight = () => cards().length * 64;
   // Submitting the search field and choosing a row both emit Command.onSelect.
   // Only a pointer over the list should take focus back from the cards.
   function pointAt(y: number) {
-    if (y >= 60 + cardHeight()) card.set(-1);
+    if (y >= 48 + cardHeight()) card.set(-1);
   }
   return <>
     <View class="flex-1" onTouchStartCapture={e => pointAt(e.pageY)}>
@@ -252,8 +251,8 @@ export function Search(p: {
           keywords: r.group === "Files" ? [r.kind, r.target.split("/").at(-2) || "/", r.target] :
             r.actions.includes("quit-app") ? [r.kind, "Running"] : [r.kind],
           checked: r.actions.includes("unfavorite"), disabled: !r.actions.length }))}
-        empty={browse() ? <View class="absolute inset-x-0 top-[135px] items-center gap-3">
-          <Text class="text-[15px] text-muted-foreground">{emptyFiles() ? "Choose which folders to search" :
+        empty={browse() ? <View class="pt-16 items-center gap-2">
+          <Text class="text-[14px] text-muted-foreground">{emptyFiles() ? "Choose which folders to search" :
             response.error() ? "Couldn’t search these folders" : "No matching files or folders"}</Text>
           <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
         </View> : undefined}
@@ -261,7 +260,7 @@ export function Search(p: {
         onHighlightChange={e => highlight.set(e.highlighted)} onCancel={p.back}
         onSelect={e => run(rows().find(r => r.id === e.id))} />
       <If when={browse() ? selected() : undefined}>{row => <Preview row={row()} query={p.query} hidden={p.hidden} />}</If>
-      <View class="absolute inset-x-0 top-[60px]">
+      <View class="absolute inset-x-0 top-12">
         <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()} connect={!!profile()?.values.launcher?.usage}
           hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
       </View>

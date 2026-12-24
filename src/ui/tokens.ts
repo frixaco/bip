@@ -1,9 +1,8 @@
 export const size = { width: 628, height: 376 };
-export const glass = { borderRadius: 24, borderCurve: "continuous", glassEffect: "regular" } as const;
-const rowBase = "flex-row items-center rounded-[12px] px-3 active:bg-keycap";
-export const row = `h-[46px] ${rowBase} focus:bg-accent`;
-export const compactRow = `h-[41px] ${rowBase} focus:bg-accent`;
-export const unfocusedRow = `h-[41px] ${rowBase}`;
-export const actionRow = "h-[34px] flex-row items-center rounded-[9px] px-2.5 focus:bg-accent active:bg-keycap";
-export const searchBar = "h-[60px] flex-row items-center gap-3 px-[21px] border-b border-border";
-export const searchText = "flex-1 h-full text-[19px] text-foreground placeholder:text-muted-foreground caret-primary";
+const rowBase = "flex-row items-center px-2";
+export const row = `h-10 ${rowBase} focus:bg-accent`;
+export const compactRow = `h-9 ${rowBase} focus:bg-accent`;
+export const unfocusedRow = `h-9 ${rowBase}`;
+export const actionRow = "h-8 flex-row items-center px-2 focus:bg-accent";
+export const searchBar = "h-12 flex-row items-center gap-2 px-3 border-b border-border";
+export const searchText = "flex-1 h-full text-[15px] text-foreground placeholder:text-muted-foreground";
