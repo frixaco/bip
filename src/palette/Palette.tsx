@@ -134,10 +134,10 @@ export function Palette(p: Props) {
   effect(() => { if (extensions()) keymap.bind("escape", back, { when: "always" }); });
   return <Surface>
     <If when={!prompt()}>
-      <If when={searching()}>
-        <Search page={page()} query={query()} set={query.set} revision={revision()} hidden={hidden()}
+      <Each of={searching() ? [page()] : []}>{id =>
+        <Search page={id()} query={query()} set={query.set} revision={revision()} hidden={hidden()}
           toggleHidden={toggleHidden} visible={p.visible} back={back} hide={hide} settings={p.settings} run={run} error={error()} fail={error.set} />
-      </If>
+      }</Each>
       <If when={page() === "clipboard.history"}>
         <History back={back} hide={hide} settings={() => p.settings("clipboard")} />
       </If>

@@ -4,29 +4,54 @@ import { providerResults } from "../features/extensions";
 import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
 import { fileRevision, message, profile, save, widgets } from "../state/profile";
-import { ActionPanel, ClearSearch, Footer, Results, type CommandRef } from "../ui";
+import { ActionPanel, ClearSearch, Footer, Hint, Results, type CommandRef } from "../ui";
 import { Control } from "../ui/Controls";
 import { unfocusedRow } from "../ui/tokens";
 import { Widgets } from "../ui/Widgets";
 
 type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
 
+function fileSize(bytes?: number) {
+  if (bytes == null) return;
+  if (bytes < 1000) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+  const units = ["KB", "MB", "GB", "TB", "PB", "EB"];
+  let size = bytes / 1000, unit = 0;
+  while (size >= 999.95 && unit < units.length - 1) { size /= 1000; unit++; }
+  return `${Number(size.toFixed(1))} ${units[unit]}`;
+}
+
 function Preview(p: { row: ResultRow; query: string; hidden: boolean }) {
   const info = resource(() => ({ id: p.row.id, query: p.query, hidden: p.hidden }),
     async key => await Bip.preview(key.id, key.query, key.hidden) as Details);
   const data = () => info.state() === "ready" ? info() : undefined;
+  const details = computed(() => {
+    const file = data();
+    if (!file) return [];
+    const kind = !file.kind || file.kind === p.row.kind ? p.row.kind : `${file.kind.toUpperCase()} file`;
+    const exactSize = (file.size ?? 0) >= 1000 ? `${file.size} bytes` : undefined;
+    return [["Kind", kind], ["Size", fileSize(file.size), exactSize],
+      ["Created", file.created], ["Modified", file.modified]];
+  });
   return <View class="absolute top-[60px] right-0 bottom-0 w-[292px] px-5 py-4 border-l border-border gap-2">
     <View class="h-14 items-center justify-center">
       <If when={data()?.icon}>{src => <Image src={src()} class="size-14" />}</If>
+      <If when={info.loading()}><Text class="text-xs text-muted-foreground">Loading preview…</Text></If>
     </View>
-    <Text class="text-[15px] text-foreground font-semibold line-clamp-1">{p.row.label}</Text>
-    <Text style={{ userSelect: "text" }} class="text-[12px] text-muted-foreground line-clamp-2">{p.row.target}</Text>
-    <If when={info.error()}><Text class="text-[12px] text-destructive">{String(info.error())}</Text></If>
-    <Each of={[["Kind", data()?.kind], ["Size", data()?.size != null ? `${data()?.size} bytes` : null],
-      ["Created", data()?.created], ["Modified", data()?.modified]]}>{pair => <If when={pair()[1]}>
-      <View class="flex-row justify-between">
+    <Text tooltip={<Hint text={p.row.label} />} style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }}
+      class="text-[15px] text-foreground font-semibold">{p.row.label}</Text>
+    <Text tooltip={<Hint text={p.row.target} />} style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
+      class="text-[12px] text-muted-foreground">{p.row.target.slice(0, p.row.target.lastIndexOf("/")) || "/"}</Text>
+    <If when={info.error()}>
+      <Text class="text-[12px] text-destructive line-clamp-2" tooltip={<Hint text={String(info.error())} />}>Preview unavailable</Text>
+      <Control id="retry-preview" label="Try Again" press={() => info.refetch()} />
+    </If>
+    <Each of={details()}>{pair => <If when={pair()[1]}>
+      <View class="flex-row items-center justify-between gap-2">
         <Text class="text-[12px] text-muted-foreground">{pair()[0]}</Text>
-        <Text class="text-[12px] text-foreground">{pair()[1]}</Text>
+        <Text class="max-w-[176px] text-[12px] text-foreground line-clamp-1" style={{ userSelect: "text" }}
+          tooltip={<Hint text={pair()[2] ?? pair()[1]!} />}>
+          {pair()[1]}
+        </Text>
       </View>
     </If>}</Each>
   </View>;
@@ -201,7 +226,7 @@ export function Search(p: {
   });
   const loading = () => !!request() && response.loading();
   const emptyFiles = () => browse() && !profile()?.files;
-  const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : undefined;
+  const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : "Search or calculate…";
   const cardHeight = () => cards().length * 72;
   // Submitting the search field and choosing a row both emit Command.onSelect.
   // Only a pointer over the list should take focus back from the cards.
@@ -214,15 +239,22 @@ export function Search(p: {
         onMouseMove={widget() ? e => pointAt(e.pagePosition.y) : undefined}
         itemClass={widget() ? unfocusedRow : undefined}
         searchPrefix={p.page ? <Control id="back" label="‹ Back" press={p.back} /> : undefined}
-        searchSuffix={<If when={!!p.query && !panel()}><ClearSearch clear={() => { change(""); field?.focus(); }} /></If>}
+        searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2">
+          <If when={p.query}><ClearSearch clear={() => { change(""); field?.focus(); }} /></If>
+          <If when={browse() && !emptyFiles()}>
+            <Control id="toggle-hidden" label={p.hidden ? "Hide hidden files" : "Show hidden files"}
+              press={() => { p.toggleHidden(); field?.focus(); }} />
+          </If>
+        </View></If>}
         listStyle={{ marginTop: cardHeight(), marginRight: browse() && rows().length ? 292 : 0 }}
         loading={!profile() || (!matches().length && loading())}
         items={rows().map(r => ({ id: r.id, label: r.label, group: r.group,
-          keywords: r.group === "Files" ? [r.kind, browse() ? "preview" : r.target.split("/").at(-2) ?? ""] :
+          keywords: r.group === "Files" ? [r.kind, r.target.split("/").at(-2) || "/", r.target] :
             r.actions.includes("quit-app") ? [r.kind, "Running"] : [r.kind],
           checked: r.actions.includes("unfavorite"), disabled: !r.actions.length }))}
-        empty={emptyFiles() ? <View class="absolute inset-x-0 top-[135px] items-center gap-3">
-          <Text class="text-[15px] text-muted-foreground">Choose which folders to search</Text>
+        empty={browse() ? <View class="absolute inset-x-0 top-[135px] items-center gap-3">
+          <Text class="text-[15px] text-muted-foreground">{emptyFiles() ? "Choose which folders to search" :
+            response.error() ? "Couldn’t search these folders" : "No matching files or folders"}</Text>
           <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
         </View> : undefined}
         onQueryChange={e => change(e.query)}
@@ -238,7 +270,8 @@ export function Search(p: {
       message={panel() ? widget() ? "Widget actions" : `${handlers() ? "Open With" : "Actions"} · ${selected()?.label}` :
         String(p.error || message() || (request() && response.error()) || rateError() ||
         (profile()?.shortcutError ? "⌃⌥Space unavailable" : !profile() ? "Loading apps…" : loading() ? "Searching…" :
-          p.hidden && request() && !history() ? "Hidden files included" : ""))} />
+          p.hidden && request() && !history() ? "Hidden files included" : browse() && rows().length ?
+          `⌘↵ ${choices()[1]?.label}` : ""))} />
     <If when={panel() && !handlers()}><ActionPanel items={choices()} close={close} run={id => run(selected(), id)} /></If>
     <If when={handlers()}>{menu =>
       <ActionPanel apps items={menu().apps} close={() => handlers.set(undefined)} run={id => {

@@ -96,8 +96,7 @@ export function Surface(p: { children: JSX.Element }) {
 
 export function Results(p: CommandProps) {
   return <Command {...p} autoFocus filterable={false} separator={false}
-    testID="palette" accessibilityLabel="Bip results" searchAccessibilityLabel={p.placeholder ?? "Search Bip"}
-    placeholder={p.placeholder ?? "Search or calculate…"} class="flex-1"
+    testID="palette" accessibilityLabel="Bip results" searchAccessibilityLabel={p.placeholder} class="flex-1"
     searchPrefix={p.searchPrefix ?? <Icon name="search" size={21} />}
     searchBarClass={searchBar} searchClass={searchText}
     listClass="flex-1 px-[9px] pb-2" itemClass={p.itemClass ?? (!p.query ? compactRow : row)}
@@ -108,13 +107,20 @@ export function Results(p: CommandProps) {
     renderItem={entry => (
       <View class="flex-1 flex-row items-center gap-3">
         <ItemIcon id={entry.id === "translating" ? "translate" : entry.id} kind={entry.keywords[0]} />
-        <Text tooltip={<Hint text={entry.label} />} style={{ numberOfLines: 1 }} class={entry.id === "calc" || entry.id === "translate" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
+        <If when={entry.group === "Files"} else={
+          <Text tooltip={<Hint text={entry.label} />} style={{ numberOfLines: 1 }} class={entry.id === "calc" || entry.id === "translate" ? "flex-1 text-[20px] font-semibold text-foreground" : "flex-1 text-[15px] font-medium text-foreground"}>{entry.label}</Text>
+        }>
+          <View class="flex-1" tooltip={<Hint text={entry.keywords[2]} />}>
+            <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="text-[15px] font-medium text-foreground">{entry.label}</Text>
+            <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="text-[12px] text-muted-foreground">{entry.keywords[1]}</Text>
+          </View>
+        </If>
         <If when={entry.keywords[0] === "Application" && entry.keywords[1] === "Running"}>
           <View class="size-[6px] rounded-full bg-primary" accessibilityLabel="Running" />
         </If>
         <If when={entry.checked}><Icon name="favorite" size={14} /></If>
-        <If when={entry.group !== "Suggestions" && entry.group !== "Favorites" && entry.keywords[1] !== "preview"}>
-          <Text class="max-w-[200px] line-clamp-1 text-[13px] text-muted-foreground">{entry.group === "Files" && entry.keywords[1] || entry.keywords[0]}</Text>
+        <If when={entry.group !== "Suggestions" && entry.group !== "Favorites" && entry.group !== "Files"}>
+          <Text class="max-w-[200px] line-clamp-1 text-[13px] text-muted-foreground">{entry.keywords[0]}</Text>
         </If>
       </View>
     )} />;
