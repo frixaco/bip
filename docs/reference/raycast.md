@@ -187,6 +187,10 @@ On macOS the first launch asks to scan the home folder, or you can grant single 
 
 The calculator answers in Root Search with the expression on the left and the answer on the right. It handles units, currencies including crypto, time zones, dates, percentages, bases, colors, and live cards for weather, flights, stocks and travel time. Enter copies the answer, ⌘Enter pastes it, ⌥⌘C copies it unformatted, ⌥⇧⌘C copies question and answer. History is kept three months. Refresh Currencies is an action. The decimal separator follows the system number format. A color name alone is not previewed, so `red` does not take over the results. ([calculator][calc])
 
+In the owner's examples, `15% tip on $8` gives the **total** $9.20. `25% off $75 split 3` gives $18.75 each. `7 min/mile to min/km` returns decimal minutes, `c4 to hz` gives about 261.626 Hz and `weeks left in this year` on November 12, 2026 gives seven. The [manual][calc] also shows minute:second pace input, speed conversions and tax included in a price.
+
+[Inline translation](https://manual.raycast.com/translate) is separate from math but also answers in Root Search. Add `in` or `into` and a language name after the text. Raycast accepts a partial name of at least three characters, ignores two-letter codes, detects the source language and offers to copy or paste the translation. The owner's example is `今は今 in english`.
+
 | Setting | Default |
 | --- | --- |
 | Syntax highlighting, Color Conversion, Flight Tracker, Weather, Stock Quotes, Travel Time (macOS) | on |

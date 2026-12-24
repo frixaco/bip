@@ -168,6 +168,8 @@ The engine is one package that reads neither the clock nor the network. Its call
 
 When nothing answers, each bracketed part that has an answer of its own is replaced by that answer and the query is tried again.
 
+The [public calculator guide](https://tinycast.dev/docs/features/calculator) distinguishes a tip from the total: `15% tip on 42` gives 6.3, while `15% on 42` gives 48.3. Splitting divides the completed amount, keeping its currency. It accepts `split 4`, `between 4` and `among 4 friends`. Speed and pace convert both ways. The guide measures time left in a year from tomorrow and converts pitches in either direction, with A4 at 440 Hz. It does not document inline translation in calculator queries.
+
 Arithmetic is one precedence parser over `Double` values that carry a unit or a currency. A literal or a step that overflows is rejected and shows no card. An answer shows at most ten significant digits, with trailing zeros dropped and thousands grouped. A whole number up to 2^53 shows in full, and anything larger shows in exponent form. Rounding for display never feeds a later step. Inside the engine numbers are always in English form: the query is rewritten from the region's format first, the answer is rewritten back only for display, and history stores the English form. The card has the expression on the left and the answer on the right, with optional name pills for the source and target. (`docs/features/calculator.md`, `Packages/CalculatorEngine/`)
 
 | Setting | Default | Choices |
