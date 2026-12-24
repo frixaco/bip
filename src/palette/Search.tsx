@@ -50,15 +50,25 @@ export function Search(p: {
   const hiddenCards = () => !!profile()?.values.launcher?.widgets_hidden;
   const cards = computed(() => home() && !hiddenCards() ? widgets() : []);
   const active = computed(() => p.visible && !panel() && cards().length > 0);
-  const rateVersion = signal(0);
-  const matches = computed(() => {
+  const catalog = computed(() => {
     p.revision;
-    rateVersion();
     if (!profile() || browse() || history()) return [];
     return Bip.search(web() ? `web ${p.query}` : p.query);
   });
-  const needsRates = computed(() => matches()[0]?.label === "Exchange rate unavailable");
-  const rates = resource(needsRates, async () => { await Bip.rates(false); rateVersion.update(n => n + 1); });
+  const missingRate = (row?: ResultRow) => row?.id === "error" && row.label === "Exchange rate unavailable";
+  const rateQuery = computed(() => missingRate(catalog()[0]) ? p.query.trim() : null);
+  // Every currency uses the same table, even as the user changes the query.
+  let download: Promise<void> | undefined;
+  const rates = resource(rateQuery, () => download ??= Bip.rates(false).finally(() => { download = undefined; }));
+  const matches = computed<ResultRow[]>(() => {
+    const query = rateQuery();
+    if (!query) return catalog();
+    // A missing rate requests a download. Only a second search can confirm the error.
+    const state = rates.state();
+    if (state === "ready" || state === "errored") return Bip.search(query);
+    return [{ id: "refresh", label: "Updating exchange rates…", kind: "", group: "Calculator", actions: [], target: "" }];
+  });
+  const rateError = () => rates.state() === "errored" && missingRate(matches()[0]) && rates.error();
   const request = computed(() => {
     const state = profile();
     if (!state) return null;
@@ -195,9 +205,9 @@ export function Search(p: {
       </View>
     </View>
     <Footer primary={choices()[0]?.label} onRun={() => run(selected())} onActions={toggle}
-      message={String(p.error || message() || (request() && response.error()) || (needsRates() && rates.error()) ||
+      message={String(p.error || message() || (request() && response.error()) || rateError() ||
         (profile()?.shortcutError ? "⌃⌥Space unavailable" : !profile() ? "Loading apps…" : loading() ? "Searching…" :
-          rates.loading() ? "Updating rates…" : p.hidden && request() && !history() ? "Hidden files included" : ""))} />
+          p.hidden && request() && !history() ? "Hidden files included" : ""))} />
     <If when={panel() && !handlers()}><ActionPanel items={choices()} close={close} run={id => run(selected(), id)} /></If>
     <If when={handlers()}>{menu =>
       <ActionPanel items={menu().apps} close={() => handlers.set(undefined)} run={id => {
