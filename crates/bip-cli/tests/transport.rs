@@ -1,7 +1,18 @@
-use bip_core::ipc::{Island, serve};
-use bip_platform::Mac;
+use bip_core::{
+    api::{self, Event},
+    config,
+    ipc::{Island, serve, serve_with_events},
+    kernel::Kernel,
+};
+use bip_platform::{Desktop, Mac};
 use serde_json::{Value, json};
-use std::process::Command;
+use std::{
+    fs,
+    process::{Command, Stdio},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn separate_cli_invocations_share_one_kernel() {
@@ -56,4 +67,242 @@ fn separate_cli_invocations_share_one_kernel() {
     );
     assert_eq!(read(&list)[0]["finished"], true);
     assert!(!bip(&["island", "end", "--id", "unknown"]).status.success());
+}
+
+#[test]
+fn socket_subscriptions_fanout_concurrently_without_blocking_rpc_or_bridge() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("config");
+    let data_dir = dir.path().join("data");
+    let kernel = Arc::new(Kernel::open(Mac, config_dir.clone(), data_dir.clone()).unwrap());
+    let hub = kernel.event_hub();
+    let k = kernel.clone();
+    let _server = serve_with_events(&Mac, &data_dir, move |req| api::dispatch(&k, req), hub.clone())
+        .unwrap();
+
+    let spawn_events = || {
+        Command::new(env!("CARGO_BIN_EXE_bip"))
+            .env("HOME", dir.path())
+            .env("BIP_CONFIG_DIR", &config_dir)
+            .env("BIP_DATA_DIR", &data_dir)
+            .args(["events", "--count", "3"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let bip = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bip"))
+            .env("HOME", dir.path())
+            .env("BIP_CONFIG_DIR", &config_dir)
+            .env("BIP_DATA_DIR", &data_dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let sub1 = spawn_events();
+    let sub2 = spawn_events();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while hub.subscriber_count() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for CLI subscribers (got {})",
+            hub.subscriber_count()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    // Issue normal RPC calls while both subscribers are live.
+    assert!(
+        bip(&[
+            "island",
+            "push",
+            "--id",
+            "build",
+            "--title",
+            "Compiling",
+            "--progress",
+            "0.5",
+        ])
+        .status
+        .success()
+    );
+    let list_out = bip(&["island", "list"]);
+    assert!(list_out.status.success());
+    let list: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list[0]["id"], "build");
+
+    assert!(bip(&["ext", "reload", "ai-usage"]).status.success());
+    assert!(
+        bip(&["island", "end", "--id", "build", "--title", "Done"])
+            .status
+            .success()
+    );
+
+    let expected_json = vec![
+        json!({"kind": "island"}),
+        json!({"kind": "reload", "name": "ai-usage"}),
+        json!({"kind": "island"}),
+    ];
+    for child in [sub1, sub2] {
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "bip events failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(events, expected_json);
+    }
+
+    // Verify the NSH bridge receiver also received every emitted event without starvation.
+    let mut bridge_events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while bridge_events.len() < 3 {
+        if let Ok(event) = kernel.events.try_recv() {
+            bridge_events.push(event);
+        } else {
+            assert!(Instant::now() < deadline, "timed out waiting for bridge events");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(
+        bridge_events,
+        vec![
+            Event::Island,
+            Event::Reload {
+                name: "ai-usage".into()
+            },
+            Event::Island,
+        ]
+    );
+}
+
+#[test]
+fn offline_config_check_and_schema_work_without_running_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("config");
+    let data_dir = dir.path().join("data");
+    fs::create_dir_all(&config_dir).unwrap();
+
+    let bip = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bip"))
+            .env("HOME", dir.path())
+            .env("BIP_CONFIG_DIR", &config_dir)
+            .env("BIP_DATA_DIR", &data_dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // Confirm no daemon is running.
+    let offline_rpc = bip(&["island", "list"]);
+    assert!(!offline_rpc.status.success());
+    assert!(String::from_utf8_lossy(&offline_rpc.stderr).contains("Bip is not running"));
+
+    // Offline `bip config schema` matches `bip_core::config::schema()` exactly.
+    let schema_out = bip(&["config", "schema"]);
+    assert!(
+        schema_out.status.success(),
+        "config schema failed: {}",
+        String::from_utf8_lossy(&schema_out.stderr)
+    );
+    let printed_schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
+    assert_eq!(printed_schema, config::schema());
+
+    // Offline `bip config check` succeeds on an empty config directory.
+    let empty_check = bip(&["config", "check"]);
+    assert!(
+        empty_check.status.success(),
+        "empty config check failed: {}",
+        String::from_utf8_lossy(&empty_check.stderr)
+    );
+
+    // Valid layered config (`config.toml` + `config.d/` + `hosts/<hostname>.toml` + `theme.toml`).
+    fs::write(
+        config_dir.join("config.toml"),
+        "[hotkeys]\n\"cmd+space\" = \"bip.toggle\"\n\n[island]\nopen_on = \"hover\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(config_dir.join("config.d")).unwrap();
+    fs::write(
+        config_dir.join("config.d/10-calc.toml"),
+        "[calculator]\ncurrency = \"USD\"\n",
+    )
+    .unwrap();
+    fs::write(
+        config_dir.join("theme.toml"),
+        "[light]\nprimary = \"#d97706\"\n",
+    )
+    .unwrap();
+    let host = Mac.hostname();
+    if !host.is_empty() {
+        fs::create_dir_all(config_dir.join("hosts")).unwrap();
+        fs::write(
+            config_dir.join("hosts").join(format!("{host}.toml")),
+            "[sounds]\nagents = true\n",
+        )
+        .unwrap();
+    }
+    let valid_check = bip(&["config", "check"]);
+    assert!(
+        valid_check.status.success(),
+        "valid config check failed: {}",
+        String::from_utf8_lossy(&valid_check.stderr)
+    );
+
+    // Invalid TOML syntax fails offline with non-zero exit and file reference.
+    fs::write(config_dir.join("config.toml"), "[hotkeys\nbroken =").unwrap();
+    let syntax_err = bip(&["config", "check"]);
+    assert!(!syntax_err.status.success());
+    assert!(String::from_utf8_lossy(&syntax_err.stderr).contains("config.toml"));
+
+    // Invalid schema value fails offline with non-zero exit.
+    fs::write(
+        config_dir.join("config.toml"),
+        "[island]\nopen_on = \"double-click\"\n",
+    )
+    .unwrap();
+    let schema_err = bip(&["config", "check"]);
+    assert!(!schema_err.status.success());
+    assert!(String::from_utf8_lossy(&schema_err.stderr).contains("island.open_on"));
+
+    // Duplicate hotkey chord across `config.toml` and `hosts/<hostname>.toml` fails offline.
+    if !host.is_empty() {
+        fs::write(
+            config_dir.join("config.toml"),
+            "[hotkeys]\n\"cmd+space\" = \"bip.toggle\"\n",
+        )
+        .unwrap();
+        fs::write(
+            config_dir.join("hosts").join(format!("{host}.toml")),
+            "[hotkeys]\n\"command+space\" = \"bip.toggle\"\n",
+        )
+        .unwrap();
+        let dup_err = bip(&["config", "check"]);
+        assert!(!dup_err.status.success());
+        assert!(String::from_utf8_lossy(&dup_err.stderr).contains("duplicate chord"));
+        fs::write(
+            config_dir.join("hosts").join(format!("{host}.toml")),
+            "[sounds]\nagents = true\n",
+        )
+        .unwrap();
+    } else {
+        fs::write(
+            config_dir.join("config.toml"),
+            "[hotkeys]\n\"cmd+space\" = \"bip.toggle\"\n",
+        )
+        .unwrap();
+    }
+
+    // Invalid `theme.toml` also fails offline with non-zero exit.
+    fs::write(config_dir.join("theme.toml"), "[unknown]\naccent = \"red\"\n").unwrap();
+    let theme_err = bip(&["config", "check"]);
+    assert!(!theme_err.status.success());
+    assert!(String::from_utf8_lossy(&theme_err.stderr).contains("theme.toml"));
 }

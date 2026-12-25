@@ -43,6 +43,7 @@ pub struct Kernel<P: Platform> {
     pub calculator: CalculatorService,
     pub events: Receiver<Event>,
     sender: Sender<Event>,
+    event_hub: ipc::EventHub,
     watchers: Mutex<Vec<Box<dyn Send>>>,
     listener: Mutex<Option<ipc::SocketServer>>,
     diagnostics: Mutex<Registration>,
@@ -84,7 +85,19 @@ impl<P: Platform> Kernel<P> {
         catalog.calc.currency = platform.currency();
         let scripts = commands::rows(&platform, &config);
         let loaded = catalog.config();
-        let (sender, events) = async_channel::unbounded();
+        let (sender, ingress) = async_channel::unbounded();
+        let (bridge_tx, events) = async_channel::unbounded();
+        let event_hub = ipc::EventHub::new();
+        let hub = event_hub.clone();
+        std::thread::Builder::new()
+            .name("bip events".into())
+            .spawn(move || {
+                while let Ok(event) = ingress.recv_blocking() {
+                    hub.publish(&event);
+                    let _ = bridge_tx.try_send(event);
+                }
+            })
+            .map_err(|e| e.to_string())?;
         let mut watchers = vec![];
         let mut filters = Filters {
             enabled: false,
@@ -121,6 +134,7 @@ impl<P: Platform> Kernel<P> {
         let mixer = Mixer::with_notify(platform.clone(), move || {
             let _ = audio_tx.try_send(Event::Audio);
         });
+        let _ = mixer.set_allow_excluded(initial_settings.mixer_allow_excluded().iter().cloned());
         Ok(Self {
             platform,
             catalog: RwLock::new(catalog),
@@ -142,11 +156,16 @@ impl<P: Platform> Kernel<P> {
             calculator: CalculatorService::default(),
             sender,
             events,
+            event_hub,
             watchers: Mutex::new(watchers),
             listener: Mutex::new(None),
             diagnostics: Mutex::default(),
             icons: RwLock::default(),
         })
+    }
+
+    pub fn event_hub(&self) -> ipc::EventHub {
+        self.event_hub.clone()
     }
 
     pub(crate) fn start_listener(
@@ -158,7 +177,12 @@ impl<P: Platform> Kernel<P> {
             .lock()
             .map_err(|_| "Bip socket unavailable")?;
         if listener.is_none() {
-            *listener = Some(ipc::serve(&self.platform, &self.data, dispatch)?);
+            *listener = Some(ipc::serve_with_events(
+                &self.platform,
+                &self.data,
+                dispatch,
+                self.event_hub.clone(),
+            )?);
         }
         Ok(())
     }
@@ -291,6 +315,8 @@ impl<P: Platform> Kernel<P> {
         self.clipboard.set_filters(filters)?;
         self.headphones
             .set_enabled(next.audio.pause_on_disconnect)?;
+        self.mixer
+            .set_allow_excluded(next.mixer_allow_excluded().iter().cloned())?;
         self.power.refresh(self)?;
         crate::island::configure_agents(self)
     }
@@ -645,7 +671,14 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub fn refresh_rates(&self, force: bool) -> Result<(), String> {
-        let rates = self.calculator.rates(&self.platform, &self.data, force)?;
+        let settings = self.settings.read().unwrap().clone();
+        let rates = self.calculator.rates_with_sources(
+            &self.platform,
+            &self.data,
+            force,
+            settings.calculator.fiat_url.as_deref(),
+            settings.calculator.crypto_url.as_deref(),
+        )?;
         self.catalog.write().unwrap().calc.rates = rates;
         Ok(())
     }

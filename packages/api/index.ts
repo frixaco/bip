@@ -55,14 +55,20 @@ export type ExecResult = {
   stderr: string;
 };
 
-/** Semantic class presets matching Bip's active theme tokens. */
+/** Semantic class presets matching Bip's active V5 theme tokens. */
 export const ui = {
   surface: "flex-1 bg-background",
-  row: "flex-row items-center gap-2 px-2 py-1.5 border-b border-border",
-  button: "h-7 px-2 items-center justify-center border border-border bg-background focus-visible:bg-accent disabled:opacity-50",
-  input: "h-7 px-2 border border-border bg-background text-[12px] text-foreground placeholder:text-muted-foreground",
+  card: "rounded-[13px] bg-card border border-divider",
+  popover: "rounded-[14px] bg-popover border border-border overflow-hidden",
+  row: "flex-row items-center gap-2 px-2.5 py-1.5 rounded-[9px] border-b border-divider",
+  button: "h-7 px-2.5 rounded-[8px] items-center justify-center border border-border bg-secondary hover:bg-accent focus-visible:bg-accent disabled:opacity-50",
+  input: "h-7 px-2.5 rounded-[8px] border border-border bg-input text-[12px] text-foreground placeholder:text-muted-foreground",
+  pill: "rounded-full px-2.5 py-1 bg-secondary border border-divider flex-row items-center gap-1.5",
+  divider: "h-px bg-divider",
   title: "text-[13px] text-foreground",
+  secondary: "text-[12px] text-secondary-foreground",
   muted: "text-[11px] text-muted-foreground",
+  accent: "text-[12px] text-primary",
   error: "text-[12px] text-destructive",
 } as const;
 

@@ -50,6 +50,12 @@ pub(crate) fn context<P: Platform>(k: &Kernel<P>, bounds: [f64; 4]) -> Result<Va
         "playerFront": player_front,
         "haptics": current.island_haptics(),
         "limitWarning": current.island_limit_warning(),
+        "modules": current.island_modules(),
+        "showAwake": current.island_show_awake(),
+        "showAiLimits": current.island_show_ai_limits(),
+        "showServers": current.island_show_servers(),
+        "showShelf": current.island_show_shelf(),
+        "showMediaHud": current.island_show_media_hud(),
     }))
 }
 

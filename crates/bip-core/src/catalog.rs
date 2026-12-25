@@ -23,6 +23,8 @@ pub struct Row {
     pub group: &'static str,
     pub actions: Vec<&'static str>,
     pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 pub struct Catalog {
@@ -203,6 +205,7 @@ impl Catalog {
                 group: "Results",
                 actions,
                 target,
+                icon: None,
             });
         }
         for &(id, label) in TOOLS {
@@ -235,6 +238,7 @@ impl Catalog {
                 } else {
                     String::new()
                 },
+                icon: None,
             });
         }
         self.refresh_commands();
@@ -305,6 +309,7 @@ impl Catalog {
                 group: "Results",
                 actions: vec![if action { "extension" } else { "view" }],
                 target: String::new(),
+                icon: None,
             })
             .collect();
         self.refresh_commands();
@@ -564,6 +569,7 @@ impl Catalog {
                         group: "Calculator",
                         actions,
                         target: answer,
+                        icon: None,
                     }];
                 }
                 Err(message) => {
@@ -574,6 +580,7 @@ impl Catalog {
                         group: "Calculator",
                         actions: vec![],
                         target: String::new(),
+                        icon: None,
                     }];
                 }
                 Ok(None) => {}
@@ -758,6 +765,7 @@ impl Catalog {
             } else {
                 address.into()
             },
+            icon: None,
         })
     }
 }

@@ -1,13 +1,19 @@
 mod scaffold;
 
-use bip_core::ipc;
-use bip_platform::{Mac, processes::LocalSocket};
+use bip_core::{config, ipc};
+use bip_platform::{Desktop, Mac, processes::LocalSocket};
 use serde_json::{Value, json};
-use std::{env, process::ExitCode};
+use std::{
+    env,
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 const HELP: &str = "Usage: bip --version
        bip run <command> [args...]
        bip search <query>
+       bip events [--count N]
        bip keep-awake [2h | until HH:MM | extend 30m | stop | toggle | status]
        bip ext new <name> | reload <name>
        bip config check | schema
@@ -37,7 +43,6 @@ fn request(args: &[&str]) -> Result<Value, String> {
             json!({"method":"power.start", "value":args.get(1).unwrap_or(&"")})
         }
         ["ext", "reload", name] => json!({"method":"ext.reload", "name":name}),
-        ["config", action @ ("check" | "schema")] => json!({"method":format!("config.{action}")}),
         ["servers", "list"] => json!({"method":"servers.list"}),
         ["servers", "open", id] => json!({"method":"servers.open","id":id}),
         ["servers", "stop", id] | ["servers", "stop", id, "--force"] => {
@@ -76,10 +81,67 @@ fn request(args: &[&str]) -> Result<Value, String> {
     })
 }
 
+fn config_dir() -> Result<PathBuf, String> {
+    env::var_os("BIP_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().map(|p| p.join(".config/bip")))
+        .ok_or_else(|| "Home folder unavailable".to_string())
+}
+
+fn config_check() -> Result<(), String> {
+    let dir = config_dir()?;
+    let host = Mac.hostname();
+    let loaded = config::Config::load(&dir.join("config.toml"), &host)?;
+    loaded.settings()?;
+    config::load_theme(&dir)?;
+    Ok(())
+}
+
+fn config_schema() -> Result<(), String> {
+    let schema = serde_json::to_string_pretty(&config::schema()).map_err(|e| e.to_string())?;
+    println!("{schema}");
+    Ok(())
+}
+
+fn parse_events_count(args: &[&str]) -> Result<Option<usize>, String> {
+    match args {
+        [] => Ok(None),
+        ["--count", raw] => raw
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0)
+            .map(Some)
+            .ok_or_else(|| "Count must be a positive integer".to_string()),
+        _ => Err(HELP.into()),
+    }
+}
+
+fn events(args: &[&str]) -> Result<(), String> {
+    let count = parse_events_count(args)?;
+    let mut out = io::stdout().lock();
+    let mut seen = 0usize;
+    ipc::subscribe(&Mac, &Mac.data_dir()?, |event| {
+        if writeln!(out, "{event}").is_err() || out.flush().is_err() {
+            return false;
+        }
+        if let Some(limit) = count {
+            seen += 1;
+            if seen >= limit {
+                return false;
+            }
+        }
+        true
+    })
+}
+
 fn run(args: &[&str]) -> Result<(), String> {
     match args {
         ["--lid-guard"] => bip_platform::lid::run_guard()?,
         ["ext", "new", name] => scaffold::create(name)?,
+        ["config", "check"] => config_check()?,
+        ["config", "schema"] => config_schema()?,
+        ["events", rest @ ..] => events(rest)?,
         ["--help" | "-h"] => println!("{HELP}"),
         ["--version" | "-V" | "version"] => println!(
             "bip {} (protocol {})",
@@ -154,5 +216,15 @@ mod tests {
             json!({"method":"island.end", "id":"build", "title":"Build passed"})
         );
         assert!(request(&["island", "end", "--id", "a", "--id", "b"]).is_err());
+    }
+
+    #[test]
+    fn events_options() {
+        assert_eq!(parse_events_count(&[]).unwrap(), None);
+        assert_eq!(parse_events_count(&["--count", "3"]).unwrap(), Some(3));
+        assert!(parse_events_count(&["--count", "0"]).is_err());
+        assert!(parse_events_count(&["--count", "-1"]).is_err());
+        assert!(parse_events_count(&["--count"]).is_err());
+        assert!(parse_events_count(&["--extra", "1"]).is_err());
     }
 }

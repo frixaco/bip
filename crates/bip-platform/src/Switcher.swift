@@ -11,11 +11,17 @@ func listWindows() -> UnsafeMutablePointer<CChar>? {
 func focusWindow(_ id: UInt32) -> Bool { bipFocusWindow(id) }
 
 private typealias TrustCheck = @convention(c) () -> Bool
+private typealias KeyDecider = @convention(c) (Bool, Int32, Bool, Bool) -> UInt8
+private typealias InitialSelector = @convention(c) (Int32, Bool, Bool) -> Int32
+private typealias SelectionStepper = @convention(c) (Int32, Int32, Bool, Bool) -> Int32
 private var current: AppSwitcher?
 
 @_cdecl("bip_switcher")
 func configureSwitcher(_ enabled: Bool, _ pictures: Bool, _ filter: UInt8,
-                       _ trusted: @escaping @convention(c) () -> Bool) -> UInt8 {
+                       _ trusted: @escaping @convention(c) () -> Bool,
+                       _ decide: @escaping @convention(c) (Bool, Int32, Bool, Bool) -> UInt8,
+                       _ initial: @escaping @convention(c) (Int32, Bool, Bool) -> Int32,
+                       _ step: @escaping @convention(c) (Int32, Int32, Bool, Bool) -> Int32) -> UInt8 {
     guard Thread.isMainThread else { return 3 }
     if enabled, let active = current, active.pictures == pictures, active.filter == filter,
        active.available, active.listening { return 0 }
@@ -23,7 +29,7 @@ func configureSwitcher(_ enabled: Bool, _ pictures: Bool, _ filter: UInt8,
     current = nil
     guard enabled else { return 0 }
     guard trusted() else { return 1 }
-    let switcher = AppSwitcher(pictures, filter, trusted)
+    let switcher = AppSwitcher(pictures, filter, trusted, decide, initial, step)
     guard switcher.available else { return 2 }
     guard switcher.start() else { return 3 }
     current = switcher
@@ -35,6 +41,9 @@ private final class AppSwitcher {
     let pictures: Bool
     let filter: UInt8
     let trusted: TrustCheck
+    let decide: KeyDecider
+    let initial: InitialSelector
+    let step: SelectionStepper
     private let panel = SwitcherPanel()
     private let workspace = NSWorkspace.shared
     private var port: CFMachPort?
@@ -47,10 +56,15 @@ private final class AppSwitcher {
     private var selection = 0
     private var swallowed = Set<Int>()
 
-    init(_ pictures: Bool, _ filter: UInt8, _ trusted: @escaping TrustCheck) {
+    init(_ pictures: Bool, _ filter: UInt8, _ trusted: @escaping TrustCheck,
+         _ decide: @escaping KeyDecider, _ initial: @escaping InitialSelector,
+         _ step: @escaping SelectionStepper) {
         self.pictures = pictures
         self.filter = filter
         self.trusted = trusted
+        self.decide = decide
+        self.initial = initial
+        self.step = step
     }
 
     var available: Bool {
@@ -134,14 +148,13 @@ private final class AppSwitcher {
         }.sorted { rank($0) < rank($1) }
         guard !apps.isEmpty else { return false }
         let front = workspace.frontmostApplication
-        selection = backwards ? apps.count - 1 : (apps.first == front ? 1 % apps.count : 0)
+        selection = Int(initial(Int32(apps.count), apps.first == front, backwards))
         return true
     }
 
     private func draw() {
         guard apps.indices.contains(selection) else { return }
-        let pid = apps[selection].processIdentifier
-        panel.show(apps: apps, selected: selection, windows: windows.filter { $0.pid == pid }, pictures: pictures,
+        panel.show(apps: apps, selected: selection, windows: windows, pictures: pictures,
             pickApp: { [weak self] index in self?.commit(index) }, pickWindow: { [weak self] id in
                 self?.cancel()
                 DispatchQueue.global(qos: .userInitiated).async { _ = bipFocusWindow(id) }
@@ -184,27 +197,33 @@ private final class AppSwitcher {
         let key = Int(event.getIntegerValueField(.keyboardEventKeycode))
         if type == .keyUp { return swallowed.remove(key) != nil }
         let repeating = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        if repeating && swallowed.contains(key) && (apps.isEmpty || key == kVK_ANSI_Q || key == kVK_ANSI_H) { return true }
+        if repeating && swallowed.contains(key) && apps.isEmpty { return true }
         if !repeating { swallowed.remove(key) }
-        guard flags.contains(.maskCommand), flags.intersection([.maskAlternate, .maskControl, .maskSecondaryFn]).isEmpty else { return false }
-        if apps.isEmpty {
-            guard key == kVK_Tab, !repeating, begin(backwards: flags.contains(.maskShift)) else { return false }
-        } else {
-            switch key {
-            case kVK_Tab, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow:
-                let back = key == kVK_LeftArrow || key == kVK_UpArrow || (key == kVK_Tab && flags.contains(.maskShift))
-                let next = selection + (back ? -1 : 1)
-                if !repeating || apps.indices.contains(next) { selection = (next + apps.count) % apps.count }
-            case kVK_Return, kVK_ANSI_KeypadEnter: commit(selection)
-            case kVK_Escape: cancel()
-            case kVK_ANSI_H, kVK_ANSI_Q:
-                if !repeating {
-                    let app = apps.remove(at: selection)
-                    if key == kVK_ANSI_H { app.hide() } else { app.terminate() }
-                    if apps.isEmpty { cancel() } else { selection %= apps.count }
-                }
-            default: return false
-            }
+
+        // Arrow keys on Mac keyboards set .maskSecondaryFn automatically; allow it for arrows.
+        let arrow = key == kVK_LeftArrow || key == kVK_RightArrow || key == kVK_UpArrow || key == kVK_DownArrow
+        let forbidden: CGEventFlags = arrow
+            ? [.maskAlternate, .maskControl]
+            : [.maskAlternate, .maskControl, .maskSecondaryFn]
+        guard flags.contains(.maskCommand), flags.intersection(forbidden).isEmpty else { return false }
+
+        switch decide(!apps.isEmpty, Int32(key), flags.contains(.maskShift), repeating) {
+        case 1:
+            guard begin(backwards: false) else { return false }
+        case 2:
+            guard begin(backwards: true) else { return false }
+        case 3:
+            guard !apps.isEmpty else { return false }
+            selection = Int(step(Int32(apps.count), Int32(selection), false, repeating))
+        case 4:
+            guard !apps.isEmpty else { return false }
+            selection = Int(step(Int32(apps.count), Int32(selection), true, repeating))
+        case 5:
+            commit(selection)
+        case 6:
+            cancel()
+        default:
+            return false
         }
         swallowed.insert(key)
         DispatchQueue.main.async { [weak self] in self?.draw() }

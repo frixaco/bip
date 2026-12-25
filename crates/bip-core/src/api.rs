@@ -299,6 +299,7 @@ mod tests {
                         _ => return None,
                     },
                     actions: vec![],
+                    icon: None,
                 })
             })
         };

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 use toml_edit::DocumentMut;
 
+pub const ISLAND_MODULES: &[&str] = &["ai_limits", "servers", "shelf"];
+
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
@@ -43,6 +45,8 @@ pub struct Settings {
     pub keep_awake: KeepAwakeSettings,
     #[serde(skip_serializing_if = "is_default")]
     pub audio: AudioSettings,
+    #[serde(skip_serializing_if = "is_default")]
+    pub mixer: MixerSettings,
     #[serde(skip_serializing_if = "is_default")]
     pub switcher: SwitcherSettings,
     #[serde(skip_serializing_if = "is_default")]
@@ -99,6 +103,10 @@ pub struct CalculatorSettings {
     pub enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fiat_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crypto_url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -157,6 +165,13 @@ pub struct AudioSettings {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct MixerSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_excluded: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SwitcherSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -189,6 +204,18 @@ pub struct IslandSettings {
     pub limit_warning: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub processes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modules: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_awake: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_ai_limits: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_servers: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_shelf: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_media_hud: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -223,6 +250,24 @@ impl Settings {
         self.calculator.enabled != Some(false)
     }
 
+    pub fn calculator_fiat_url(&self) -> &str {
+        self.calculator
+            .fiat_url
+            .as_deref()
+            .unwrap_or(bip_platform::rates::DEFAULT_FIAT_URL)
+    }
+
+    pub fn calculator_crypto_url(&self) -> &str {
+        self.calculator
+            .crypto_url
+            .as_deref()
+            .unwrap_or(bip_platform::rates::DEFAULT_CRYPTO_URL)
+    }
+
+    pub fn mixer_allow_excluded(&self) -> &[String] {
+        self.mixer.allow_excluded.as_deref().unwrap_or(&[])
+    }
+
     pub fn web_search_with(&self) -> &str {
         self.web_search.with.as_deref().unwrap_or("google")
     }
@@ -253,6 +298,33 @@ impl Settings {
 
     pub fn island_processes(&self) -> &[String] {
         self.island.processes.as_deref().unwrap_or(&[])
+    }
+
+    pub fn island_modules(&self) -> Vec<String> {
+        self.island
+            .modules
+            .clone()
+            .unwrap_or_else(|| ISLAND_MODULES.iter().map(|m| (*m).to_owned()).collect())
+    }
+
+    pub fn island_show_awake(&self) -> bool {
+        self.island.show_awake != Some(false)
+    }
+
+    pub fn island_show_ai_limits(&self) -> bool {
+        self.island.show_ai_limits != Some(false)
+    }
+
+    pub fn island_show_servers(&self) -> bool {
+        self.island.show_servers != Some(false)
+    }
+
+    pub fn island_show_shelf(&self) -> bool {
+        self.island.show_shelf != Some(false)
+    }
+
+    pub fn island_show_media_hud(&self) -> bool {
+        self.island.show_media_hud != Some(false)
     }
 
     pub fn island_finished_for(&self) -> Duration {

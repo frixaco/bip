@@ -143,6 +143,7 @@ impl FileSource {
                     group: "Files",
                     actions,
                     target,
+                    icon: None,
                 })
             })
             .collect())

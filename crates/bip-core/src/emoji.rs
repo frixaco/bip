@@ -126,6 +126,7 @@ pub fn search(
                 "keywords",
             ],
             target: symbol.into(),
+            icon: None,
         };
         if let Some(order) = pin {
             pins.push((order, (row, keywords)));

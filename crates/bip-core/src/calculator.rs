@@ -40,11 +40,30 @@ impl CalculatorService {
         data: &Path,
         force: bool,
     ) -> Result<HashMap<String, f64>, String> {
+        self.rates_with_sources(source, data, force, None, None)
+    }
+
+    /// Blocking. Uses optional custom HTTPS fiat/crypto endpoints when configured.
+    pub fn rates_with_sources(
+        &self,
+        source: &impl Rates,
+        data: &Path,
+        force: bool,
+        fiat_url: Option<&str>,
+        crypto_url: Option<&str>,
+    ) -> Result<HashMap<String, f64>, String> {
         let _guard = self
             .refresh
             .lock()
             .map_err(|_| "Currency refresh interrupted")?;
-        rates_at(data, force, DateTime::<Utc>::from(SystemTime::now()), source)
+        rates_at_with_sources(
+            data,
+            force,
+            DateTime::<Utc>::from(SystemTime::now()),
+            source,
+            fiat_url,
+            crypto_url,
+        )
     }
 
     pub fn record(&self, data: &Path, query: &str, answer: &str) -> Result<(), String> {
@@ -60,11 +79,23 @@ impl CalculatorService {
     }
 }
 
+#[cfg(test)]
 fn rates_at(
     data: &Path,
     force: bool,
     now: DateTime<Utc>,
     source: &impl Rates,
+) -> Result<Table, String> {
+    rates_at_with_sources(data, force, now, source, None, None)
+}
+
+fn rates_at_with_sources(
+    data: &Path,
+    force: bool,
+    now: DateTime<Utc>,
+    source: &impl Rates,
+    fiat_url: Option<&str>,
+    crypto_url: Option<&str>,
 ) -> Result<Table, String> {
     let fetched_at = now.timestamp();
     let cached = match read::<Snapshot>(&data.join(CACHE)) {
@@ -78,11 +109,11 @@ fn rates_at(
         _ => None,
     };
 
-    let mut rates = match source.fiat().and_then(|bytes| fiat(&bytes)) {
+    let mut rates = match source.fiat_from(fiat_url).and_then(|bytes| fiat(&bytes)) {
         Ok(table) => table,
         Err(error) => return cached.ok_or(error),
     };
-    let Some(coins) = published_coins(source, now.date_naive()) else {
+    let Some(coins) = published_coins(source, now.date_naive(), crypto_url) else {
         // A partial first download can answer fiat for this session, but must
         // not displace or renew the last complete offline snapshot.
         return Ok(cached.unwrap_or(rates));
@@ -126,32 +157,48 @@ fn fiat(bytes: &[u8]) -> Result<Table, String> {
     Ok(table)
 }
 
-fn published_coins(source: &impl Rates, date: NaiveDate) -> Option<Table> {
+fn published_coins(source: &impl Rates, date: NaiveDate, crypto_url: Option<&str>) -> Option<Table> {
     // At UTC midnight both hosts can still be waiting for the daily release.
     // Do not treat an outage or a malformed response as a publication delay.
-    let primary = crypto(source, date, false);
+    let primary = crypto(source, date, false, crypto_url);
     if let Ok(Some(values)) = primary {
         return Some(values);
     }
-    match crypto(source, date, true) {
+    if let Some(custom) = crypto_url {
+        if matches!(primary, Ok(None)) && custom.contains("{date}") {
+            let previous = date.pred_opt()?;
+            return crypto(source, previous, false, Some(custom)).ok().flatten();
+        }
+        return None;
+    }
+    match crypto(source, date, true, None) {
         Ok(Some(values)) => Some(values),
         Ok(None) if matches!(primary, Ok(None)) => {
             let previous = date.pred_opt()?;
             [false, true]
                 .into_iter()
-                .find_map(|mirror| crypto(source, previous, mirror).ok().flatten())
+                .find_map(|mirror| crypto(source, previous, mirror, None).ok().flatten())
         }
         _ => None,
     }
 }
 
-fn crypto(source: &impl Rates, date: NaiveDate, mirror: bool) -> Result<Option<Table>, String> {
+fn crypto(
+    source: &impl Rates,
+    date: NaiveDate,
+    mirror: bool,
+    crypto_url: Option<&str>,
+) -> Result<Option<Table>, String> {
     #[derive(Deserialize)]
     struct Daily {
         date: String,
         usd: Table,
     }
-    let Some(bytes) = source.crypto((date.year(), date.month() as u8, date.day() as u8), mirror)?
+    let Some(bytes) = source.crypto_from(
+        (date.year(), date.month() as u8, date.day() as u8),
+        mirror,
+        crypto_url,
+    )?
     else {
         return Ok(None);
     };
@@ -221,6 +268,7 @@ pub fn history(data: &Path, query: &str) -> Result<Vec<Row>, String> {
                 group: "Calculator History",
                 actions: vec!["copy", "use"],
                 target: e.answer,
+                icon: None,
             })
         })
         .collect())
@@ -444,6 +492,74 @@ mod tests {
     }
 
     #[test]
+    fn custom_rate_source_urls_are_forwarded_and_fallback_dated_templates() {
+        #[derive(Default)]
+        struct Recording {
+            fiat_urls: RefCell<Vec<Option<String>>>,
+            crypto_calls: RefCell<Vec<((i32, u8, u8), bool, Option<String>)>>,
+            miss_first_day: bool,
+        }
+
+        impl Rates for Recording {
+            fn fiat(&self) -> Result<Vec<u8>, String> {
+                unreachable!("expected fiat_from")
+            }
+            fn crypto(&self, _: (i32, u8, u8), _: bool) -> Result<Option<Vec<u8>>, String> {
+                unreachable!("expected crypto_from")
+            }
+            fn fiat_from(&self, url: Option<&str>) -> Result<Vec<u8>, String> {
+                self.fiat_urls.borrow_mut().push(url.map(str::to_owned));
+                Ok(FIAT.into())
+            }
+            fn crypto_from(
+                &self,
+                date: (i32, u8, u8),
+                mirror: bool,
+                url: Option<&str>,
+            ) -> Result<Option<Vec<u8>>, String> {
+                self.crypto_calls
+                    .borrow_mut()
+                    .push((date, mirror, url.map(str::to_owned)));
+                if self.miss_first_day && date == (2024, 3, 1) {
+                    return Ok(None);
+                }
+                Ok(Some(CRYPTO.into()))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Recording {
+            miss_first_day: true,
+            ..Default::default()
+        };
+        let fiat_override = "https://rates.example.com/v2/rates?base=USD";
+        let crypto_override = "https://crypto.example.com/{date}/usd.json";
+        let table = rates_at_with_sources(
+            dir.path(),
+            true,
+            utc(2024, 3, 1, 0, 5),
+            &rec,
+            Some(fiat_override),
+            Some(crypto_override),
+        )
+        .unwrap();
+        assert_eq!(table["EUR"], 0.9);
+        assert_eq!(table["BTC"], 0.00001);
+        assert_eq!(
+            rec.fiat_urls.into_inner(),
+            vec![Some(fiat_override.to_owned())]
+        );
+        // Custom URL does not hit built-in mirror; on 404 with {date} it retries previous UTC day.
+        assert_eq!(
+            rec.crypto_calls.into_inner(),
+            vec![
+                ((2024, 3, 1), false, Some(crypto_override.to_owned())),
+                ((2024, 2, 29), false, Some(crypto_override.to_owned())),
+            ]
+        );
+    }
+
+    #[test]
     #[ignore = "downloads today's public Frankfurter and currency-api snapshots"]
     fn public_rates() {
         let dir = tempfile::tempdir().unwrap();
@@ -454,9 +570,9 @@ mod tests {
             assert!(table[code] > 0.);
         }
         let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
-        let mirror = crypto(&Mac, today, true).unwrap().unwrap_or_else(|| {
-            assert!(crypto(&Mac, today, false).unwrap().is_none());
-            crypto(&Mac, today.pred_opt().unwrap(), true)
+        let mirror = crypto(&Mac, today, true, None).unwrap().unwrap_or_else(|| {
+            assert!(crypto(&Mac, today, false, None).unwrap().is_none());
+            crypto(&Mac, today.pred_opt().unwrap(), true, None)
                 .unwrap()
                 .unwrap()
         });

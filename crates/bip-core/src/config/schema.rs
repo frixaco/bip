@@ -1,5 +1,9 @@
 use serde_json::{Value as Json, json};
-use std::{collections::HashMap, ops::Range, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::Path,
+};
 use toml_edit::{Document, DocumentMut, Item};
 
 use Rule::*;
@@ -14,8 +18,11 @@ enum Rule {
     Bytes,
     Percent,
     Currency,
+    HttpsUrl,
+    HttpsUrlTemplate,
     Provider,
     Widgets,
+    IslandModules,
 }
 
 // `*` describes a user-named setting, not an open-ended section of preferences.
@@ -58,7 +65,15 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
             ("enter", Choice(&["reveal", "open"])),
         ],
     ),
-    ("calculator", &[("enabled", Bool), ("currency", Currency)]),
+    (
+        "calculator",
+        &[
+            ("enabled", Bool),
+            ("currency", Currency),
+            ("fiat_url", HttpsUrl),
+            ("crypto_url", HttpsUrlTemplate),
+        ],
+    ),
     ("web_search", &[("with", Provider)]),
     ("actions", &[("confirm", Strings)]),
     (
@@ -90,6 +105,7 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
         ],
     ),
     ("audio", &[("pause_on_disconnect", Bool)]),
+    ("mixer", &[("allow_excluded", Strings)]),
     (
         "switcher",
         &[
@@ -114,6 +130,12 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
             ("finished_for", Duration),
             ("limit_warning", Percent),
             ("processes", Strings),
+            ("modules", IslandModules),
+            ("show_awake", Bool),
+            ("show_ai_limits", Bool),
+            ("show_servers", Bool),
+            ("show_shelf", Bool),
+            ("show_media_hud", Bool),
         ],
     ),
     ("sounds", &[("agents", Bool)]),
@@ -153,6 +175,8 @@ impl Rule {
             Bytes => json!({"type": "string", "pattern": "^[0-9]+[KMG]?B$"}),
             Percent => json!({"type": "integer", "minimum": 0, "maximum": 100}),
             Currency => json!({"type": "string", "pattern": "^[a-zA-Z]{3}$"}),
+            HttpsUrl => json!({"type": "string", "format": "uri", "pattern": "^https://\\S+$"}),
+            HttpsUrlTemplate => json!({"type": "string", "pattern": "^https://\\S+$"}),
             Provider => json!({"type": "string", "anyOf": [
                 {"enum": ["google", "claude", "chatgpt"]}, {"pattern": "^https?://.+\\{query\\}"}
             ]}),
@@ -160,6 +184,11 @@ impl Rule {
                 "type": "array", "minItems": 1, "maxItems": 4, "description": "Widths must total 12",
                 "items": {"type": "string", "pattern": "^.+:(3|4|6|8|9|12)$"}
             }}),
+            IslandModules => json!({
+                "type": "array",
+                "uniqueItems": true,
+                "items": {"type": "string", "enum": super::ISLAND_MODULES}
+            }),
         }
     }
 
@@ -174,8 +203,11 @@ impl Rule {
             Bytes => "a size in B, KB, MB or GB",
             Percent => "an integer from 0 to 100",
             Currency => "a three-letter currency code",
+            HttpsUrl => "an https:// URL",
+            HttpsUrlTemplate => "an https:// URL (optionally containing {date})",
             Provider => "google, claude, chatgpt or a web address containing {query}",
             Widgets => "up to two rows of widget:width strings, each row totaling 12",
+            IslandModules => "a list of unique island modules (ai_limits, servers, shelf)",
         }
         .to_owned()
     }
@@ -206,6 +238,13 @@ impl Rule {
             Bytes => parse_bytes(text).is_some(),
             Percent => item.as_integer().is_some_and(|n| (0..=100).contains(&n)),
             Currency => text.len() == 3 && text.bytes().all(|b| b.is_ascii_alphabetic()),
+            HttpsUrl => valid_https_url(text),
+            HttpsUrlTemplate => {
+                text.starts_with("https://") && {
+                    let probe = text.replace("{date}", "2024-02-29");
+                    !probe.contains(['{', '}']) && valid_https_url(&probe)
+                }
+            }
             Provider => {
                 matches!(text, "google" | "claude" | "chatgpt")
                     || (text.contains("{query}")
@@ -234,8 +273,26 @@ impl Rule {
                         sum == 12
                     })
             }),
+            IslandModules => item.as_array().is_some_and(|list| {
+                let mut seen = HashSet::new();
+                list.iter().all(|v| {
+                    v.as_str()
+                        .is_some_and(|s| super::ISLAND_MODULES.contains(&s) && seen.insert(s))
+                })
+            }),
         }
     }
+}
+
+fn valid_https_url(text: &str) -> bool {
+    !text.is_empty()
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(text).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.host_str().is_some()
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
 }
 
 fn quantity(text: &str, units: &[(&str, u64)]) -> Option<u64> {

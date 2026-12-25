@@ -254,3 +254,128 @@ fn watches_in_place_saves_renames_broken_saves_and_new_fragments() {
         Err(mpsc::RecvTimeoutError::Disconnected)
     ));
 }
+
+#[test]
+fn calculator_rate_sources_island_modules_and_mixer_allow_excluded_validate_and_serialize() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    // Defaults when unset
+    let empty = Config::load(&path, "lab").unwrap();
+    let defaults = empty.settings().unwrap();
+    assert_eq!(
+        defaults.calculator_fiat_url(),
+        bip_platform::rates::DEFAULT_FIAT_URL
+    );
+    assert_eq!(
+        defaults.calculator_crypto_url(),
+        bip_platform::rates::DEFAULT_CRYPTO_URL
+    );
+    assert_eq!(
+        defaults.island_modules(),
+        vec!["ai_limits", "servers", "shelf"]
+    );
+    assert!(defaults.island_show_awake());
+    assert!(defaults.island_show_ai_limits());
+    assert!(defaults.island_show_servers());
+    assert!(defaults.island_show_shelf());
+    assert!(defaults.island_show_media_hud());
+    assert!(defaults.mixer_allow_excluded().is_empty());
+
+    // Valid overrides across [calculator], [island], and [mixer]
+    fs::write(
+        &path,
+        r#"
+[calculator]
+fiat_url = "https://rates.example.com/v2/rates?base=USD"
+crypto_url = "https://crypto.example.com/{date}/usd.json"
+
+[island]
+modules = ["shelf", "servers", "ai_limits"]
+show_awake = false
+show_ai_limits = true
+show_servers = false
+show_shelf = true
+show_media_hud = false
+
+[mixer]
+allow_excluded = ["com.hnc.Discord", "com.microsoft.teams2"]
+"#,
+    )
+    .unwrap();
+    let loaded = Config::load(&path, "lab").unwrap();
+    let settings = loaded.settings().unwrap();
+    assert_eq!(
+        settings.calculator_fiat_url(),
+        "https://rates.example.com/v2/rates?base=USD"
+    );
+    assert_eq!(
+        settings.calculator_crypto_url(),
+        "https://crypto.example.com/{date}/usd.json"
+    );
+    assert_eq!(
+        settings.island_modules(),
+        vec!["shelf", "servers", "ai_limits"]
+    );
+    assert!(!settings.island_show_awake());
+    assert!(settings.island_show_ai_limits());
+    assert!(!settings.island_show_servers());
+    assert!(settings.island_show_shelf());
+    assert!(!settings.island_show_media_hud());
+    assert_eq!(
+        settings.mixer_allow_excluded(),
+        &["com.hnc.Discord".to_string(), "com.microsoft.teams2".to_string()]
+    );
+
+    // Settings JSON serialization includes the explicit keys
+    let json = serde_json::to_value(&settings).unwrap();
+    assert_eq!(
+        json["calculator"]["fiat_url"],
+        "https://rates.example.com/v2/rates?base=USD"
+    );
+    assert_eq!(
+        json["calculator"]["crypto_url"],
+        "https://crypto.example.com/{date}/usd.json"
+    );
+    assert_eq!(
+        json["island"]["modules"],
+        serde_json::json!(["shelf", "servers", "ai_limits"])
+    );
+    assert_eq!(json["island"]["show_awake"], false);
+    assert_eq!(json["island"]["show_servers"], false);
+    assert_eq!(json["island"]["show_media_hud"], false);
+    assert_eq!(
+        json["mixer"]["allow_excluded"],
+        serde_json::json!(["com.hnc.Discord", "com.microsoft.teams2"])
+    );
+
+    // Schema exposes the new properties
+    let s = schema();
+    assert!(s["properties"]["calculator"]["properties"]["fiat_url"].is_object());
+    assert!(s["properties"]["calculator"]["properties"]["crypto_url"].is_object());
+    assert!(s["properties"]["island"]["properties"]["modules"].is_object());
+    assert!(s["properties"]["island"]["properties"]["show_awake"].is_object());
+    assert!(s["properties"]["island"]["properties"]["show_ai_limits"].is_object());
+    assert!(s["properties"]["island"]["properties"]["show_servers"].is_object());
+    assert!(s["properties"]["island"]["properties"]["show_shelf"].is_object());
+    assert!(s["properties"]["island"]["properties"]["show_media_hud"].is_object());
+    assert!(s["properties"]["mixer"]["properties"]["allow_excluded"].is_object());
+
+    // Invalid values must be rejected
+    for bad in [
+        "calculator.fiat_url = 'http://rates.example.com/usd'",
+        "calculator.fiat_url = 'not-a-url'",
+        "calculator.fiat_url = 'https://user:pass@rates.example.com/usd'",
+        "calculator.crypto_url = 'http://crypto.example.com/{date}/usd.json'",
+        "calculator.crypto_url = 'https://crypto.example.com/{unknown}/usd.json'",
+        "calculator.crypto_url = 'https://'",
+        "island.modules = ['unknown_tile']",
+        "island.modules = ['servers', 'servers']",
+        "island.show_awake = 'yes'",
+        "mixer.allow_excluded = ['']",
+        "mixer.allow_excluded = 'com.hnc.Discord'",
+    ] {
+        fs::write(&path, format!("{bad}\n")).unwrap();
+        assert!(check(&path, "lab").is_err(), "expected error for: {bad}");
+    }
+}

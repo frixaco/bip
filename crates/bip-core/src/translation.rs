@@ -60,6 +60,7 @@ pub fn pending(query: &str) -> Option<Row> {
         group: "Translate",
         actions: vec![],
         target: text.into(),
+        icon: None,
     })
 }
 

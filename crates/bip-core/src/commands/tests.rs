@@ -496,3 +496,88 @@ fn open_with_only_dispatches_a_current_handler_for_the_resolved_file() {
     assert!(run(&choice).is_err());
     assert_eq!(apps.1.borrow().as_slice(), ["/Editor.app:/a # b"]);
 }
+
+#[test]
+fn parses_valid_script_icons_and_rejects_unsafe_or_malformed_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let commands_dir = root.join("commands");
+    fs::create_dir_all(commands_dir.join("icons")).unwrap();
+    let rel_img = commands_dir.join("icons/helium.png");
+    let abs_img = commands_dir.join("badge.svg");
+    let outside_img = root.join("outside.png");
+    fs::write(&rel_img, b"png").unwrap();
+    fs::write(&abs_img, b"<svg/>").unwrap();
+    fs::write(&outside_img, b"secret").unwrap();
+    let escape_link = commands_dir.join("escape.png");
+    std::os::unix::fs::symlink(&outside_img, &escape_link).unwrap();
+
+    let canon_rel = fs::canonicalize(&rel_img).unwrap();
+    let canon_abs = fs::canonicalize(&abs_img).unwrap();
+
+    // Valid icon headers: icon name, emoji, space-separated syntax, relative & absolute image inside commands/
+    script(root, "name", "# bip.icon = network # inline comment\n:");
+    script(root, "emoji", "# bip.icon = 🚀\n:");
+    script(root, "space", "# bip.icon globe.americas\n:");
+    script(root, "rel", "# bip.icon = icons/helium.png\n:");
+    script(
+        root,
+        "abs",
+        &format!("# bip.icon = {}\n:", abs_img.display()),
+    );
+    script(root, "plain-script", ":");
+
+    // Invalid icon headers must be rejected
+    script(root, "bad-ctrl", "# bip.icon = bad\x07icon\n:");
+    script(
+        root,
+        "bad-long",
+        &format!("# bip.icon = {}\n:", "a".repeat(300)),
+    );
+    script(root, "bad-traversal", "# bip.icon = ../outside.png\n:");
+    script(
+        root,
+        "bad-outside",
+        &format!("# bip.icon = {}\n:", outside_img.display()),
+    );
+    script(root, "bad-symlink", "# bip.icon = ./escape.png\n:");
+    script(root, "bad-ext", "# bip.icon = ./name\n:");
+    script(root, "bad-url", "# bip.icon = https://example.com/a.png\n:");
+    script(root, "bad-empty", "# bip.icon =   # comment\n:");
+
+    let found: std::collections::HashMap<_, _> = rows(&Mac, root)
+        .into_iter()
+        .filter(|r| r.kind == "Script")
+        .map(|r| (r.id.clone(), r))
+        .collect();
+
+    assert_eq!(found.len(), 6, "unexpected scripts: {:?}", found.keys());
+    assert_eq!(found["cmd:name"].icon.as_deref(), Some("network"));
+    assert_eq!(found["cmd:emoji"].icon.as_deref(), Some("🚀"));
+    assert_eq!(found["cmd:space"].icon.as_deref(), Some("globe.americas"));
+    assert_eq!(
+        found["cmd:rel"].icon.as_deref(),
+        canon_rel.to_str()
+    );
+    assert_eq!(
+        found["cmd:abs"].icon.as_deref(),
+        canon_abs.to_str()
+    );
+    assert_eq!(found["cmd:plain-script"].icon, None);
+
+    // JSON serialization includes `icon` when present and omits it when absent.
+    let with_icon = serde_json::to_value(&found["cmd:name"]).unwrap();
+    assert_eq!(with_icon["icon"], json!("network"));
+    let without_icon = serde_json::to_value(&found["cmd:plain-script"]).unwrap();
+    assert!(without_icon.get("icon").is_none());
+
+    // Catalog search and lookup preserve script icon metadata.
+    let mut catalog = crate::Catalog::load(&Mac, root.join("data"), root.join("config.toml")).unwrap();
+    let cfg = catalog.config().unwrap();
+    catalog.apply(&cfg, rows(&Mac, root)).unwrap();
+    assert_eq!(
+        catalog.find("cmd:emoji").unwrap().icon.as_deref(),
+        Some("🚀")
+    );
+    assert_eq!(catalog.find("cmd:plain-script").unwrap().icon, None);
+}

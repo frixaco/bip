@@ -233,6 +233,7 @@ mod tests {
             group: "Results",
             actions: vec![action, "deeplink"],
             target: format!("/demo/{id}"),
+            icon: None,
         })
     }
 

@@ -15,24 +15,103 @@ use std::{
 #[cfg(test)]
 mod tests;
 
+const MAX_ICON_LEN: usize = 256;
+const ICON_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "svg", "icns", "gif", "ico"];
+
 struct Header {
     title: String,
+    icon: Option<String>,
     mode: &'static str,
     arguments: Vec<String>,
     inherit: bool,
     timeout: Duration,
 }
 
-fn header(bytes: &[u8]) -> Option<Header> {
+fn has_image_extension(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+        ICON_EXTENSIONS
+            .iter()
+            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+    })
+}
+
+fn looks_like_path(value: &str) -> bool {
+    value.starts_with('/')
+        || value.starts_with('.')
+        || value.starts_with('~')
+        || value.contains('/')
+        || value.contains('\\')
+        || has_image_extension(Path::new(value))
+}
+
+fn validate_icon(raw: &str, script_dir: Option<&Path>) -> Option<String> {
+    if raw.is_empty() || raw.len() > MAX_ICON_LEN || raw.chars().any(char::is_control) {
+        return None;
+    }
+    if raw.contains("://") {
+        return None;
+    }
+    if looks_like_path(raw) {
+        if raw.contains('\\') || raw.starts_with('~') {
+            return None;
+        }
+        let path = Path::new(raw);
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+        if !has_image_extension(path) {
+            return None;
+        }
+        let dir = script_dir?;
+        let canon_dir = fs::canonicalize(dir).ok()?;
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            dir.join(path)
+        };
+        let canon_candidate = fs::canonicalize(&candidate).ok()?;
+        if !canon_candidate.starts_with(&canon_dir) || !canon_candidate.is_file() {
+            return None;
+        }
+        return canon_candidate.to_str().map(str::to_owned);
+    }
+    if emojis::get(raw).is_some() {
+        return Some(raw.to_owned());
+    }
+    if !raw.is_ascii()
+        && raw.len() <= 32
+        && !raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Some(raw.to_owned());
+    }
+    if raw.len() <= 64
+        && !raw.starts_with('.')
+        && !raw.ends_with('.')
+        && !raw.contains("..")
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Some(raw.to_owned());
+    }
+    None
+}
+
+fn header(bytes: &[u8], script_dir: Option<&Path>) -> Option<Header> {
     let mut h = Header {
         title: String::new(),
+        icon: None,
         mode: "silent",
         arguments: vec![],
         inherit: false,
         timeout: Duration::from_secs(30),
     };
     for line in bytes.split(|&b| b == b'\n') {
-        let line = std::str::from_utf8(line).ok()?.trim();
+        let raw_line = std::str::from_utf8(line).ok()?;
+        let line = raw_line.trim_end_matches('\r').trim_start();
         if line.is_empty() {
             continue;
         }
@@ -42,15 +121,27 @@ fn header(bytes: &[u8]) -> Option<Header> {
         let Some(field) = comment.trim_start().strip_prefix("bip.") else {
             continue;
         };
-        let (name, value) = field.split_once('=')?;
-        let value = value.trim();
+        let (name, value) = match field.split_once('=') {
+            Some((n, v)) if !n.trim().contains(char::is_whitespace) => (n.trim(), v.trim_start()),
+            _ => {
+                let rest = field.strip_prefix("icon")?;
+                if !rest.starts_with(char::is_whitespace) {
+                    return None;
+                }
+                ("icon", rest.trim_start())
+            }
+        };
+        let value = value.trim_end_matches([' ', '\t']);
         if value.is_empty() {
             return None;
         }
-        let scalar = value.split_once(" #").map_or(value, |(v, _)| v.trim_end());
-        match name.trim() {
-            "title" => h.title = value.into(),
-            "argument" if h.arguments.len() < 3 => h.arguments.push(value.into()),
+        let scalar = value
+            .split_once(" #")
+            .map_or(value, |(v, _)| v.trim_end_matches([' ', '\t']));
+        match name {
+            "title" => h.title = value.trim().into(),
+            "icon" => h.icon = Some(validate_icon(scalar, script_dir)?),
+            "argument" if h.arguments.len() < 3 => h.arguments.push(value.trim().into()),
             "argument" => return None,
             "mode" => {
                 h.mode = match scalar {
@@ -84,14 +175,17 @@ pub fn system_rows() -> Vec<Row> {
             group: "Results",
             actions: vec!["run"],
             target: id.into(),
+            icon: None,
         })
         .collect()
 }
 
 pub fn rows(platform: &impl Commands, config_dir: &Path) -> Vec<Row> {
     let mut rows = system_rows();
-    let Ok(entries) = std::path::absolute(config_dir.join("commands")).and_then(fs::read_dir)
-    else {
+    let Ok(directory) = std::path::absolute(config_dir.join("commands")) else {
+        return rows;
+    };
+    let Ok(entries) = fs::read_dir(&directory) else {
         return rows;
     };
     let mut scripts: Vec<_> = entries
@@ -109,13 +203,15 @@ pub fn rows(platform: &impl Commands, config_dir: &Path) -> Vec<Row> {
                 .take(16384)
                 .read_to_end(&mut bytes)
                 .ok()?;
+            let parsed = header(&bytes, Some(&directory))?;
             Some(Row {
                 id: format!("cmd:{name}"),
-                label: header(&bytes)?.title,
+                label: parsed.title,
                 kind: "Script",
                 group: "Results",
                 actions: vec!["run", "reveal", "edit", "path"],
                 target: path.to_str()?.into(),
+                icon: parsed.icon,
             })
         })
         .collect();
@@ -296,7 +392,7 @@ pub fn run(
     if bytes.len() > MAX_BYTES as usize {
         return Err("Script exceeds 16 MiB".into());
     }
-    let h = header(&bytes).ok_or("Invalid script header")?;
+    let h = header(&bytes, Some(&directory)).ok_or("Invalid script header")?;
     if args.is_empty() && !h.arguments.is_empty() {
         return Ok(Outcome::Arguments {
             labels: h.arguments,

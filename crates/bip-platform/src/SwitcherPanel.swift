@@ -9,12 +9,69 @@ private final class SwitcherButton: NSButton {
     @objc func choose() { pick?() }
 }
 
+/// V5 Clean Pass palette values (mirroring `theme.json` dark & light tokens).
+private struct SwitcherPalette {
+    let amber: NSColor
+    let amberTint: NSColor
+    let surfaceGlass: NSColor
+    let surfaceOpaque: NSColor
+    let border: NSColor
+    let card: NSColor
+    let divider: NSColor
+    let thumbBackdrop: NSColor
+    let foreground: NSColor
+    let secondary: NSColor
+
+    static func current(for appearance: NSAppearance) -> SwitcherPalette {
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if dark {
+            return SwitcherPalette(
+                amber: NSColor(srgbRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 1),
+                amberTint: NSColor(srgbRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 0.14),
+                surfaceGlass: NSColor(srgbRed: 24 / 255, green: 25 / 255, blue: 28 / 255, alpha: 0.80),
+                surfaceOpaque: NSColor(srgbRed: 24 / 255, green: 25 / 255, blue: 28 / 255, alpha: 1),
+                border: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.12),
+                card: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.055),
+                divider: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08),
+                thumbBackdrop: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.24),
+                foreground: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.93),
+                secondary: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.56)
+            )
+        }
+        return SwitcherPalette(
+            amber: NSColor(srgbRed: 217 / 255, green: 119 / 255, blue: 6 / 255, alpha: 1),
+            amberTint: NSColor(srgbRed: 217 / 255, green: 119 / 255, blue: 6 / 255, alpha: 0.12),
+            surfaceGlass: NSColor(srgbRed: 246 / 255, green: 247 / 255, blue: 249 / 255, alpha: 0.82),
+            surfaceOpaque: NSColor(srgbRed: 244 / 255, green: 245 / 255, blue: 247 / 255, alpha: 1),
+            border: NSColor(srgbRed: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.12),
+            card: NSColor(srgbRed: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.045),
+            divider: NSColor(srgbRed: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.08),
+            thumbBackdrop: NSColor(srgbRed: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.055),
+            foreground: NSColor(srgbRed: 17 / 255, green: 18 / 255, blue: 21 / 255, alpha: 1),
+            secondary: NSColor(srgbRed: 17 / 255, green: 18 / 255, blue: 21 / 255, alpha: 0.62)
+        )
+    }
+}
+
+private struct PreviewSlot {
+    let window: BipWindow
+    let imageView: NSImageView
+    let placeholder: NSImageView
+}
+
+/// Zero-chrome Liquid Glass floating App Switcher tray (V5 Clean Pass / Decision 9).
 final class SwitcherPanel {
+    private static let trayCornerRadius: CGFloat = 22
+    private static let trayPadding: CGFloat = 16
+    private static let focusBorderWidth: CGFloat = 2
+    private static let cardCornerRadius: CGFloat = 14
+    private static let thumbCornerRadius: CGFloat = 10
+
     private let panel = NSPanel(
         contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
         backing: .buffered, defer: true)
-    private let glass = NSGlassEffectView()
     private var capture: Task<Void, Never>?
+    private var previewCache: [UInt32: NSImage] = [:]
 
     init() {
         panel.level = .statusBar
@@ -25,8 +82,7 @@ final class SwitcherPanel {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.animationBehavior = .none
-        glass.cornerRadius = 26
-        panel.contentView = glass
+        panel.setAccessibilityLabel("App Switcher")
     }
 
     func containsMouse() -> Bool {
@@ -36,8 +92,9 @@ final class SwitcherPanel {
     func hide() {
         capture?.cancel()
         capture = nil
+        previewCache.removeAll()
         panel.orderOut(nil)
-        glass.contentView = nil
+        panel.contentView = nil
     }
 
     func show(
@@ -50,101 +107,413 @@ final class SwitcherPanel {
         else { return hide() }
 
         capture?.cancel()
-        let app = apps[selected]
-        let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
-        let previews = pictures && !windows.isEmpty
-        let visible = screen.visibleFrame
-        let iconStep: CGFloat = 76
-        let cardStep: CGFloat = 188
-        let iconsWidth = CGFloat(apps.count) * iconStep
-        let cardsWidth = previews ? CGFloat(windows.count) * cardStep : 0
-        let width = min(floor(visible.width * 0.92) - 32, 912, max(196, iconsWidth, cardsWidth))
-        let height: CGFloat = previews ? 280 : 130
-        let frame = NSRect(x: (visible.midX - width / 2 - 16).rounded(),
-                           y: (visible.midY - height / 2).rounded(), width: width + 32, height: height)
-        let content = NSView(frame: NSRect(origin: .zero, size: frame.size))
-        let icons = strip(in: content, y: height - 86, height: 72, width: iconsWidth,
-                          center: (CGFloat(selected) + 0.5) * iconStep)
-        for (index, running) in apps.enumerated() {
-            let tile = NSView(frame: NSRect(x: CGFloat(index) * iconStep + 2, y: 0, width: 72, height: 72))
-            if index == selected {
-                tile.wantsLayer = true
-                tile.layer?.cornerRadius = 18
-                tile.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
-                tile.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.75).cgColor
-                tile.layer?.borderWidth = 1.5
-            }
-            let icon = NSImageView(frame: tile.bounds.insetBy(dx: 5, dy: 5))
-            icon.imageScaling = .scaleProportionallyUpOrDown
-            icon.image = running.icon ?? NSImage(named: NSImage.applicationIconName)
-            tile.addSubview(icon)
-            button(on: tile, label: running.localizedName ?? running.bundleIdentifier ?? "Application") {
-                pickApp(index)
-            }
-            icons.addSubview(tile)
-        }
-        let heading = label(name, frame: NSRect(x: 16, y: height - 115, width: width, height: 20))
-        heading.font = .systemFont(ofSize: 15, weight: .semibold)
-        content.addSubview(heading)
+        capture = nil
 
-        var targets: [(BipWindow, NSImageView)] = []
-        if previews {
-            let cards = strip(in: content, y: 14, height: 138, width: cardsWidth, center: 0)
-            for (index, window) in windows.enumerated() {
-                let card = NSView(frame: NSRect(x: CGFloat(index) * cardStep + 4, y: 0,
-                                                 width: cardStep - 8, height: 138))
-                let image = NSImageView(frame: NSRect(x: 0, y: 26, width: card.bounds.width, height: 112))
-                image.wantsLayer = true
-                image.layer?.cornerRadius = 10
-                image.layer?.masksToBounds = true
-                image.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
-                image.image = app.icon ?? NSImage(named: NSImage.applicationIconName)
-                image.imageScaling = .scaleProportionallyDown
-                card.addSubview(image)
-                let title = window.title.isEmpty ? "\(name) \(index + 1)" : window.title
-                card.addSubview(label(title, frame: NSRect(x: 2, y: 3, width: card.bounds.width - 4, height: 17)))
-                button(on: card, label: title) { pickWindow(window.id) }
-                cards.addSubview(card)
-                targets.append((window, image))
+        let palette = SwitcherPalette.current(for: panel.effectiveAppearance)
+        let visible = screen.visibleFrame
+        let maxTrayWidth = min(floor(visible.width * 0.90), 960)
+        let innerMaxWidth = max(200, maxTrayWidth - Self.trayPadding * 2)
+        let backingScale = max(1, screen.backingScaleFactor)
+
+        var byPid: [pid_t: [BipWindow]] = [:]
+        for window in windows {
+            byPid[window.pid, default: []].append(window)
+        }
+        let selectedWindows = byPid[apps[selected].processIdentifier] ?? []
+
+        let content: NSView
+        let frameSize: NSSize
+        var previewTargets: [PreviewSlot] = []
+
+        if pictures {
+            let tileWidth: CGFloat = 192
+            let tileHeight: CGFloat = 152
+            let tileGap: CGFloat = 10
+            let tileStep = tileWidth + tileGap
+            let primaryRowWidth = CGFloat(apps.count) * tileStep - tileGap
+
+            let showSubStrip = selectedWindows.count > 1
+            let subWidth: CGFloat = 156
+            let subHeight: CGFloat = 112
+            let subGap: CGFloat = 8
+            let subStep = subWidth + subGap
+            let subRowWidth = showSubStrip ? CGFloat(selectedWindows.count) * subStep - subGap : 0
+
+            let innerWidth = min(innerMaxWidth, max(tileWidth, primaryRowWidth, subRowWidth))
+            let totalWidth = innerWidth + Self.trayPadding * 2
+            let dividerBlock: CGFloat = 21 // 10pt + 1pt hairline + 10pt
+            let totalHeight = showSubStrip
+                ? Self.trayPadding * 2 + tileHeight + dividerBlock + subHeight
+                : Self.trayPadding * 2 + tileHeight
+
+            frameSize = NSSize(width: totalWidth.rounded(), height: totalHeight.rounded())
+            content = NSView(frame: NSRect(origin: .zero, size: frameSize))
+
+            let primaryY = showSubStrip
+                ? Self.trayPadding + subHeight + dividerBlock
+                : Self.trayPadding
+            let primaryRow = strip(
+                in: content,
+                y: primaryY,
+                height: tileHeight,
+                width: primaryRowWidth,
+                maxViewport: innerWidth,
+                center: CGFloat(selected) * tileStep + tileWidth / 2
+            )
+
+            // Prioritize selected app's preview target first so it renders immediately.
+            var selectedTargets: [PreviewSlot] = []
+            var otherTargets: [PreviewSlot] = []
+
+            for (index, running) in apps.enumerated() {
+                let appName = running.localizedName ?? running.bundleIdentifier ?? "Application"
+                let appIcon = running.icon ?? NSImage(named: NSImage.applicationIconName)
+                let primaryWindow = byPid[running.processIdentifier]?.first
+                let isSelected = index == selected
+
+                let tile = NSView(frame: NSRect(
+                    x: CGFloat(index) * tileStep, y: 0, width: tileWidth, height: tileHeight))
+                styleTile(tile, selected: isSelected, palette: palette, opaqueUnselected: true)
+
+                let thumbBox = makeThumbnailContainer(
+                    frame: NSRect(x: 8, y: 40, width: tileWidth - 16, height: 104),
+                    cornerRadius: Self.thumbCornerRadius,
+                    icon: appIcon,
+                    iconSize: 42,
+                    cachedImage: primaryWindow.flatMap { previewCache[$0.id] },
+                    palette: palette
+                )
+                tile.addSubview(thumbBox.container)
+
+                if let window = primaryWindow, previewCache[window.id] == nil {
+                    let slot = PreviewSlot(
+                        window: window,
+                        imageView: thumbBox.imageView,
+                        placeholder: thumbBox.placeholder
+                    )
+                    if isSelected { selectedTargets.append(slot) } else { otherTargets.append(slot) }
+                }
+
+                // App icon badge + crisp single-line truncated title(s) beneath thumbnail.
+                let badge = NSImageView(frame: NSRect(x: 10, y: 10, width: 20, height: 20))
+                badge.imageScaling = .scaleProportionallyUpOrDown
+                badge.image = appIcon
+                tile.addSubview(badge)
+
+                let windowTitle = primaryWindow?.title ?? ""
+                let hasDistinctTitle = !windowTitle.isEmpty && windowTitle != appName
+                if hasDistinctTitle {
+                    let nameLabel = label(
+                        appName,
+                        frame: NSRect(x: 36, y: 20, width: tileWidth - 46, height: 15),
+                        font: .systemFont(ofSize: 12, weight: .semibold),
+                        color: palette.foreground,
+                        alignment: .left
+                    )
+                    let titleLabel = label(
+                        windowTitle,
+                        frame: NSRect(x: 36, y: 6, width: tileWidth - 46, height: 14),
+                        font: .systemFont(ofSize: 11, weight: .regular),
+                        color: palette.secondary,
+                        alignment: .left
+                    )
+                    tile.addSubview(nameLabel)
+                    tile.addSubview(titleLabel)
+                } else {
+                    let nameLabel = label(
+                        appName,
+                        frame: NSRect(x: 36, y: 12, width: tileWidth - 46, height: 16),
+                        font: .systemFont(ofSize: 12, weight: .semibold),
+                        color: palette.foreground,
+                        alignment: .left
+                    )
+                    tile.addSubview(nameLabel)
+                }
+
+                let accessibleTitle = hasDistinctTitle ? "\(appName) — \(windowTitle)" : appName
+                button(on: tile, label: accessibleTitle) { pickApp(index) }
+                primaryRow.addSubview(tile)
+            }
+
+            if showSubStrip {
+                let divider = NSView(frame: NSRect(
+                    x: Self.trayPadding, y: Self.trayPadding + subHeight + 10,
+                    width: innerWidth, height: 1))
+                divider.wantsLayer = true
+                divider.layer?.backgroundColor = palette.divider.cgColor
+                content.addSubview(divider)
+
+                let subRow = strip(
+                    in: content,
+                    y: Self.trayPadding,
+                    height: subHeight,
+                    width: subRowWidth,
+                    maxViewport: innerWidth,
+                    center: 0
+                )
+                let selectedApp = apps[selected]
+                let selectedName = selectedApp.localizedName ?? selectedApp.bundleIdentifier ?? "Application"
+                let selectedIcon = selectedApp.icon ?? NSImage(named: NSImage.applicationIconName)
+
+                for (index, window) in selectedWindows.enumerated() {
+                    let card = NSView(frame: NSRect(
+                        x: CGFloat(index) * subStep, y: 0, width: subWidth, height: subHeight))
+                    card.wantsLayer = true
+                    card.layer?.cornerRadius = 12
+                    card.layer?.backgroundColor = palette.card.cgColor
+                    card.layer?.borderColor = palette.divider.cgColor
+                    card.layer?.borderWidth = 1
+
+                    let thumbBox = makeThumbnailContainer(
+                        frame: NSRect(x: 6, y: 28, width: subWidth - 12, height: 78),
+                        cornerRadius: 8,
+                        icon: selectedIcon,
+                        iconSize: 32,
+                        cachedImage: previewCache[window.id],
+                        palette: palette
+                    )
+                    card.addSubview(thumbBox.container)
+
+                    if previewCache[window.id] == nil {
+                        selectedTargets.append(PreviewSlot(
+                            window: window,
+                            imageView: thumbBox.imageView,
+                            placeholder: thumbBox.placeholder
+                        ))
+                    }
+
+                    let title = window.title.isEmpty ? "\(selectedName) \(index + 1)" : window.title
+                    card.addSubview(label(
+                        title,
+                        frame: NSRect(x: 8, y: 6, width: subWidth - 16, height: 16),
+                        font: .systemFont(ofSize: 11, weight: .medium),
+                        color: palette.foreground,
+                        alignment: .center
+                    ))
+                    button(on: card, label: title) { pickWindow(window.id) }
+                    subRow.addSubview(card)
+                }
+            }
+
+            previewTargets = selectedTargets + otherTargets
+        } else {
+            // Icons-only mode (`window_pictures = false`): clean single row of icon tiles.
+            let tileWidth: CGFloat = 88
+            let tileHeight: CGFloat = 96
+            let tileGap: CGFloat = 8
+            let tileStep = tileWidth + tileGap
+            let iconsWidth = CGFloat(apps.count) * tileStep - tileGap
+            let innerWidth = min(innerMaxWidth, max(tileWidth, iconsWidth))
+            let totalWidth = innerWidth + Self.trayPadding * 2
+            let totalHeight = tileHeight + Self.trayPadding * 2
+
+            frameSize = NSSize(width: totalWidth.rounded(), height: totalHeight.rounded())
+            content = NSView(frame: NSRect(origin: .zero, size: frameSize))
+
+            let iconsRow = strip(
+                in: content,
+                y: Self.trayPadding,
+                height: tileHeight,
+                width: iconsWidth,
+                maxViewport: innerWidth,
+                center: CGFloat(selected) * tileStep + tileWidth / 2
+            )
+
+            for (index, running) in apps.enumerated() {
+                let appName = running.localizedName ?? running.bundleIdentifier ?? "Application"
+                let tile = NSView(frame: NSRect(
+                    x: CGFloat(index) * tileStep, y: 0, width: tileWidth, height: tileHeight))
+                styleTile(tile, selected: index == selected, palette: palette, opaqueUnselected: false)
+
+                let icon = NSImageView(frame: NSRect(x: (tileWidth - 52) / 2, y: 32, width: 52, height: 52))
+                icon.imageScaling = .scaleProportionallyUpOrDown
+                icon.image = running.icon ?? NSImage(named: NSImage.applicationIconName)
+                tile.addSubview(icon)
+
+                tile.addSubview(label(
+                    appName,
+                    frame: NSRect(x: 6, y: 10, width: tileWidth - 12, height: 16),
+                    font: .systemFont(ofSize: 11.5, weight: index == selected ? .semibold : .medium),
+                    color: palette.foreground,
+                    alignment: .center
+                ))
+
+                button(on: tile, label: appName) { pickApp(index) }
+                iconsRow.addSubview(tile)
             }
         }
+
+        let frame = NSRect(
+            x: (visible.midX - frameSize.width / 2).rounded(),
+            y: (visible.midY - frameSize.height / 2).rounded(),
+            width: frameSize.width,
+            height: frameSize.height
+        )
+        let surface = makeTraySurface(
+            frame: NSRect(origin: .zero, size: frameSize),
+            content: content,
+            palette: palette
+        )
         panel.setFrame(frame, display: false)
-        glass.contentView = content
+        panel.contentView = surface
+        panel.invalidateShadow()
         panel.orderFrontRegardless()
-        if previews { capture = Task { await Self.loadPreviews(targets) } }
+
+        if !previewTargets.isEmpty {
+            capture = Task { [weak self] in
+                await self?.loadPreviews(previewTargets, backingScale: backingScale)
+            }
+        }
+    }
+
+    private func makeTraySurface(frame: NSRect, content: NSView, palette: SwitcherPalette) -> NSView {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            content.wantsLayer = true
+            content.layer?.cornerRadius = Self.trayCornerRadius
+            content.layer?.masksToBounds = true
+            content.layer?.backgroundColor = palette.surfaceOpaque.cgColor
+            content.layer?.borderColor = palette.border.cgColor
+            content.layer?.borderWidth = 1
+            return content
+        }
+
+        if NSClassFromString("NSGlassEffectView") != nil {
+            let glass = NSGlassEffectView(frame: frame)
+            glass.cornerRadius = Self.trayCornerRadius
+            glass.style = .regular
+            glass.tintColor = palette.surfaceGlass
+            content.wantsLayer = true
+            content.layer?.cornerRadius = Self.trayCornerRadius
+            content.layer?.masksToBounds = true
+            content.layer?.borderColor = palette.border.cgColor
+            content.layer?.borderWidth = 1
+            glass.contentView = content
+            return glass
+        }
+
+        let effect = NSVisualEffectView(frame: frame)
+        effect.material = .hudWindow
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = Self.trayCornerRadius
+        effect.layer?.masksToBounds = true
+        effect.layer?.borderColor = palette.border.cgColor
+        effect.layer?.borderWidth = 1
+        effect.addSubview(content)
+        return effect
+    }
+
+    private func styleTile(_ tile: NSView, selected: Bool, palette: SwitcherPalette, opaqueUnselected: Bool) {
+        tile.wantsLayer = true
+        tile.layer?.cornerRadius = Self.cardCornerRadius
+        if selected {
+            tile.layer?.backgroundColor = palette.amberTint.cgColor
+            tile.layer?.borderColor = palette.amber.cgColor
+            tile.layer?.borderWidth = Self.focusBorderWidth
+        } else if opaqueUnselected {
+            tile.layer?.backgroundColor = palette.card.cgColor
+            tile.layer?.borderColor = palette.divider.cgColor
+            tile.layer?.borderWidth = 1
+        } else {
+            tile.layer?.backgroundColor = NSColor.clear.cgColor
+            tile.layer?.borderWidth = 0
+        }
+    }
+
+    private func makeThumbnailContainer(
+        frame: NSRect, cornerRadius: CGFloat, icon: NSImage?, iconSize: CGFloat,
+        cachedImage: NSImage?, palette: SwitcherPalette
+    ) -> (container: NSView, imageView: NSImageView, placeholder: NSImageView) {
+        let container = NSView(frame: frame)
+        container.wantsLayer = true
+        container.layer?.cornerRadius = cornerRadius
+        container.layer?.masksToBounds = true
+        container.layer?.backgroundColor = palette.thumbBackdrop.cgColor
+        container.layer?.borderColor = palette.divider.cgColor
+        container.layer?.borderWidth = 1
+
+        let placeholder = NSImageView(frame: NSRect(
+            x: ((frame.width - iconSize) / 2).rounded(),
+            y: ((frame.height - iconSize) / 2).rounded(),
+            width: iconSize,
+            height: iconSize
+        ))
+        placeholder.imageScaling = .scaleProportionallyUpOrDown
+        placeholder.image = icon
+        placeholder.isHidden = cachedImage != nil
+        container.addSubview(placeholder)
+
+        let imageView = NSImageView(frame: container.bounds.insetBy(dx: 2, dy: 2))
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.image = cachedImage
+        container.addSubview(imageView)
+
+        return (container, imageView, placeholder)
     }
 
     @MainActor
-    private static func loadPreviews(_ targets: [(BipWindow, NSImageView)]) async {
+    private func loadPreviews(_ slots: [PreviewSlot], backingScale: CGFloat) async {
         guard !Task.isCancelled, CGPreflightScreenCaptureAccess(),
               let sources = try? await SCShareableContent.excludingDesktopWindows(
                 true, onScreenWindowsOnly: false) else { return }
-        for (window, view) in targets {
+
+        // Group duplicate slots by window ID (e.g. selected app's primary tile + sub-strip card).
+        var orderedIDs: [UInt32] = []
+        var grouped: [UInt32: [PreviewSlot]] = [:]
+        for slot in slots {
+            if grouped[slot.window.id] == nil { orderedIDs.append(slot.window.id) }
+            grouped[slot.window.id, default: []].append(slot)
+        }
+
+        for id in orderedIDs {
             guard !Task.isCancelled else { return }
+            guard let targets = grouped[id], let primary = targets.first else { continue }
             guard let source = sources.windows.first(where: {
-                $0.windowID == window.id && $0.owningApplication?.processID == window.pid
+                $0.windowID == primary.window.id && $0.owningApplication?.processID == primary.window.pid
             }), !source.frame.isEmpty else { continue }
+
+            let maxW = targets.map(\.imageView.bounds.width).max() ?? primary.imageView.bounds.width
+            let maxH = targets.map(\.imageView.bounds.height).max() ?? primary.imageView.bounds.height
+            let scale = backingScale * min(maxW / source.frame.width, maxH / source.frame.height)
             let filter = SCContentFilter(desktopIndependentWindow: source)
             let config = SCStreamConfiguration()
-            let scale = 2 * min(view.bounds.width / source.frame.width,
-                                view.bounds.height / source.frame.height)
-            config.width = max(1, Int(source.frame.width * scale))
-            config.height = max(1, Int(source.frame.height * scale))
+            config.width = max(1, Int((source.frame.width * scale).rounded()))
+            config.height = max(1, Int((source.frame.height * scale).rounded()))
             config.ignoreShadowsSingleWindow = true
             config.showsCursor = false
-            guard let image = try? await SCScreenshotManager.captureImage(
+
+            guard let cgImage = try? await SCScreenshotManager.captureImage(
                 contentFilter: filter, configuration: config) else { continue }
             // ScreenCaptureKit may finish after another Tab or dismissal.
             guard !Task.isCancelled else { return }
-            view.image = NSImage(cgImage: image, size: .zero)
+
+            let image = NSImage(
+                cgImage: cgImage,
+                size: NSSize(
+                    width: CGFloat(cgImage.width) / backingScale,
+                    height: CGFloat(cgImage.height) / backingScale
+                )
+            )
+            previewCache[id] = image
+            for slot in targets {
+                slot.imageView.image = image
+                slot.placeholder.isHidden = true
+            }
         }
     }
 
-    private func strip(in parent: NSView, y: CGFloat, height: CGFloat, width: CGFloat,
-                       center: CGFloat) -> NSView {
-        let viewport = min(width, parent.bounds.width - 32)
-        let scroll = NSScrollView(frame: NSRect(x: parent.bounds.midX - viewport / 2, y: y,
-                                                width: viewport, height: height))
+    private func strip(
+        in parent: NSView, y: CGFloat, height: CGFloat, width: CGFloat,
+        maxViewport: CGFloat, center: CGFloat
+    ) -> NSView {
+        let viewport = min(width, maxViewport)
+        let scroll = NSScrollView(frame: NSRect(
+            x: (parent.bounds.midX - viewport / 2).rounded(),
+            y: y,
+            width: viewport,
+            height: height
+        ))
         scroll.drawsBackground = false
         scroll.scrollerStyle = .overlay
         scroll.hasHorizontalScroller = width > viewport
@@ -156,12 +525,16 @@ final class SwitcherPanel {
         return row
     }
 
-    private func label(_ text: String, frame: NSRect) -> NSTextField {
+    private func label(
+        _ text: String, frame: NSRect, font: NSFont, color: NSColor, alignment: NSTextAlignment
+    ) -> NSTextField {
         let field = NSTextField(labelWithString: text)
         field.frame = frame
-        field.alignment = .center
+        field.alignment = alignment
         field.lineBreakMode = .byTruncatingTail
-        field.font = .systemFont(ofSize: 12, weight: .medium)
+        field.maximumNumberOfLines = 1
+        field.font = font
+        field.textColor = color
         return field
     }
 

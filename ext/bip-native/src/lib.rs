@@ -57,6 +57,8 @@ pub struct ResultRow {
     pub target: String,
     /// User-defined names in the emoji picker.
     pub keywords: Option<String>,
+    /// Optional script or item icon (emoji, monochrome icon name, or safe file path).
+    pub icon: Option<String>,
 }
 
 impl From<bip_core::Row> for ResultRow {
@@ -69,6 +71,7 @@ impl From<bip_core::Row> for ResultRow {
             actions: row.actions.into_iter().map(String::from).collect(),
             target: row.target,
             keywords: None,
+            icon: row.icon,
         }
     }
 }

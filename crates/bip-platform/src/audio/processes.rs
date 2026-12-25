@@ -64,8 +64,8 @@ fn owner(mut pid: i32) -> Option<Retained<NSRunningApplication>> {
     None
 }
 
-// Never intercept pro audio DAWs, call/meeting apps (Discord/Teams stay excluded
-// until explicitly opted in), or unrelated child processes.
+// Never intercept pro audio DAWs, non-opt-in call/meeting apps, or unrelated child processes.
+// Discord and Teams are default-excluded with opt-in enforced by `bip-core::audio::Mixer`.
 fn excluded(app: &str) -> bool {
     app.is_empty()
         || matches!(
@@ -81,9 +81,6 @@ fn excluded(app: &str) -> bool {
                 | "com.presonus.studioone2"
                 | "com.bitwig.studio"
                 | "us.zoom.xos"
-                | "com.hnc.Discord"
-                | "com.microsoft.teams"
-                | "com.microsoft.teams2"
                 | "com.apple.FaceTime"
                 | "com.cisco.webexmeetingsapp"
                 | "com.tinyspeck.slackmacgap"
@@ -167,13 +164,16 @@ mod tests {
             "com.apple.logic10",
             "com.ableton.live",
             "us.zoom.xos",
-            "com.hnc.Discord",
-            "com.microsoft.teams2",
+            "com.apple.FaceTime",
             "",
         ] {
             assert!(!supported(id, id));
             assert!(!supported("com.apple.Music", id));
         }
+        // Discord & Teams pass platform HAL filter so `bip-core::audio::Mixer`
+        // can enforce default-exclude with explicit `[mixer].allow_excluded` opt-in.
+        assert!(supported("com.hnc.Discord", "com.hnc.Discord"));
+        assert!(supported("com.microsoft.teams2", "com.microsoft.teams2"));
         assert!(!supported("com.apple.Music", "com.apple.MusicSomething"));
         assert!(supported(
             "com.apple.QuickTimePlayerX",

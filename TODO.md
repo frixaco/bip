@@ -17,12 +17,12 @@ The visual system (`V5 Clean Pass`, 9 surfaces) is locked in `docs/DESIGN.md` an
 - [x] `UI-01a` **Bip visual language (`M1-16`)**: designed and locked V5 Clean Pass across all 9 surfaces (Home Palette, Calculator & ⌘K, Clipboard, Volume Mixer, Search Files, Dynamic Island, App Switcher, Cleaning Mode, Settings) and synced decisions into `docs/DESIGN.md` and `README.md`.
 - [ ] `UI-01b` **Bip app icon**: design and export final macOS/Windows/Linux app icon.
 - [x] `UI-02` **Design tokens, window materials & `theme.toml` (`M1-17`, `M1-19`)**: final V5 `theme.json` (light + dark tokens), `src/ui/tokens.ts`, `src/ui/glass.ts` (`windowMaterial()`, `windowBackdrop()`, `frosted()`, Liquid Glass on macOS 26+, opaque unfocused & Reduce Transparency fallbacks), and live-reloading `~/.config/bip/theme.toml` overrides (`crates/bip-core/src/config/theme.rs`, `theme.get` socket API, propagated to shell and extension views).
-- [ ] `UI-03` **Core `src/ui/` component library & icons (`M1-18`)**: build final styled primitives in `src/ui/` (search bar, 5-lens strip, rows, chips, buttons, inputs, switches, sliders, dropdowns, dialogs, `?` shortcuts overlay, gear-icon config tooltips, toasts/HUDs) with a real icon system, `testID`s, and accessibility labels.
+- [x] `UI-03` **Core `src/ui/` component library & icons (`M1-18`)**: build final styled primitives in `src/ui/` (search bar, 5-lens strip, rows, chips, buttons, inputs, switches, sliders, dropdowns, dialogs, `?` shortcuts overlay, gear-icon config tooltips, toasts/HUDs) with a real icon system, `testID`s, and accessibility labels.
 - [ ] `UI-04` **Palette, ⌘K panel & launcher cards (`M1-20`, `M1-24b`, `M3-25`–`M3-28`)**: style `748×476` Palette with 5-lens strip (`All`, `Clipboard`, `Mixer`, `Files`, `Servers`), no footer bar (`?` button), reversed 64/36 File Search split with single `Quick Look` trigger, Calculator/Translation rows, icon-driven ⌘K action popover (no inline shortcuts, red trash destructive actions), Script Prompt & `bip://` link dialogs, generic Pinned + Recent rows, and default cards (AI Limits Remaining rings + interactive Keep Awake card). Also open the palette on the **display under the pointer** instead of `displays()[0]`.
 - [ ] `UI-05` **Feature views (`M1-52b`, `M2-36b`, `M4-25`, `M4-35`)**: style Clipboard History split view (`All Types ▾` + 3-row metadata + color/image previews), Emoji grid, Volume Mixer (`100%`/`200%` markers, amber boost, clean Master card, zero indicator dots), Cleaning Mode ultra-minimal blackout/corner overlay (5 dots + `Esc × 5` + `Unlock`), and Manage Extensions.
 - [ ] `UI-06` **Dynamic Island (`M3-30`, `M3-36`)**: build the solid-black `620 pt` 2-row 3-tile island (top `Awake · <remaining>` + gear; Row 1: AI Limits Remaining rings + scrollable Servers; Row 2: full-width File Shelf with scrollable chips + `Drag All (N)` handle + drag-over-notch drop halo; inline volume/brightness HUD; Reduce Motion support).
 - [ ] `UI-07` **Settings window & first-run onboarding (`M1-66`–`M1-68`, `M1-40`)**: style `920×600` Settings panes with gear-icon hover tooltips for TOML config paths (no inline `config.toml` pills or indicator dots), interactive hotkey chord recorder (plus ⌘K shortcut recording), and first-run toggle-hotkey screen with Spotlight settings link.
-- [ ] `UI-08` **App Switcher panel (`M4-41`, `M4-42`)**: align native Swift `SwitcherPanel.swift` to zero-chrome Liquid Glass tray with window thumbnails, amber selection rim, and clean `⌘Tab` switching (no header/footer bars or `H`/`Q` shortcuts).
+- [x] `UI-08` **App Switcher panel (`M4-41`, `M4-42`)**: align native Swift `SwitcherPanel.swift` to zero-chrome Liquid Glass tray with window thumbnails, amber selection rim, and clean `⌘Tab` switching (no header/footer bars or `H`/`Q` shortcuts). (Rust FFI state machine & Swift build verified; live macOS `⌘Tab`/ScreenCaptureKit rendering pending Section 3.)
 
 ---
 
@@ -32,16 +32,16 @@ Items where `docs/DESIGN.md` specifies behavior not yet built (or diverging from
 
 ### Core, Config, Hotkeys & CLI
 - [x] `M1-01b` **Dev vs prod profile isolation**: `scripts/nsh run` isolates to `target/dev-profile/{config,data}` by default (keeping installed `Bip.app`'s config, socket, data, launch agent, and closed-lid guard untouched).
-- [ ] `M1-06b` **Socket subscriptions & event push**: extend `crates/bip-core/src/ipc.rs` beyond request/response so socket clients can subscribe to live `api::Event` streams (required for parity with NSH bridge and for `M6` Linux Quickshell).
+- [x] `M1-06b` **Socket subscriptions & event push**: extend `crates/bip-core/src/ipc.rs` beyond request/response so socket clients can subscribe to live `api::Event` streams (required for parity with NSH bridge and for `M6` Linux Quickshell).
 - [x] `M1-09` **Login shell environment (`-ilc`)**: `crates/bip-platform/src/shell_env.rs` loads the user's login shell environment once asynchronously at launch (with process-group timeout and `[env]` overrides) for scripts, probes, and extension `bip.exec`.
 - [x] `M1-10b` **Align data directory path**: standardized on `~/Library/Application Support/com.frixaco.bip` in both code and `docs/DESIGN.md`.
-- [ ] `M1-12b` **Offline `bip config check` & `bip config schema`**: allow `crates/bip-cli` to validate config and print schema directly without requiring a running Bip instance.
+- [x] `M1-12b` **Offline `bip config check` & `bip config schema`**: allow `crates/bip-cli` to validate config and print schema directly without requiring a running Bip instance.
 - [ ] `M1-40b` **Hotkey conflict detection & ⌘K shortcut suppression (`M1-41`)**: test macOS `RegisterEventHotKey` exclusive/conflict behavior when another app holds a chord, show conflict warnings/toasts, and hide conflicting ⌘K action shortcuts when `[hotkeys]` claims them.
-- [ ] `M1-43b` **Script `# bip.icon` header**: parse and render `# bip.icon` from script headers.
+- [x] `M1-43b` **Script `# bip.icon` header**: parse and render `# bip.icon` from script headers.
 
 ### Files, Calculator & System Actions
 - [ ] `M2-02b` **File search default root**: settle whether `[files].roots` defaults to `["~"]` (with onboarding) or stays opt-in in Settings, and align `DESIGN.md` + `config.rs`.
-- [ ] `M2-22b` **Configurable exchange rate sources**: expose `[calculator]` rate source URLs in config schema so fiat/crypto providers can be replaced.
+- [x] `M2-22b` **Configurable exchange rate sources**: expose `[calculator]` rate source URLs in config schema so fiat/crypto providers can be replaced.
 - [ ] `M2-27a` **Full system actions list**: approve any additional macOS system actions beyond the 12 already implemented (`lock`, `sleep`, `restart`, `shut-down`, `log-out`, `toggle-appearance`, `toggle-bluetooth`, `mute`, `hide-others`, `eject`, `empty-trash`, `quit-all`).
 
 ### Extensions (`M3`)
@@ -54,8 +54,8 @@ Items where `docs/DESIGN.md` specifies behavior not yet built (or diverging from
 - [ ] `M3-29` **Floating widget panels (decision)**: confirm with owner whether to keep out of scope or design placement.
 
 ### Island, Mixer & Shelf (`M4`)
-- [ ] `M3-42` **`[island]` module ordering & per-line toggles**: add config keys to order and toggle individual island modules/lines.
-- [ ] `M4-31b` **Mixer opt-in for Discord & Teams**: allow explicitly opting Discord/Teams into per-app mixing via settings/confirmation instead of permanently excluding them.
+- [x] `M3-42` **`[island]` module ordering & per-line toggles**: add config keys to order and toggle individual island modules/lines.
+- [x] `M4-31b` **Mixer opt-in for Discord & Teams**: allow explicitly opting Discord/Teams into per-app mixing via settings/confirmation instead of permanently excluding them.
 - [ ] `M4-51` **Native file shelf drag-out**: add native drag-source component in `ext/bip-native` so files can be dragged out of the island shelf into Finder or other apps.
 
 ### Updates & Distribution (`M2` / `M4`)

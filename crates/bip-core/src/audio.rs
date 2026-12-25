@@ -6,11 +6,25 @@ use bip_platform::audio::{Audio, Output, Process, Stream};
 pub use headphones::{HeadphoneStatus, Headphones};
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
     thread,
     time::Duration,
 };
+
+/// Call/screen-share apps excluded by default to protect call audio.
+/// Users may explicitly opt individual bundle IDs in via `[mixer].allow_excluded`.
+pub const OPT_IN_EXCLUDED_BUNDLES: &[&str] = &[
+    "com.hnc.Discord",
+    "com.hnc.DiscordPTB",
+    "com.hnc.DiscordCanary",
+    "com.microsoft.teams",
+    "com.microsoft.teams2",
+];
+
+pub fn is_opt_in_excluded_bundle(bundle: &str) -> bool {
+    OPT_IN_EXCLUDED_BUNDLES.contains(&bundle)
+}
 
 #[derive(Serialize)]
 pub struct Snapshot {
@@ -35,11 +49,15 @@ pub struct Device {
 pub struct App {
     pub id: String,
     pub name: String,
+    pub bundle: String,
     pub playing: bool,
     pub volume: u16,
     pub muted: bool,
     pub tapped: bool,
     pub can_mix: bool,
+    pub excluded: bool,
+    #[serde(rename = "optInAvailable")]
+    pub opt_in_available: bool,
     pub warning: Option<String>,
 }
 
@@ -48,6 +66,7 @@ pub struct Mixer(Arc<Mutex<State>>);
 struct State {
     audio: Box<dyn Audio>,
     routes: HashMap<String, Route>,
+    allow_excluded: HashSet<String>,
     watching: bool,
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -62,7 +81,26 @@ struct Route {
     error: Option<String>,
 }
 
-fn eligibility(app: &Process, output: &Output) -> Result<(), String> {
+fn exclusion_policy(app: &Process, allow_excluded: &HashSet<String>) -> (bool, bool) {
+    if is_opt_in_excluded_bundle(&app.bundle) {
+        if allow_excluded.contains(&app.bundle) {
+            return (!app.mixable, false);
+        }
+        return (true, true);
+    }
+    (!app.mixable, false)
+}
+
+fn eligibility(
+    app: &Process,
+    output: &Output,
+    allow_excluded: &HashSet<String>,
+) -> Result<(), String> {
+    if is_opt_in_excluded_bundle(&app.bundle) && !allow_excluded.contains(&app.bundle) {
+        return Err(
+            "Excluded by default to protect call audio; enable in Mixer settings to opt in".into(),
+        );
+    }
     if output.bluetooth {
         return Err("Bluetooth mixing awaits the latency trial".into());
     }
@@ -137,11 +175,12 @@ impl State {
         self.audio.recording_allowed()?;
         let outputs = self.audio.outputs()?;
         let apps = self.audio.processes()?;
+        let allow_excluded = &self.allow_excluded;
         self.routes.retain(|id, route| {
             let app = apps.iter().find(|a| &a.id == id);
             let active = app
                 .zip(outputs.current())
-                .filter(|(a, o)| eligibility(a, o).is_ok());
+                .filter(|(a, o)| eligibility(a, o, allow_excluded).is_ok());
             if let Some((app, output)) = active {
                 if route.stream.as_mut().is_some_and(|s| !s.healthy()) {
                     route.failed("Mixing stopped: no valid audio received".into());
@@ -169,16 +208,20 @@ impl State {
                 .get(&app.id)
                 .filter(|r| !r.changed(&app, output));
             let active = route.filter(|r| r.stream.is_some());
-            let reason = eligibility(&app, output).err();
+            let (excluded, opt_in_available) = exclusion_policy(&app, &self.allow_excluded);
+            let reason = eligibility(&app, output, &self.allow_excluded).err();
             let blocked = route.is_some_and(|r| r.failures >= 2);
             rows.push(App {
                 id: app.id,
                 name: app.name,
+                bundle: app.bundle,
                 playing: app.playing,
                 volume: active.map_or(100, |r| r.volume),
                 muted: active.is_some_and(|r| r.muted),
                 tapped: active.is_some(),
                 can_mix: reason.is_none() && !blocked,
+                excluded,
+                opt_in_available,
                 warning: reason.or_else(|| route.and_then(|r| r.error.clone())),
             });
         }
@@ -198,9 +241,23 @@ impl Mixer {
         Self(Arc::new(Mutex::new(State {
             audio: Box::new(audio),
             routes: HashMap::new(),
+            allow_excluded: HashSet::new(),
             watching: false,
             on_change: Some(Arc::new(on_change)),
         })))
+    }
+
+    pub fn set_allow_excluded(
+        &self,
+        bundles: impl IntoIterator<Item = String>,
+    ) -> Result<(), String> {
+        let mut state = self.lock()?;
+        state.allow_excluded = bundles.into_iter().collect();
+        let allowed = state.allow_excluded.clone();
+        state.routes.retain(|_, route| {
+            !is_opt_in_excluded_bundle(&route.app.bundle) || allowed.contains(&route.app.bundle)
+        });
+        Ok(())
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>, String> {
@@ -300,7 +357,7 @@ impl Mixer {
             .iter()
             .find(|a| a.id == id)
             .ok_or("App no longer connected")?;
-        eligibility(app, output)?;
+        eligibility(app, output, &state.allow_excluded)?;
         // Releasing a slider at its original position isn't an unmute command.
         if let Some(level) = volume
             && state
@@ -531,5 +588,117 @@ mod tests {
         let row = &mixer.snapshot().unwrap().apps[0];
         assert!(!row.tapped && !row.can_mix && row.warning.is_some());
         assert_eq!(row.volume, 100);
+    }
+
+    #[test]
+    fn discord_and_teams_are_excluded_by_default_and_respect_allow_excluded_opt_in() {
+        struct MultiApp(Arc<Fixture>);
+
+        impl Audio for MultiApp {
+            fn outputs(&self) -> Result<Outputs, String> {
+                Fake(self.0.clone()).outputs()
+            }
+            fn set_output(&self, _: u32) -> Result<(), String> {
+                unreachable!()
+            }
+            fn set_volume(&self, _: u32, _: u16) -> Result<(), String> {
+                unreachable!()
+            }
+            fn set_muted(&self, _: u32, _: bool) -> Result<(), String> {
+                unreachable!()
+            }
+            fn processes(&self) -> Result<Vec<Process>, String> {
+                Ok(vec![
+                    Process {
+                        id: "discord".into(),
+                        pid: 10,
+                        name: "Discord".into(),
+                        bundle: "com.hnc.Discord".into(),
+                        playing: true,
+                        objects: vec![101],
+                        mixable: true,
+                    },
+                    Process {
+                        id: "teams".into(),
+                        pid: 11,
+                        name: "Microsoft Teams".into(),
+                        bundle: "com.microsoft.teams2".into(),
+                        playing: true,
+                        objects: vec![102],
+                        mixable: true,
+                    },
+                    Process {
+                        id: "logic".into(),
+                        pid: 12,
+                        name: "Logic Pro".into(),
+                        bundle: "com.apple.logic10".into(),
+                        playing: true,
+                        objects: vec![103],
+                        mixable: false,
+                    },
+                ])
+            }
+            fn alive(&self, _: &Process) -> bool {
+                true
+            }
+            fn recording_allowed(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn start(
+                &self,
+                _: &Process,
+                _: &Output,
+                percent: u16,
+            ) -> Result<Box<dyn Stream>, String> {
+                self.0.starts.fetch_add(1, Relaxed);
+                self.0.gain.store(percent, Relaxed);
+                Ok(Box::new(Replay(self.0.clone())))
+            }
+        }
+
+        let f = Arc::<Fixture>::default();
+        let mixer = Mixer::new(MultiApp(f.clone()));
+
+        // Default state: Discord and Teams are excluded with optInAvailable=true; Logic has optInAvailable=false.
+        let snap = mixer.snapshot().unwrap();
+        let discord = snap.apps.iter().find(|a| a.id == "discord").unwrap();
+        let teams = snap.apps.iter().find(|a| a.id == "teams").unwrap();
+        let logic = snap.apps.iter().find(|a| a.id == "logic").unwrap();
+        assert!(!discord.can_mix && discord.excluded && discord.opt_in_available);
+        assert!(!teams.can_mix && teams.excluded && teams.opt_in_available);
+        assert!(!logic.can_mix && logic.excluded && !logic.opt_in_available);
+        assert!(mixer.set_app_volume("discord", 60).is_err());
+        assert!(mixer.set_app_volume("teams", 60).is_err());
+        assert_eq!(f.starts.load(Relaxed), 0);
+
+        // Serialized JSON exposes `excluded` and `optInAvailable` for Settings / Mixer UI.
+        let discord_json = serde_json::to_value(discord).unwrap();
+        assert_eq!(discord_json["excluded"], true);
+        assert_eq!(discord_json["optInAvailable"], true);
+
+        // Opting Discord in enables mixing for Discord while Teams stays excluded; Logic stays blocked even if listed.
+        mixer
+            .set_allow_excluded(["com.hnc.Discord".into(), "com.apple.logic10".into()])
+            .unwrap();
+        let snap = mixer.snapshot().unwrap();
+        let discord = snap.apps.iter().find(|a| a.id == "discord").unwrap();
+        let teams = snap.apps.iter().find(|a| a.id == "teams").unwrap();
+        let logic = snap.apps.iter().find(|a| a.id == "logic").unwrap();
+        assert!(discord.can_mix && !discord.excluded && !discord.opt_in_available);
+        assert!(!teams.can_mix && teams.excluded && teams.opt_in_available);
+        assert!(!logic.can_mix && logic.excluded && !logic.opt_in_available);
+
+        mixer.set_app_volume("discord", 75).unwrap();
+        assert_eq!(f.starts.load(Relaxed), 1);
+        assert_eq!(f.gain.load(Relaxed), 75);
+        assert!(mixer.set_app_volume("teams", 75).is_err());
+        assert!(mixer.set_app_volume("logic", 75).is_err());
+
+        // Revoking opt-in drops the active Discord tap immediately and re-excludes it.
+        mixer.set_allow_excluded(Vec::<String>::new()).unwrap();
+        assert_eq!(f.stops.load(Relaxed), 1);
+        let snap = mixer.snapshot().unwrap();
+        let discord = snap.apps.iter().find(|a| a.id == "discord").unwrap();
+        assert!(!discord.tapped && !discord.can_mix && discord.excluded && discord.opt_in_available);
     }
 }
