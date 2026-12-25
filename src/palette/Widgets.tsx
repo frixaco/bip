@@ -119,12 +119,13 @@ function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; e
         set={() => { chosenPreset.set(null); p.toggle(); }}
       />
     </View>
-    <View class="flex-row items-center gap-1">
+    <View class="flex-row items-center gap-0.5">
       <Each of={p.compact ? AWAKE_DURATIONS.slice(0, 3) : AWAKE_DURATIONS}>
         {item => (
           <Chip
             id={`widget-keep-awake-${item().value}`}
             label={item().label}
+            compact
             tone={selectedPreset() === item().value ? "primary" : "default"}
             press={() => { chosenPreset.set(item().value); p.start(item().value); }}
             accessibilityLabel={`Keep Awake for ${item().value === "forever" ? "indefinitely" : item().label}`}
@@ -135,6 +136,7 @@ function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; e
       <Chip
         id="widget-keep-awake-extend"
         label="+30m"
+        compact
         tone={timed() ? "primary" : active() ? "default" : "muted"}
         disabled={!active()}
         press={() => { chosenPreset.set(null); p.extend(); }}

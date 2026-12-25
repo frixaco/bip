@@ -180,6 +180,7 @@ export function Chip(p: {
   tone?: "default" | "primary" | "destructive" | "muted";
   selected?: boolean;
   disabled?: boolean;
+  compact?: boolean;
   press?: () => void;
   accessibilityLabel?: string;
 }) {
@@ -222,14 +223,14 @@ export function Chip(p: {
         onPress={p.press}
         selected={p.selected}
         disabled={p.disabled}
-        class={`${chip} ${toneClass()} hover:bg-accent focus-visible:bg-accent disabled:opacity-50`}
+        class={`${chip} ${p.compact ? "px-1.5" : ""} ${toneClass()} hover:bg-accent focus-visible:bg-accent disabled:opacity-50`}
       >
         {content}
       </Button>
     );
   }
   return (
-    <View testID={p.id} accessibilityLabel={p.accessibilityLabel ?? p.label} class={`${chip} ${toneClass()}`}>
+    <View testID={p.id} accessibilityLabel={p.accessibilityLabel ?? p.label} class={`${chip} ${p.compact ? "px-1.5" : ""} ${toneClass()}`}>
       {content}
     </View>
   );

@@ -365,3 +365,29 @@ test("Settings window restores and persists bip.settings.position and General ex
   const stored = app.storage()[SETTINGS_POSITION_KEY];
   expect(parseSettingsPosition(stored)).not.toBeNull();
 });
+
+test("first-run onboarding opens when Bip.login returns NotFound and stays closed on Unavailable", async () => {
+  const appNotFound = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: {}, bindings: [], sources: {} },
+        "Bip.login": () => "NotFound",
+      },
+    },
+  });
+  await appNotFound.waitFor("Welcome to Bip");
+  expect(appNotFound.shows("id:onboarding-finish")).toBe(true);
+
+  const appUnavailable = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: {}, bindings: [], sources: {} },
+        "Bip.login": () => "Unavailable",
+      },
+    },
+  });
+  await appUnavailable.waitFor("id:palette");
+  expect(appUnavailable.shows("Welcome to Bip")).toBe(false);
+});

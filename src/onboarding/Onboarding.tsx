@@ -37,6 +37,7 @@ function isActiveLoginStatus(status: string | undefined | null): boolean {
     || status === "Disabled"
     || status === "Enabled"
     || status === "RequiresApproval"
+    || status === "NotFound"
   );
 }
 
