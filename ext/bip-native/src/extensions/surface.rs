@@ -26,16 +26,27 @@ pub(crate) fn register(components: &Components) {
 pub(super) struct Surface {
     pub(super) view: Rc<AppView>,
     mounted: bool,
+    track_view: bool,
+    owner: Option<String>,
 }
 
 impl Surface {
     pub(super) fn new() -> Self {
+        Self::create(true)
+    }
+
+    pub(super) fn new_task() -> Self {
+        Self::create(false)
+    }
+
+    fn create(track_view: bool) -> Self {
         let mtm = MainThreadMarker::new().expect("AppViews are created on the main thread");
         EMBEDDING.set(true);
         let view = AppView::new(
             mtm,
             AppOptions {
                 transparent: true,
+                limits: runtime::extension_limits(),
                 ..Default::default()
             },
         );
@@ -48,13 +59,24 @@ impl Surface {
         Self {
             view,
             mounted: false,
+            track_view,
+            owner: None,
+        }
+    }
+
+    fn stop_view(&mut self) {
+        self.view.stop();
+        if self.track_view
+            && let Some(prev) = self.owner.take()
+        {
+            super::view_stopped(&prev);
         }
     }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        self.view.stop();
+        self.stop_view();
     }
 }
 
@@ -75,16 +97,16 @@ impl NativeComponent for Surface {
             return;
         }
         let Some(program) = value else {
-            return self.view.stop();
+            return self.stop_view();
         };
         let Some(name) = program["name"]
             .as_str()
             .filter(|s| manifest::slug(s) && !status(s).disabled)
         else {
-            return self.view.stop();
+            return self.stop_view();
         };
         let Some(bundle) = runtime::bundle(name, program) else {
-            return self.view.stop();
+            return self.stop_view();
         };
         self.load(name, runtime::access_of(program), bundle);
     }
@@ -92,13 +114,14 @@ impl NativeComponent for Surface {
 
 impl Surface {
     pub(super) fn load(
-        &self,
+        &mut self,
         name: &str,
         access: bip_core::extensions::Access,
         bundle: nsh_engine::Bundle,
     ) {
-        self.view.stop();
+        self.stop_view();
         runtime::connect(&self.view.host(), name, access);
+        self.view.set_limits(runtime::extension_limits());
 
         // Only AppKit's main thread loads views. No await or JS runs here.
         // Restore the exact sets of Bip's generated macos-{host,app}
@@ -116,5 +139,9 @@ impl Surface {
             .view
             .set_theme_overrides(Some(&runtime::merged_theme_json()));
         self.view.load(bundle.into());
+        if self.track_view {
+            self.owner = Some(name.to_owned());
+            super::view_started(name);
+        }
     }
 }

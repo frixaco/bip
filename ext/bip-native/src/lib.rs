@@ -1,3 +1,4 @@
+mod drag;
 mod extensions;
 
 use bip_core::{
@@ -81,7 +82,8 @@ fn native(registry: &mut Registry) {
     registry
         .module::<Bip>()
         .module::<extensions::Extensions>()
-        .register::<extensions::ExtensionSurface>();
+        .register::<extensions::ExtensionSurface>()
+        .register::<drag::FileDragSource>();
 }
 
 #[native_components(macos)]
@@ -467,5 +469,19 @@ impl Bip {
         Ok(kernel()?
             .pointer_location()
             .map(|(x, y)| json!({ "x": x, "y": y })))
+    }
+
+    /// Structured hotkey registration conflicts (`[{ action, chord, reason }]`).
+    pub fn hotkey_conflicts() -> Result<JsonValue, String> {
+        Ok(json!(kernel()?.hotkey_conflicts()))
+    }
+
+    /// Begin a native OS drag session for the supplied local file paths.
+    pub async fn start_file_drag(paths: Vec<String>) -> Result<u32, String> {
+        run_on_main_thread(move || {
+            bip_platform::island::drag::begin_file_drag(&paths).map(|n| n as u32)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 }

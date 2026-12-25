@@ -1,5 +1,6 @@
 import { UrlScheme, cleanup, computed, effect, mount, signal } from "nsh";
 import { Application, Tray, Window, displays } from "nsh/desktop";
+import { checkForUpdate, downloadUpdate, installAndRestart, type AppUpdate } from "nsh/updater";
 import { Bip, Extensions, type ResultRow } from "bip-native";
 import { backgroundTasks } from "./src/features/extensions";
 import { openLink } from "./src/palette/Links";
@@ -95,18 +96,29 @@ function App(p: { interactive: boolean }) {
   });
 
   const adjusted = signal(false);
+  const readyUpdate = signal<AppUpdate | null>(null);
   async function checkMixer() {
     adjusted.set(!!await Bip.audio("adjusted", "", 0));
+  }
+  async function restartToUpdate() {
+    try {
+      await Bip.request({ method: "updates.restart", force: true });
+      await installAndRestart();
+    } catch (e) {
+      message.set(String(e));
+    }
   }
   const countdown = computed(() => power().active ? power().label : "");
   cleanup(() => Tray.set(null));
   effect(() => {
     const label = countdown();
-    if (!label && !adjusted()) return Tray.set(null);
+    const pendingUpdate = readyUpdate();
+    if (!label && !adjusted() && !pendingUpdate) return Tray.set(null);
     Tray.set({
       title: label ? [{ text: label }] : undefined,
-      tooltip: label ? `Keep Awake · ${label}` : "Bip · Volume Mixer",
+      tooltip: label ? `Keep Awake · ${label}` : pendingUpdate ? `Bip · Restart to Update (${pendingUpdate.version})` : "Bip · Volume Mixer",
       menu: [
+        ...(pendingUpdate ? [{ label: `Restart to Update (${pendingUpdate.version})`, onSelect: () => { void restartToUpdate(); } }] : []),
         { label: "Settings…", onSelect: () => settings() },
         { label: "Quit Bip", onSelect: quit },
       ],
@@ -163,9 +175,32 @@ function App(p: { interactive: boolean }) {
   cleanup(Application.on("reopen", () => section() ? Window.get("settings")?.focus() : show()));
   const stop = Bip.onEvent(value => event(value as KernelEvent).catch(fail));
   cleanup(() => { void stop.then(unsubscribe => unsubscribe()); });
+  const stopExt = Extensions.onLauncherEvent(raw => {
+    const ev = raw as { kind?: string; message?: string; title?: string; detail?: string };
+    if (ev.kind === "toast" && ev.message) message.set(ev.message);
+    else if (ev.kind === "hud" && ev.title) announce(ev.title, ev.detail ?? "");
+    else if (ev.kind === "close") hide(true);
+  });
+  cleanup(() => { void stopExt.then(unsubscribe => unsubscribe()); });
   const ready = refresh("start");
   ready.then(checkMixer).catch(fail);
   ready.then(() => runPower("status")).catch(fail);
+  ready.then(async () => {
+    const mode = profile()?.values.updates?.mode ?? "ask";
+    if (mode === "off") return;
+    const status = await Bip.request({ method: "updates.status" }) as { checkDue?: boolean; feedUrl?: string };
+    if (!status?.checkDue) return;
+    const available = await checkForUpdate({ url: status.feedUrl });
+    if (!available) return;
+    if (available.canInstall) {
+      await downloadUpdate();
+      readyUpdate.set(available);
+      if (mode === "install" && !visible() && !cleaning()) {
+        await Bip.request({ method: "updates.restart", palette_visible: visible(), active_script_count: 0 });
+        await installAndRestart();
+      }
+    }
+  }).catch(() => {});
   cleanup(UrlScheme.on("open", ({ url }) => {
     if (cleaning()) return;
     ready.then(() => openLink(url)).then(link => {

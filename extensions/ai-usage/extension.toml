@@ -1,0 +1,19 @@
+name = "ai-usage"
+title = "AI Usage"
+api = "1"
+
+[[command]]
+id = "show"
+title = "AI Usage"
+mode = "view"
+entry = "src/index.tsx"
+
+[[widget]]
+id = "limits"
+entry = "src/index.tsx"
+surfaces = ["launcher", "island"]
+
+[access]
+exec = ["codex", "agy"]
+net = ["api.anthropic.com"]
+secrets = true

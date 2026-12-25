@@ -1,7 +1,7 @@
-import { Scroll, Text, View, cleanup, computed, keymap, resource, signal } from "nsh";
+import { Scroll, Text, View, cleanup, computed, keymap, resource, signal, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { Menu, revealPath } from "nsh/desktop";
-import { Bip, ExtensionSurface } from "bip-native";
+import { Bip, ExtensionSurface, FileDragSource } from "bip-native";
 import { limitStatus, resetTime, type Limit } from "../state/limits";
 import { poll, type SharedFeed, type Track } from "../state/media";
 import { power, runPower } from "../state/power";
@@ -291,6 +291,17 @@ function ServersTile(p: {
   );
 }
 
+function DragWrap(p: { paths: string[]; disabled?: boolean; class?: string; children: JSX.Element }) {
+  if (typeof FileDragSource === "function") {
+    return (
+      <FileDragSource paths={p.paths} disabled={!!p.disabled} class={p.class}>
+        {p.children}
+      </FileDragSource>
+    );
+  }
+  return <View class={p.class}>{p.children}</View>;
+}
+
 function ShelfTile(p: {
   files: () => FileRef[] | undefined;
   dragOver: boolean;
@@ -304,6 +315,7 @@ function ShelfTile(p: {
 }) {
   const list = () => p.files() ?? [];
   const count = () => list().length;
+  const availablePaths = () => list().filter(f => f.available).map(f => f.path);
 
   function fileMenu(file: FileRef, at?: { x: number; y: number }) {
     const { id, path, available } = file;
@@ -384,26 +396,32 @@ function ShelfTile(p: {
                   class="h-8 max-w-[152px] flex-row items-center gap-1 pl-2.5 pr-1 rounded-[10px] bg-on-blackout/5 border border-island-border"
                   onContextMenu={e => fileMenu(file(), e.pagePosition)}
                 >
-                  <Button
-                    testID={`shelf-${file().id}`}
-                    accessibilityLabel={file().path}
+                  <DragWrap
+                    paths={file().available ? [file().path] : []}
                     disabled={!file().available}
-                    onPress={() => p.reveal(file().path)}
-                    class={`h-full flex-row items-center gap-1.5 min-w-0 ${feedback}`}
+                    class="h-full min-w-0"
                   >
-                    <Icon
-                      name={fileIcon(file().name)}
-                      size={13}
-                      tone="on-blackout"
-                      class={file().available ? "opacity-75" : "opacity-35"}
-                    />
-                    <Text
-                      class={`text-[12px] ${file().available ? "text-on-blackout" : "text-on-blackout/45"}`}
-                      style={{ numberOfLines: 1, textOverflow: "ellipsis-middle", maxWidth: 96 }}
+                    <Button
+                      testID={`shelf-${file().id}`}
+                      accessibilityLabel={file().path}
+                      disabled={!file().available}
+                      onPress={() => p.reveal(file().path)}
+                      class={`h-full flex-row items-center gap-1.5 min-w-0 ${feedback}`}
                     >
-                      {file().name}
-                    </Text>
-                  </Button>
+                      <Icon
+                        name={fileIcon(file().name)}
+                        size={13}
+                        tone="on-blackout"
+                        class={file().available ? "opacity-75" : "opacity-35"}
+                      />
+                      <Text
+                        class={`text-[12px] ${file().available ? "text-on-blackout" : "text-on-blackout/45"}`}
+                        style={{ numberOfLines: 1, textOverflow: "ellipsis-middle", maxWidth: 96 }}
+                      >
+                        {file().name}
+                      </Text>
+                    </Button>
+                  </DragWrap>
                   <IconButton
                     id={`shelf-remove-${file().id}`}
                     icon="x"
@@ -417,19 +435,21 @@ function ShelfTile(p: {
               )}
             </Each>
           </Scroll>
-          <Button
-            testID="island-shelf-drag-all"
-            accessibilityLabel={`Drag All (${count()})`}
-            accessibilityHint="Copy all shelved files or right-click for stack actions"
-            onPress={() => p.dragAll(list())}
-            onContextMenu={e => stackMenu(e.pagePosition)}
-            class="h-8 px-3 rounded-[10px] bg-primary flex-row items-center gap-1.5 shrink-0 hover:opacity-90 active:opacity-80 focus-visible:opacity-90"
-          >
-            <Icon name="drag" size={13} tone="on-blackout" />
-            <Text class="text-[12px] font-medium text-primary-foreground tabular-nums">
-              {`Drag All (${count()})`}
-            </Text>
-          </Button>
+          <DragWrap paths={availablePaths()} disabled={availablePaths().length === 0} class="shrink-0">
+            <Button
+              testID="island-shelf-drag-all"
+              accessibilityLabel={`Drag All (${count()})`}
+              accessibilityHint="Drag out or click to copy all shelved files; right-click for stack actions"
+              onPress={() => p.dragAll(list())}
+              onContextMenu={e => stackMenu(e.pagePosition)}
+              class="h-8 px-3 rounded-[10px] bg-primary flex-row items-center gap-1.5 shrink-0 hover:opacity-90 active:opacity-80 focus-visible:opacity-90"
+            >
+              <Icon name="drag" size={13} tone="on-blackout" />
+              <Text class="text-[12px] font-medium text-primary-foreground tabular-nums">
+                {`Drag All (${count()})`}
+              </Text>
+            </Button>
+          </DragWrap>
         </View>
       </If>
     </View>

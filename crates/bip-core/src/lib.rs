@@ -18,6 +18,7 @@ pub mod power;
 pub mod recovery;
 pub mod store;
 mod translation;
+pub mod updater;
 
 pub use catalog::{Catalog, Row};
 pub use files::FileSource;

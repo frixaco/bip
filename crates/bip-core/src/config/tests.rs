@@ -379,3 +379,107 @@ allow_excluded = ["com.hnc.Discord", "com.microsoft.teams2"]
         assert!(check(&path, "lab").is_err(), "expected error for: {bad}");
     }
 }
+
+#[test]
+fn updates_settings_validate_serialize_and_expose_schema() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    // Defaults when unset
+    let empty = Config::load(&path, "lab").unwrap();
+    let defaults = empty.settings().unwrap();
+    assert_eq!(defaults.updates_mode(), "ask");
+    assert_eq!(defaults.updates_feed_url(), DEFAULT_UPDATE_FEED_URL);
+    assert_eq!(
+        defaults.updates_check_interval_hours(),
+        DEFAULT_UPDATE_CHECK_INTERVAL_HOURS
+    );
+
+    // Explicit clamping guard on direct struct construction
+    let mut clamped = defaults.clone();
+    clamped.updates.check_interval_hours = Some(0);
+    assert_eq!(
+        clamped.updates_check_interval_hours(),
+        MIN_UPDATE_CHECK_INTERVAL_HOURS
+    );
+    clamped.updates.check_interval_hours = Some(999);
+    assert_eq!(
+        clamped.updates_check_interval_hours(),
+        MAX_UPDATE_CHECK_INTERVAL_HOURS
+    );
+
+    // Valid overrides
+    fs::write(
+        &path,
+        r#"
+[updates]
+mode = "install"
+feed_url = "https://updates.example.com/bip/manifest.json"
+check_interval_hours = 12
+"#,
+    )
+    .unwrap();
+    let loaded = Config::load(&path, "lab").unwrap();
+    let settings = loaded.settings().unwrap();
+    assert_eq!(settings.updates_mode(), "install");
+    assert_eq!(
+        settings.updates_feed_url(),
+        "https://updates.example.com/bip/manifest.json"
+    );
+    assert_eq!(settings.updates_check_interval_hours(), 12);
+
+    // JSON serialization
+    let json = serde_json::to_value(&settings).unwrap();
+    assert_eq!(json["updates"]["mode"], "install");
+    assert_eq!(
+        json["updates"]["feed_url"],
+        "https://updates.example.com/bip/manifest.json"
+    );
+    assert_eq!(json["updates"]["check_interval_hours"], 12);
+
+    // All valid modes & boundary intervals
+    for valid in [
+        "updates.mode = 'install'",
+        "updates.mode = 'ask'",
+        "updates.mode = 'off'",
+        "updates.check_interval_hours = 1",
+        "updates.check_interval_hours = 168",
+    ] {
+        fs::write(&path, format!("{valid}\n")).unwrap();
+        check(&path, "lab").unwrap_or_else(|e| panic!("expected valid for {valid}: {e}"));
+    }
+
+    // Schema exposes [updates] properties
+    let s = schema();
+    assert_eq!(s["properties"]["updates"]["additionalProperties"], false);
+    assert_eq!(
+        s["properties"]["updates"]["properties"]["mode"]["enum"],
+        serde_json::json!(["install", "ask", "off"])
+    );
+    assert_eq!(
+        s["properties"]["updates"]["properties"]["check_interval_hours"]["minimum"],
+        1
+    );
+    assert_eq!(
+        s["properties"]["updates"]["properties"]["check_interval_hours"]["maximum"],
+        168
+    );
+    assert!(s["properties"]["updates"]["properties"]["feed_url"].is_object());
+
+    // Invalid values rejected
+    for bad in [
+        "updates.mode = 'auto'",
+        "updates.mode = true",
+        "updates.feed_url = 'http://updates.example.com/manifest.json'",
+        "updates.feed_url = 'https://user:pass@updates.example.com/manifest.json'",
+        "updates.feed_url = 'not-a-url'",
+        "updates.check_interval_hours = 0",
+        "updates.check_interval_hours = 169",
+        "updates.check_interval_hours = -1",
+        "updates.check_interval_hours = '24'",
+        "updates.unknown = true",
+    ] {
+        fs::write(&path, format!("{bad}\n")).unwrap();
+        assert!(check(&path, "lab").is_err(), "expected error for: {bad}");
+    }
+}

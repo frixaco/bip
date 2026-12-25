@@ -393,6 +393,18 @@ fn parse_bindings(
     (wanted, errors)
 }
 
+fn format_register_error(text: &str, err: &global_hotkey::Error) -> String {
+    match err {
+        global_hotkey::Error::AlreadyRegistered(_) => {
+            format!("{text}: already in use by another app or system shortcut")
+        }
+        global_hotkey::Error::FailedToRegister(reason) => {
+            format!("{text}: could not register shortcut ({reason})")
+        }
+        other => format!("{text}: {other}"),
+    }
+}
+
 fn apply_bindings(
     active: &mut Handlers,
     bindings: BTreeMap<String, String>,
@@ -415,7 +427,7 @@ fn apply_bindings(
         if !active.contains_key(&id)
             && let Err(e) = register(key)
         {
-            errors.push(format!("{text}: {e}"));
+            errors.push(format_register_error(&text, &e));
             continue;
         }
         let notify = notify.clone();
@@ -650,13 +662,55 @@ mod tests {
         assert!(removed.contains(&old_toggle));
         assert!(removed.contains(&remove));
         assert_eq!(errors.len(), 1);
-        assert!(errors[0].starts_with("alt+5: "));
+        assert_eq!(
+            errors[0],
+            "alt+5: already in use by another app or system shortcut"
+        );
+        assert!(!errors[0].contains("HotKey {"));
         assert_eq!(active.len(), 2);
         assert!(!active.contains_key(&old_toggle.id()));
         active[&keep.id()].1();
         assert_eq!(rx.try_recv().unwrap(), "app:com.superlogical.rex");
         active[&chord("cmd+space").unwrap().id()].1();
         assert_eq!(rx.try_recv().unwrap(), "bip.toggle");
+    }
+
+    #[test]
+    fn exclusive_conflict_and_os_registration_errors_name_the_conflicting_chord() {
+        let mut active = Handlers::new();
+        let conflict_key = chord("cmd+shift+c").unwrap();
+        let failed_key = chord("alt+9").unwrap();
+        let errors = apply_bindings(
+            &mut active,
+            BTreeMap::from([
+                ("cmd+shift+c".into(), "clipboard.history".into()),
+                ("alt+9".into(), "app:com.example.tool".into()),
+                ("alt+1".into(), "app:com.superlogical.rex".into()),
+            ]),
+            |_| {},
+            |key| {
+                if key == conflict_key {
+                    Err(global_hotkey::Error::AlreadyRegistered(key))
+                } else if key == failed_key {
+                    Err(global_hotkey::Error::FailedToRegister(
+                        "OSStatus -9878".into(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+            |_| Ok(()),
+        );
+        assert_eq!(errors.len(), 2);
+        assert!(errors.contains(
+            &"cmd+shift+c: already in use by another app or system shortcut".to_string()
+        ));
+        assert!(errors.contains(
+            &"alt+9: could not register shortcut (OSStatus -9878)".to_string()
+        ));
+        // Only the non-conflicting binding stays active.
+        assert_eq!(active.len(), 1);
+        assert!(active.contains_key(&chord("alt+1").unwrap().id()));
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { Bip, type ResultRow } from "bip-native";
 import { providerResults } from "../features/extensions";
 import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
+import { suppressConflictingActions } from "../state/hotkeys";
 import { fileRevision, message, profile, save, widgets } from "../state/profile";
 import {
   ActionPanel,
@@ -250,7 +251,7 @@ export function Search(p: {
     if (home() && hiddenCards() && widgets().length) {
       list.splice(1, 0, { id: "show-widgets", label: "Show All Widgets", shortcut: undefined });
     }
-    return list;
+    return suppressConflictingActions(list);
   });
   function close() { opening = undefined; handlers.set(undefined); panel.set(false); field?.focus(); }
   function change(query: string) {

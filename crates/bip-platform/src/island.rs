@@ -1,6 +1,7 @@
 //! Display-local window coverage and optional trackpad feedback. No pixels,
 //! window titles or application names are needed for the coverage check.
 mod amp;
+pub mod drag;
 mod keys;
 
 use crate::Mac;

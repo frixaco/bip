@@ -1,0 +1,181 @@
+#!/bin/sh
+# Single reproducible verification script for Bip.
+# Runs boundaries, Rust workspace tests, NSH checks, all UI test suites,
+# synthetic demo preparation, and first-party extension manifest validation.
+set -eu
+
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo_root"
+
+log_dir=$(mktemp -d "${TMPDIR:-/tmp}/bip-prove.XXXXXXXX")
+trap 'rm -rf "$log_dir"' EXIT
+
+results_file="$log_dir/results.tsv"
+: > "$results_file"
+overall_fail=0
+step_num=0
+
+run_step() {
+  label="$1"
+  shift
+  step_num=$((step_num + 1))
+  step_log="$log_dir/step-$step_num.log"
+  start_ts=$(date +%s)
+  if "$@" >"$step_log" 2>&1; then
+    status="PASS"
+  else
+    status="FAIL"
+    overall_fail=1
+  fi
+  end_ts=$(date +%s)
+  elapsed=$((end_ts - start_ts))
+  printf '%s\t%s\t%ss\n' "$status" "$label" "$elapsed" >> "$results_file"
+  if [ "$status" = "FAIL" ]; then
+    printf '\n%s\n' "--- FAILURE OUTPUT: $label ---" >&2
+    tail -n 60 "$step_log" >&2
+    printf '%s\n' "--- END FAILURE OUTPUT ---" >&2
+  fi
+}
+
+validate_extensions() {
+  python3 - "$repo_root" <<'PY'
+import os
+import re
+import sys
+import tomllib
+
+repo = sys.argv[1]
+slug_re = re.compile(r"^[a-z0-9_-]{1,64}$")
+interval_re = re.compile(r"^([0-9]+)([smh])$")
+import_re = re.compile(r"""(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]""")
+dyn_import_re = re.compile(r"\bimport\s*\(")
+
+expected = ["ai-usage", "amp"]
+allowed_manifest_keys = {"name", "title", "api", "command", "widget", "search", "background", "access"}
+allowed_access_keys = {"exec", "net", "secrets", "clipboard", "inherit_permissions"}
+
+def valid_rel(path, suffix):
+    if not isinstance(path, str) or not path.endswith(suffix):
+        return False
+    parts = path.split("/")
+    return all(part not in ("", ".", "..") for part in parts)
+
+for name in expected:
+    ext_dir = os.path.join(repo, "extensions", name)
+    manifest_path = os.path.join(ext_dir, "extension.toml")
+    if not os.path.isfile(manifest_path):
+        raise SystemExit(f"Missing manifest: {manifest_path}")
+    with open(manifest_path, "rb") as f:
+        data = tomllib.load(f)
+
+    unknown = set(data.keys()) - allowed_manifest_keys
+    if unknown:
+        raise SystemExit(f"{name}: unknown manifest fields: {sorted(unknown)}")
+    if data.get("name") != name or not slug_re.match(name):
+        raise SystemExit(f"{name}: manifest name mismatch: {data.get('name')!r}")
+    if not isinstance(data.get("title"), str) or not data["title"].strip():
+        raise SystemExit(f"{name}: empty title")
+    if data.get("api") != "1":
+        raise SystemExit(f"{name}: expected api = '1', got {data.get('api')!r}")
+
+    commands = data.get("command", [])
+    widgets = data.get("widget", [])
+    search = data.get("search")
+    background = data.get("background", [])
+    if not (commands or widgets or search or background):
+        raise SystemExit(f"{name}: manifest declares no entries")
+
+    entries = []
+    cmd_ids = set()
+    for cmd in commands:
+        if set(cmd.keys()) != {"id", "title", "mode", "entry"}:
+            raise SystemExit(f"{name}: invalid command fields {sorted(cmd.keys())}")
+        if not slug_re.match(cmd["id"]) or cmd["id"] in cmd_ids or not cmd["title"].strip():
+            raise SystemExit(f"{name}: invalid command id/title: {cmd['id']!r}")
+        cmd_ids.add(cmd["id"])
+        suffix = ".tsx" if cmd["mode"] == "view" else ".ts" if cmd["mode"] == "action" else None
+        if suffix is None or not valid_rel(cmd["entry"], suffix):
+            raise SystemExit(f"{name}: invalid command mode/entry: {cmd}")
+        entries.append(cmd["entry"])
+
+    widget_ids = set()
+    for w in widgets:
+        if set(w.keys()) != {"id", "entry", "surfaces"}:
+            raise SystemExit(f"{name}: invalid widget fields {sorted(w.keys())}")
+        if not slug_re.match(w["id"]) or w["id"] in widget_ids or not valid_rel(w["entry"], ".tsx"):
+            raise SystemExit(f"{name}: invalid widget: {w}")
+        if not w["surfaces"] or any(s not in ("launcher", "island") for s in w["surfaces"]):
+            raise SystemExit(f"{name}: invalid widget surfaces: {w['surfaces']}")
+        widget_ids.add(w["id"])
+        entries.append(w["entry"])
+
+    for bg in background:
+        if set(bg.keys()) != {"entry", "every"} or not valid_rel(bg["entry"], ".ts"):
+            raise SystemExit(f"{name}: invalid background task: {bg}")
+        m = interval_re.match(bg["every"])
+        if not m:
+            raise SystemExit(f"{name}: invalid background interval: {bg['every']}")
+        secs = int(m.group(1)) * {"s": 1, "m": 60, "h": 3600}[m.group(2)]
+        if not (1 <= secs <= 86400):
+            raise SystemExit(f"{name}: interval out of range: {bg['every']}")
+        entries.append(bg["entry"])
+
+    access = data.get("access", {})
+    unknown_access = set(access.keys()) - allowed_access_keys
+    if unknown_access:
+        raise SystemExit(f"{name}: unknown [access] keys: {sorted(unknown_access)}")
+    exec_list = access.get("exec", [])
+    for prog in exec_list:
+        if prog != "*" and (not prog or "/" in prog or "\\" in prog or any(c.isspace() for c in prog)):
+            raise SystemExit(f"{name}: invalid [access].exec entry: {prog!r}")
+    if access.get("inherit_permissions") and not exec_list:
+        raise SystemExit(f"{name}: inherit_permissions requires exec")
+
+    for rel in sorted(set(entries)):
+        full = os.path.join(ext_dir, rel)
+        if not os.path.isfile(full):
+            raise SystemExit(f"{name}: missing entry file {rel}")
+        with open(full, "r", encoding="utf-8") as f:
+            src = f.read()
+        if dyn_import_re.search(src):
+            raise SystemExit(f"{name}/{rel}: dynamic import() is disallowed")
+        imports = import_re.findall(src)
+        bad_imports = [imp for imp in imports if imp != "@bip/api"]
+        if bad_imports:
+            raise SystemExit(f"{name}/{rel}: extensions may import ONLY @bip/api, found {bad_imports}")
+
+print("Validated first-party extensions: ai-usage, amp (manifests + @bip/api-only imports)")
+PY
+}
+
+validate_demo() {
+  ./scripts/demo --prepare-only
+  BIP_CONFIG_DIR="$repo_root/target/demo-profile/config" \
+    BIP_DATA_DIR="$repo_root/target/demo-profile/data" \
+    cargo run -q -p bip-cli -- config check
+}
+
+run_step "check-boundaries" ./scripts/check-boundaries
+run_step "cargo test --workspace" cargo test --workspace
+run_step "nsh check" ./scripts/nsh check
+
+for suite in tests/*.test.tsx; do
+  [ -f "$suite" ] || continue
+  run_step "nsh test $(basename "$suite")" ./scripts/nsh test "$suite"
+done
+
+run_step "demo --prepare-only + config check" validate_demo
+run_step "extensions manifest & @bip/api validation" validate_extensions
+
+printf '\n%-8s %-44s %8s\n' "STATUS" "CHECK" "TIME"
+printf '%-8s %-44s %8s\n' "--------" "--------------------------------------------" "--------"
+while IFS=$(printf '\t') read -r status label elapsed; do
+  printf '%-8s %-44s %8s\n' "$status" "$label" "$elapsed"
+done < "$results_file"
+
+if [ "$overall_fail" -ne 0 ]; then
+  printf '\nPROVE FAILED: one or more checks did not pass.\n' >&2
+  exit 1
+fi
+
+printf '\nPROVE PASSED: all %s checks succeeded.\n' "$step_num"

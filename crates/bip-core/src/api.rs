@@ -20,6 +20,7 @@ pub enum Event {
     Files,
     Audio,
     Copied,
+    Updates,
     Level {
         channel: String,
         percent: u8,
@@ -134,6 +135,30 @@ enum Request {
         text: String,
         #[serde(default)]
         paste: bool,
+    },
+    #[serde(rename = "updates.status")]
+    UpdatesStatus {},
+    #[serde(rename = "updates.check")]
+    UpdatesCheck {
+        #[serde(default)]
+        force: bool,
+        #[serde(default)]
+        manifest: Option<String>,
+        #[serde(default)]
+        current_version: Option<String>,
+    },
+    #[serde(rename = "updates.restart")]
+    UpdatesRestart {
+        #[serde(default)]
+        force: bool,
+        #[serde(default)]
+        palette_visible: bool,
+        #[serde(default)]
+        active_script_count: usize,
+        #[serde(default)]
+        keep_awake: Option<crate::updater::KeepAwakeSnapshot>,
+        #[serde(default)]
+        mixer: Option<crate::updater::MixerSnapshot>,
     },
 }
 
@@ -251,9 +276,134 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
             Request::ClipboardWrite { text, paste } => {
                 return Ok(json!(k.write_text(text, paste)?));
             }
+            Request::UpdatesStatus {} => {
+                let manager = crate::updater::for_data(&k.data);
+                return Ok(updates_status_json(k, &manager));
+            }
+            Request::UpdatesCheck {
+                force,
+                manifest,
+                current_version,
+            } => {
+                let manager = crate::updater::for_data(&k.data);
+                let settings = k.current_settings();
+                let mode = settings.updates_mode();
+                let interval_hours = settings.updates_check_interval_hours();
+                let now_epoch = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                if !force && mode == "off" {
+                    return Ok(json!({
+                        "skipped": true,
+                        "reason": "off",
+                        "status": updates_status_json(k, &manager),
+                    }));
+                }
+                if !force && !manager.is_check_due(now_epoch, interval_hours) {
+                    return Ok(json!({
+                        "skipped": true,
+                        "reason": "not_due",
+                        "status": updates_status_json(k, &manager),
+                    }));
+                }
+                if let Some(manifest_json) = manifest {
+                    let current = current_version
+                        .as_deref()
+                        .unwrap_or(env!("CARGO_PKG_VERSION"));
+                    manager.apply_manifest(current, &manifest_json)?;
+                } else {
+                    manager.set_checking();
+                }
+                k.emit(Event::Updates);
+                return Ok(json!({
+                    "skipped": false,
+                    "status": updates_status_json(k, &manager),
+                }));
+            }
+            Request::UpdatesRestart {
+                force,
+                palette_visible,
+                active_script_count,
+                keep_awake,
+                mixer,
+            } => {
+                let manager = crate::updater::for_data(&k.data);
+                let cleaning_active = k.cleaning.status().active;
+                if cleaning_active {
+                    return Err("Cannot restart for update while Cleaning Mode is active".into());
+                }
+                if !force {
+                    if !crate::updater::QuietMomentPolicy::can_auto_install(
+                        palette_visible,
+                        cleaning_active,
+                        active_script_count,
+                    ) {
+                        return Err("Update restart deferred until a quiet moment".into());
+                    }
+                    if !matches!(
+                        manager.status(),
+                        crate::updater::UpdateState::ReadyToRestart { .. }
+                    ) {
+                        return Err("No verified update is ready to restart".into());
+                    }
+                }
+                let mixer_snapshot = match mixer {
+                    Some(snapshot) => Some(snapshot),
+                    None if k.mixer.adjusted().unwrap_or(false) => {
+                        k.mixer.snapshot().ok().map(|s| crate::updater::MixerSnapshot {
+                            output_id: s.selected,
+                            apps: s
+                                .apps
+                                .into_iter()
+                                .filter(|a| a.tapped || a.muted || a.volume != 100)
+                                .map(|a| crate::updater::MixerAppSnapshot {
+                                    id: a.id,
+                                    bundle: a.bundle,
+                                    volume: a.volume,
+                                    muted: a.muted,
+                                })
+                                .collect(),
+                        })
+                    }
+                    None => None,
+                };
+                let snapshot = manager.prepare_restart(keep_awake, mixer_snapshot)?;
+                k.emit(Event::Updates);
+                return Ok(json!({
+                    "ready": true,
+                    "restartState": snapshot,
+                    "status": updates_status_json(k, &manager),
+                }));
+            }
         },
     }
     Ok(Value::Null)
+}
+
+fn updates_status_json<P: Platform>(
+    k: &Kernel<P>,
+    manager: &crate::updater::UpdateManager,
+) -> Value {
+    let settings = k.current_settings();
+    let mode = settings.updates_mode();
+    let feed_url = settings.updates_feed_url();
+    let interval_hours = settings.updates_check_interval_hours();
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let check_due = mode != "off" && manager.is_check_due(now_epoch, interval_hours);
+    json!({
+        "mode": mode,
+        "feedUrl": feed_url,
+        "checkIntervalHours": interval_hours,
+        "currentVersion": env!("CARGO_PKG_VERSION"),
+        "lastCheckedEpoch": manager.last_checked_epoch(),
+        "checkDue": check_due,
+        "state": manager.status(),
+        "hasRestartSnapshot": manager.has_restart_snapshot(),
+    })
 }
 
 fn command_event(
@@ -358,6 +508,7 @@ mod tests {
             json!({"method": "shelf.list"}),
             json!({"method": "cleaning", "action": "status"}),
             json!({"method": "calc.history", "query": ""}),
+            json!({"method": "updates.status"}),
             json!({"method": "desktop.pointer"}),
         ];
         for req in cases {
@@ -366,10 +517,117 @@ mod tests {
             // For idempotent queries, assert exact byte-for-byte JSON equality across transports.
             if matches!(
                 req["method"].as_str(),
-                Some("config.schema" | "config.check" | "island.list" | "shelf.list" | "cleaning" | "calc.history")
+                Some("config.schema" | "config.check" | "island.list" | "shelf.list" | "cleaning" | "calc.history" | "updates.status")
             ) {
                 assert_eq!(via_socket, direct, "transport mismatch for {req}");
             }
         }
+    }
+
+    #[test]
+    fn updates_rpc_check_and_restart_work_over_both_transports() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let data = dir.path().join("data");
+        let kernel: &'static Kernel<bip_platform::Mac> = Box::leak(Box::new(
+            Kernel::open(bip_platform::Mac, config, data.clone()).unwrap(),
+        ));
+        let _server = ipc::serve(&bip_platform::Mac, &data, move |req| dispatch(kernel, req))
+            .unwrap();
+
+        let status = ipc::call(&bip_platform::Mac, &data, &json!({"method": "updates.status"}))
+            .unwrap();
+        assert_eq!(status["mode"], "ask");
+        assert_eq!(status["checkIntervalHours"], 24);
+        assert_eq!(status["state"]["state"], "idle");
+
+        let sha = crate::updater::sha256_hex(b"archive-bytes");
+        let manifest = json!({
+            "version": "9.9.9",
+            "published_at": "2026-12-25T10:00:00Z",
+            "notes": "Release 9.9.9",
+            "macos_arm64": {
+                "url": "https://github.com/frixaco/bip/releases/download/v9.9.9/Bip-macos-arm64.tar.gz",
+                "sha256": sha,
+                "signature": "sig-arm64"
+            },
+            "macos_x64": {
+                "url": "https://github.com/frixaco/bip/releases/download/v9.9.9/Bip-macos-x64.tar.gz",
+                "sha256": sha,
+                "signature": "sig-x64"
+            },
+            "windows_x64": {
+                "url": "https://github.com/frixaco/bip/releases/download/v9.9.9/Bip-windows-x64.zip",
+                "sha256": sha,
+                "signature": "sig-win"
+            }
+        })
+        .to_string();
+
+        let checked = ipc::call(
+            &bip_platform::Mac,
+            &data,
+            &json!({
+                "method": "updates.check",
+                "force": true,
+                "manifest": manifest,
+                "current_version": "0.1.0"
+            }),
+        )
+        .unwrap();
+        assert_eq!(checked["skipped"], false);
+        assert_eq!(checked["status"]["state"]["state"], "available");
+        assert_eq!(checked["status"]["state"]["data"]["version"], "9.9.9");
+
+        // Quiet-moment restart fails before download is verified
+        let err = dispatch(kernel, json!({"method": "updates.restart"})).unwrap_err();
+        assert!(err.contains("No verified update"), "{err}");
+
+        // Mark downloaded, then verify quiet-moment gating rejects visible palette
+        let mgr = crate::updater::for_data(&data);
+        mgr.mark_downloaded(data.join("Bip-9.9.9.tar.gz"), &sha)
+            .unwrap();
+        let deferred = dispatch(
+            kernel,
+            json!({"method": "updates.restart", "palette_visible": true}),
+        )
+        .unwrap_err();
+        assert!(deferred.contains("quiet moment"), "{deferred}");
+
+        // Quiet moment succeeds and persists Keep Awake & Mixer snapshot
+        let restarted = ipc::call(
+            &bip_platform::Mac,
+            &data,
+            &json!({
+                "method": "updates.restart",
+                "palette_visible": false,
+                "active_script_count": 0,
+                "keep_awake": {
+                    "active": true,
+                    "manual": true,
+                    "untilEpoch": 1800000000,
+                    "displayMaySleep": true,
+                    "lidClosed": false,
+                    "suppressed": false
+                },
+                "mixer": {
+                    "outputId": 7,
+                    "apps": [{
+                        "id": "com.spotify.client",
+                        "bundle": "com.spotify.client",
+                        "volume": 135,
+                        "muted": false
+                    }]
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(restarted["ready"], true);
+        assert_eq!(restarted["restartState"]["version"], "9.9.9");
+        assert_eq!(restarted["status"]["hasRestartSnapshot"], true);
+
+        let restored = mgr.take_restart_snapshot().unwrap().unwrap();
+        assert_eq!(restored.keep_awake.unwrap().until_epoch, Some(1800000000));
+        assert_eq!(restored.mixer.unwrap().apps[0].volume, 135);
     }
 }

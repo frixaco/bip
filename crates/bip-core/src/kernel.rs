@@ -50,10 +50,45 @@ pub struct Kernel<P: Platform> {
     icons: RwLock<HashMap<PathBuf, Option<String>>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct HotkeyConflict {
+    pub action: String,
+    pub chord: String,
+    pub reason: String,
+}
+
+pub fn parse_hotkey_conflicts(
+    bindings: &std::collections::BTreeMap<String, String>,
+    warnings: &[String],
+) -> Vec<HotkeyConflict> {
+    warnings
+        .iter()
+        .filter_map(|warning| {
+            let (chord, reason) = warning.split_once(": ")?;
+            let action = bindings
+                .get(chord)
+                .or_else(|| {
+                    bindings
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(chord))
+                        .map(|(_, v)| v)
+                })
+                .cloned()
+                .unwrap_or_default();
+            Some(HotkeyConflict {
+                action,
+                chord: chord.to_owned(),
+                reason: reason.to_owned(),
+            })
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct Registration {
     apps_watched: bool,
     warnings: Vec<String>,
+    hotkey_conflicts: Vec<HotkeyConflict>,
     shortcut_error: Option<String>,
     needs_accessibility: bool,
     media_keys: Option<Box<dyn Send>>,
@@ -236,10 +271,11 @@ impl<P: Platform> Kernel<P> {
             .filter(|(_, cmd)| cmd.as_str() == "bip.toggle")
             .map(|(k, _)| format!("{k}: "))
             .collect();
-        let mut warnings = self.platform.bind(bindings, move |command| {
+        let mut warnings = self.platform.bind(bindings.clone(), move |command| {
             self.platform.remember_target();
             self.emit(Event::Hotkey { id: command })
         });
+        let hotkey_conflicts = parse_hotkey_conflicts(&bindings, &warnings);
         let shortcut_error = warnings
             .iter()
             .find(|w| toggle_keys.iter().any(|prefix| w.starts_with(prefix)))
@@ -259,6 +295,7 @@ impl<P: Platform> Kernel<P> {
         let enabled = current.island_media_keys();
         registration.switcher_error = switcher_error;
         registration.warnings = warnings;
+        registration.hotkey_conflicts = hotkey_conflicts;
         registration.shortcut_error = shortcut_error;
         registration.needs_accessibility = enabled && !self.platform.full_access();
         registration.media_key_error = None;
@@ -366,6 +403,7 @@ impl<P: Platform> Kernel<P> {
         json!({
             "values": &c.settings, "sites": sites, "sources": sources, "warning": warning,
             "files": c.files.is_some(), "bindings": registration.warnings,
+            "hotkeyConflicts": registration.hotkey_conflicts,
             "shortcutError": registration.shortcut_error, "currency": c.calc.currency,
             "needsAccessibility": registration.needs_accessibility,
             "mediaKeyError": registration.media_key_error,
@@ -802,6 +840,10 @@ impl<P: Platform> Kernel<P> {
     pub fn pointer_location(&self) -> Option<(f64, f64)> {
         self.platform.pointer_location()
     }
+
+    pub fn hotkey_conflicts(&self) -> Vec<HotkeyConflict> {
+        self.diagnostics.lock().unwrap().hotkey_conflicts.clone()
+    }
 }
 
 /// Return the index of the display (`[x, y, width, height]` in top-left display points)
@@ -869,5 +911,34 @@ mod tests {
         assert_eq!(display_containing_point(&displays, (3432.0, 500.0)), None);
         assert_eq!(display_containing_point(&displays, (f64::NAN, 10.0)), None);
         assert_eq!(display_containing_point(&[], (10.0, 10.0)), None);
+    }
+
+    #[test]
+    fn parse_hotkey_conflicts_maps_bindings_and_ignores_unstructured_messages() {
+        let bindings = std::collections::BTreeMap::from([
+            ("cmd+space".to_string(), "bip.toggle".to_string()),
+            ("cmd+shift+c".to_string(), "clipboard.history".to_string()),
+        ]);
+        let warnings = vec![
+            "cmd+space: already in use by another app or system shortcut".to_string(),
+            "CMD+SHIFT+C: duplicate hotkey".to_string(),
+            "unstructured watcher warning".to_string(),
+        ];
+        let conflicts = parse_hotkey_conflicts(&bindings, &warnings);
+        assert_eq!(
+            conflicts,
+            vec![
+                HotkeyConflict {
+                    action: "bip.toggle".into(),
+                    chord: "cmd+space".into(),
+                    reason: "already in use by another app or system shortcut".into(),
+                },
+                HotkeyConflict {
+                    action: "clipboard.history".into(),
+                    chord: "CMD+SHIFT+C".into(),
+                    reason: "duplicate hotkey".into(),
+                },
+            ]
+        );
     }
 }

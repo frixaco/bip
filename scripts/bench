@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run Bip's isolated release-mode performance benchmark suite and check docs/DESIGN.md budgets.
+set -eu
+
+repo_root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo_root"
+
+exec cargo run --release --example bench -p bip-core -- "$@"

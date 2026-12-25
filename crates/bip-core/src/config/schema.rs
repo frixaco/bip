@@ -17,6 +17,7 @@ enum Rule {
     Duration,
     Bytes,
     Percent,
+    IntRange(i64, i64),
     Currency,
     HttpsUrl,
     HttpsUrlTemplate,
@@ -139,6 +140,14 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
         ],
     ),
     ("sounds", &[("agents", Bool)]),
+    (
+        "updates",
+        &[
+            ("mode", Choice(&["install", "ask", "off"])),
+            ("feed_url", HttpsUrl),
+            ("check_interval_hours", IntRange(1, 168)),
+        ],
+    ),
 ];
 
 pub fn schema() -> Json {
@@ -174,6 +183,7 @@ impl Rule {
             Duration => json!({"type": "string", "pattern": "^[0-9]+(ms|s|m|h|d)$"}),
             Bytes => json!({"type": "string", "pattern": "^[0-9]+[KMG]?B$"}),
             Percent => json!({"type": "integer", "minimum": 0, "maximum": 100}),
+            IntRange(min, max) => json!({"type": "integer", "minimum": min, "maximum": max}),
             Currency => json!({"type": "string", "pattern": "^[a-zA-Z]{3}$"}),
             HttpsUrl => json!({"type": "string", "format": "uri", "pattern": "^https://\\S+$"}),
             HttpsUrlTemplate => json!({"type": "string", "pattern": "^https://\\S+$"}),
@@ -202,6 +212,7 @@ impl Rule {
             Duration => "a duration such as 30s",
             Bytes => "a size in B, KB, MB or GB",
             Percent => "an integer from 0 to 100",
+            IntRange(min, max) => return format!("an integer from {min} to {max}"),
             Currency => "a three-letter currency code",
             HttpsUrl => "an https:// URL",
             HttpsUrlTemplate => "an https:// URL (optionally containing {date})",
@@ -237,6 +248,9 @@ impl Rule {
             Duration => parse_duration_ms(text).is_some(),
             Bytes => parse_bytes(text).is_some(),
             Percent => item.as_integer().is_some_and(|n| (0..=100).contains(&n)),
+            IntRange(min, max) => item
+                .as_integer()
+                .is_some_and(|n| (*min..=*max).contains(&n)),
             Currency => text.len() == 3 && text.bytes().all(|b| b.is_ascii_alphabetic()),
             HttpsUrl => valid_https_url(text),
             HttpsUrlTemplate => {

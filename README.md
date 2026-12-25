@@ -4,7 +4,7 @@ Bip is a personal tool. I build it for my own daily use first and publish it so 
 
 It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You open it with a hotkey and type a few letters to launch an app, find a file, do some math, paste from clipboard history or run one of your scripts. Around the launcher it brings the small tools people (mostly, devs) usually install one by one: keep awake, a per-app volume mixer, cleaning mode, an app switcher and a dynamic island. You extend it with widgets written in TSX that change on screen as you save the file.
 
-`main` has the macOS Apple silicon kernel (M1–M4 core functionality) with the locked **V5 Clean Pass** visual design being rolled out across `theme.json`, `src/ui/`, and all surfaces. See [TODO.md](TODO.md) for the UI-first roadmap and remaining gaps.
+`main` ships the complete macOS Apple silicon kernel (M1–M4) with the locked **V5 Clean Pass** visual system (`UI-01`–`UI-08`), first-party `@bip/api` extensions (`ai-usage`, `amp`), auto-updater core, and `scripts/prove` / `scripts/bench` verification. See [TODO.md](TODO.md) for remaining hardware/VM checks and Windows/Linux milestones.
 
 ## Build and run on macOS
 
@@ -127,7 +127,7 @@ Snippet expansion and window management are possible later, after M4.
 
 ## Roadmap
 
-Core macOS kernel features (M1–M4) are implemented on `main` behind a minimal wireframe UI. Next up is designing Bip's visual system (`UI-01`–`UI-08`), closing remaining macOS gaps (extension `[access]` + full `@bip/api`, auto-updates, hardware/VM benchmarks), then porting to Windows (`M5`) and Linux (`M6`). See [TODO.md](TODO.md) for the full task list.
+The full macOS M1–M4 feature set and V5 Clean Pass UI (`UI-01`–`UI-08`) are implemented on `main` (verified by `scripts/prove` and `scripts/bench`). Next up are live hardware/VM verification (`G-4`, `M1-42`, `M4-34`), notarized release publishing (`M2-40`), daily-driver cutover (`M4-58`), then porting to Windows (`M5`) and Linux (`M6`). See [TODO.md](TODO.md) for the full task list.
 
 Once the whole design is built, I plan to keep extending bip into a broader all-in-one tool.
 

@@ -7,6 +7,11 @@ use std::{collections::BTreeMap, time::Duration};
 use toml_edit::DocumentMut;
 
 pub const ISLAND_MODULES: &[&str] = &["ai_limits", "servers", "shelf"];
+pub const DEFAULT_UPDATE_FEED_URL: &str =
+    "https://github.com/frixaco/bip/releases/latest/download/manifest.json";
+pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
+pub const MIN_UPDATE_CHECK_INTERVAL_HOURS: u32 = 1;
+pub const MAX_UPDATE_CHECK_INTERVAL_HOURS: u32 = 168;
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
@@ -53,6 +58,8 @@ pub struct Settings {
     pub island: IslandSettings,
     #[serde(skip_serializing_if = "is_default")]
     pub sounds: SoundsSettings,
+    #[serde(skip_serializing_if = "is_default")]
+    pub updates: UpdatesSettings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -225,6 +232,17 @@ pub struct SoundsSettings {
     pub agents: Option<bool>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatesSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feed_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_interval_hours: Option<u32>,
+}
+
 impl Settings {
     pub fn from_doc(doc: &DocumentMut) -> Result<Self, String> {
         toml_edit::de::from_document(doc.clone()).map_err(|e| e.to_string())
@@ -361,5 +379,26 @@ impl Settings {
             .confirm
             .as_ref()
             .map_or(default_confirm, |list| list.iter().any(|v| v == target))
+    }
+
+    pub fn updates_mode(&self) -> &str {
+        self.updates.mode.as_deref().unwrap_or("ask")
+    }
+
+    pub fn updates_feed_url(&self) -> &str {
+        self.updates
+            .feed_url
+            .as_deref()
+            .unwrap_or(DEFAULT_UPDATE_FEED_URL)
+    }
+
+    pub fn updates_check_interval_hours(&self) -> u32 {
+        self.updates
+            .check_interval_hours
+            .unwrap_or(DEFAULT_UPDATE_CHECK_INTERVAL_HOURS)
+            .clamp(
+                MIN_UPDATE_CHECK_INTERVAL_HOURS,
+                MAX_UPDATE_CHECK_INTERVAL_HOURS,
+            )
     }
 }

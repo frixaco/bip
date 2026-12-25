@@ -1,0 +1,19 @@
+name = "amp"
+title = "Amp"
+api = "1"
+
+[[command]]
+id = "show"
+title = "Amp Threads"
+mode = "view"
+entry = "src/index.tsx"
+
+[[widget]]
+id = "threads"
+entry = "src/index.tsx"
+surfaces = ["launcher", "island"]
+
+[access]
+exec = ["amp"]
+net = ["ampcode.com", "api.ampcode.com"]
+secrets = true

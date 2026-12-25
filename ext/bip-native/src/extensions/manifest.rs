@@ -189,24 +189,45 @@ pub(super) fn read_access(root: &Path, name: &str) -> Result<Access, String> {
     Ok(manifest(&dir, name)?.access)
 }
 
+/// Safely remove only `<root>/<name>`, refusing invalid slugs and symlinks.
+pub(super) fn remove_dir(root: &Path, name: &str) -> Result<(), String> {
+    if !slug(name) {
+        return Err("Invalid extension name".into());
+    }
+    let root = Dir::open_ambient_dir(root, ambient_authority()).map_err(|e| e.to_string())?;
+    let meta = root
+        .symlink_metadata(name)
+        .map_err(|_| "Extension folder unavailable".to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Refusing to remove non-directory or symlinked extension folder".into());
+    }
+    root.remove_dir_all(name).map_err(|e| e.to_string())
+}
+
 fn info(
     name: &str,
     dir: &Dir,
     approved_check: &impl Fn(&str, &Access) -> bool,
 ) -> ExtensionInfo {
+    let current = status(name);
     let mut row = ExtensionInfo {
         name: name.into(),
         title: name.into(),
+        running: current.running(),
+        active_views: current.active_views,
+        last_used_ms: current.last_used_ms,
+        calls: current.calls,
+        heap_limit_mb: super::EXTENSION_HEAP_LIMIT_MB,
+        logs: current.logs.iter().cloned().collect(),
         ..Default::default()
     };
     match manifest(dir, name) {
         Ok(manifest) => {
-            let status = status(name);
             let approved = manifest.access.is_empty() || approved_check(name, &manifest.access);
             row.approved = approved;
             row.permissions = manifest.access.describe();
-            row.enabled = approved && !status.disabled;
-            row.error = status.error;
+            row.enabled = approved && !current.disabled;
+            row.error = current.error;
             row.title = manifest.title;
             row.search = manifest.search.is_some();
             row.background = manifest

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#23252b"/>
+      <stop offset="100%" stop-color="#111216"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="512" y1="64" x2="512" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="45%" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.45"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="320" y1="240" x2="720" y2="784" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="44%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- macOS squircle base -->
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bg)"/>
+  <rect x="70" y="70" width="884" height="884" rx="202" stroke="url(#rim)" stroke-width="12"/>
+
+  <!-- Subtle warm ambient lens glow -->
+  <circle cx="512" cy="500" r="340" fill="url(#glow)"/>
+
+  <!-- Precision circular lens ring -->
+  <circle cx="512" cy="512" r="276" stroke="#ffffff" stroke-opacity="0.11" stroke-width="26"/>
+  <path d="M512 236 A276 276 0 1 1 258 620" stroke="url(#amber)" stroke-width="34" stroke-linecap="round"/>
+
+  <!-- Geometric Bip lightning-command glyph -->
+  <path d="M548 332 L396 534 H514 L476 692 L628 490 H510 Z" fill="url(#amber)" stroke="#111216" stroke-opacity="0.16" stroke-width="8" stroke-linejoin="round"/>
+</svg>

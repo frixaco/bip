@@ -3,7 +3,7 @@ import { Button } from "nsh/base";
 import { Extensions, ExtensionSurface, type ExtensionCommand, type ExtensionInfo, type ResultRow } from "bip-native";
 import { commands } from "../../state/commands";
 import { guests, message, profile } from "../../state/profile";
-import { Chip, Control, Icon, Toggle, type IconName } from "../../ui";
+import { Chip, Control, DialogBox, Icon, IconButton, Toggle, type IconName } from "../../ui";
 import { cardSurface } from "../../ui/tokens";
 
 // One timer per manifest entry, independent of the number of visible widgets.
@@ -83,6 +83,20 @@ function contributions(row: ExtensionInfo) {
   ].filter(Boolean).join(" · ");
 }
 
+function telemetrySummary(row: ExtensionInfo) {
+  const calls = row.calls ?? 0;
+  const heapLimitMb = row.heapLimitMb ?? 256;
+  const activeViews = row.activeViews ?? 0;
+  const parts = [
+    `${calls} ${calls === 1 ? "call" : "calls"}`,
+    `${heapLimitMb} MB limit`,
+  ];
+  if (activeViews > 0) {
+    parts.push(`${activeViews} ${activeViews === 1 ? "view" : "views"}`);
+  }
+  return parts.join(" · ");
+}
+
 function diagnostic(error: unknown) {
   return String(error).replace(/^(Error: )+/, "");
 }
@@ -128,11 +142,17 @@ export function ManageExtensions(p: {
   const pending = signal(false);
   const running = signal("");
   const failure = signal("");
+  const expandedLogs = signal<Record<string, boolean>>({});
+  const removing = signal<ExtensionInfo>();
   const busy = () => pending() || catalog.loading() || !!running();
   const error = () => failure() || (catalog.error() ? `Couldn’t read extensions: ${diagnostic(catalog.error())}` : "");
   const blocked = () => busy() || !!error();
   let disposed = false;
   cleanup(() => { disposed = true; });
+
+  function toggleLogs(name: string) {
+    expandedLogs.update(prev => ({ ...prev, [name]: !prev[name] }));
+  }
 
   async function open(command: ExtensionCommand) {
     if (blocked()) return;
@@ -187,6 +207,26 @@ export function ManageExtensions(p: {
     }
   }
 
+  async function confirmRemove() {
+    const target = removing();
+    if (!target || busy()) return;
+    pending.set(true);
+    failure.set("");
+    try {
+      await Extensions.remove(target.name);
+      removing.set(undefined);
+      await p.onChange?.();
+      if (!disposed) catalog.refetch();
+    } catch (e) {
+      if (!disposed) {
+        removing.set(undefined);
+        failure.set(`Couldn’t remove extension: ${diagnostic(e)}`);
+      }
+    } finally {
+      if (!disposed) pending.set(false);
+    }
+  }
+
   return (
     <View class="flex-1" testID="manage-extensions">
       <View class="flex-row items-center px-4 py-2.5 gap-2 border-b border-divider">
@@ -208,7 +248,7 @@ export function ManageExtensions(p: {
         accessibilityLabel="Extensions"
         each={catalog() ?? []}
         keyExtractor={row => row.name}
-        estimatedItemSize={96}
+        estimatedItemSize={124}
         class="flex-1"
         contentClass="p-4 gap-3"
         empty={
@@ -224,6 +264,9 @@ export function ManageExtensions(p: {
       >
         {row => {
           const details = computed(() => contributions(row()));
+          const logs = computed(() => row().logs ?? []);
+          const logsOpen = computed(() => !!expandedLogs()[row().name]);
+          const engineRunning = computed(() => Boolean(row().running));
           const statusChip = computed(() => {
             if (!details()) return { label: "Unavailable", icon: "alert" as IconName, tone: "destructive" as const };
             if (!row().approved) return { label: "Needs Approval", icon: "lock" as IconName, tone: "primary" as const };
@@ -259,8 +302,8 @@ export function ManageExtensions(p: {
                   </Text>
                 </View>
 
-                <If when={details()}>
-                  <View class="flex-row items-center gap-2">
+                <View class="flex-row items-center gap-2">
+                  <If when={details()}>
                     <If
                       when={!row().approved}
                       else={
@@ -297,9 +340,73 @@ export function ManageExtensions(p: {
                         press={() => void changeAccess(row(), true)}
                       />
                     </If>
-                  </View>
-                </If>
+                  </If>
+
+                  <If when={row().name}>
+                    <IconButton
+                      id={`remove-${row().name}`}
+                      icon="trash"
+                      size={14}
+                      tone="destructive"
+                      label={`Remove ${row().title}`}
+                      disabled={blocked()}
+                      press={() => removing.set(row())}
+                    />
+                  </If>
+                </View>
               </View>
+
+              <If when={row().name}>
+                <View class="flex-row items-center justify-between gap-2 pt-1.5 border-t border-divider">
+                  <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                    <Chip
+                      id={`runtime-${row().name}`}
+                      label={engineRunning() ? "Running" : "Idle"}
+                      icon={engineRunning() ? "play" : "stop"}
+                      tone={engineRunning() ? "primary" : "muted"}
+                    />
+                    <Text testID={`metrics-${row().name}`} class="text-[11px] text-muted-foreground line-clamp-1">
+                      {telemetrySummary(row())}
+                    </Text>
+                  </View>
+
+                  <Button
+                    testID={`logs-toggle-${row().name}`}
+                    accessibilityLabel={`${logsOpen() ? "Hide" : "Show"} logs for ${row().title}`}
+                    expanded={logsOpen()}
+                    onPress={() => toggleLogs(row().name)}
+                    class="h-6 px-2 rounded-[7px] bg-secondary border border-divider hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1"
+                  >
+                    <Icon name={logsOpen() ? "chevron-down" : "chevron-right"} size={11} tone="muted" />
+                    <Text class="text-[11px] text-secondary-foreground">
+                      {logs().length > 0 ? `Logs (${logs().length})` : "Logs"}
+                    </Text>
+                  </Button>
+                </View>
+              </If>
+
+              <If when={logsOpen()}>
+                <View
+                  testID={`logs-drawer-${row().name}`}
+                  class="px-2.5 py-2 rounded-[8px] bg-secondary border border-divider gap-1"
+                >
+                  <If
+                    when={logs().length > 0}
+                    else={<Text class="text-[11px] text-muted-foreground">No runtime logs yet</Text>}
+                  >
+                    <Each of={logs()}>
+                      {(line, idx) => (
+                        <Text
+                          testID={`log-line-${row().name}-${idx()}`}
+                          class="text-[11px] text-secondary-foreground select-text"
+                        >
+                          {line()}
+                        </Text>
+                      )}
+                    </Each>
+                  </If>
+                </View>
+              </If>
 
               <If when={row().permissions.length}>
                 <View testID={`permissions-${row().name}`} class="flex-row flex-wrap items-center gap-1.5">
@@ -356,6 +463,33 @@ export function ManageExtensions(p: {
           );
         }}
       </List>
+
+      <DialogBox
+        id="remove-extension-dialog"
+        open={!!removing()}
+        title={`Remove ${removing()?.title ?? "extension"}?`}
+        description={`This permanently deletes "${removing()?.name ?? ""}" from your extensions folder, stops its runtime, and revokes its permissions.`}
+        destructive
+        onClose={() => removing.set(undefined)}
+        actions={
+          <>
+            <Control
+              id="remove-extension-cancel"
+              label="Cancel"
+              press={() => removing.set(undefined)}
+            />
+            <Button
+              testID="remove-extension-confirm"
+              accessibilityLabel={`Confirm remove ${removing()?.title ?? "extension"}`}
+              disabled={busy()}
+              onPress={() => void confirmRemove()}
+              class="h-7 px-2.5 rounded-[8px] border border-destructive bg-secondary hover:bg-accent focus-visible:bg-accent items-center justify-center disabled:opacity-50"
+            >
+              <Text class="text-[12px] font-medium text-destructive">Remove</Text>
+            </Button>
+          </>
+        }
+      />
     </View>
   );
 }

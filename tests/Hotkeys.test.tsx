@@ -1,5 +1,13 @@
 import { expect, open, test } from "nsh/test";
 import { Bip } from "bip-native";
+import { actions } from "../src/state/commands";
+import {
+  canonicalChord,
+  claimedChords,
+  hotkeyConflicts,
+  isClaimedByGlobalHotkey,
+  suppressConflictingActions,
+} from "../src/state/hotkeys";
 
 test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashing, and toggle Clipboard History with previews", async () => {
   const toggledApps: string[] = [];
@@ -89,4 +97,120 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
   // 6. Firing bip.toggle reopens the palette cleanly.
   await Bip.request({ method: "run", id: "bip.toggle" });
   await app.waitUntil(() => app.window("main").state()?.visible === true);
+});
+
+test("hotkey registration conflicts are reported in Settings and Palette and structured via hotkeyConflicts()", async () => {
+  const conflictMessage = "cmd+space: already in use by another app or system shortcut";
+  const clipConflictMessage = "cmd+shift+c: already in use by another app or system shortcut";
+  const structuredConflicts = [
+    { action: "bip.toggle", chord: "cmd+space", reason: "already in use by another app or system shortcut" },
+    { action: "clipboard.history", chord: "cmd+shift+c", reason: "already in use by another app or system shortcut" },
+  ];
+
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": {
+          values: {
+            hotkeys: {
+              "cmd+space": "bip.toggle",
+              "cmd+shift+c": "clipboard.history",
+            },
+          },
+          sources: {},
+          bindings: [conflictMessage, clipConflictMessage],
+          hotkeyConflicts: structuredConflicts,
+          shortcutError: conflictMessage,
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Suggestions");
+  // Palette toast surfaces the registration conflict.
+  await app.waitFor("id:palette-toast");
+  expect(app.texts()).toContain(conflictMessage);
+
+  // Settings Hotkeys pane shows the conflict alert with both conflicting chords.
+  await app.keyboard.press("mod+,");
+  await app.press("id:go-hotkeys");
+  await app.waitFor("id:hotkey-conflicts");
+  const texts = app.texts();
+  expect(texts).toContain("Shortcut registration conflict");
+  expect(texts).toContain(conflictMessage);
+  expect(texts).toContain(clipConflictMessage);
+
+  // State helper exposes structured conflicts cleanly and also parses legacy bindings strings.
+  expect(hotkeyConflicts({
+    hotkeyConflicts: structuredConflicts,
+    bindings: [conflictMessage],
+    shortcutError: conflictMessage,
+  })).toEqual(structuredConflicts);
+
+  expect(hotkeyConflicts({
+    bindings: [clipConflictMessage],
+    shortcutError: conflictMessage,
+    values: {
+      hotkeys: {
+        "cmd+space": "bip.toggle",
+        "cmd+shift+c": "clipboard.history",
+      },
+    },
+  })).toEqual(structuredConflicts);
+});
+
+test("global [hotkeys] claims suppress colliding ⌘K action shortcuts while keeping the actions in the panel", () => {
+  expect(canonicalChord("Command+Shift+KeyC")).toBe("shift+cmd+c");
+  expect(canonicalChord("shift+mod+c")).toBe("shift+cmd+c");
+  expect(canonicalChord("Opt + Mod + C")).toBe("alt+cmd+c");
+  expect(canonicalChord("cmd+shift+comma")).toBe("shift+cmd+,");
+  expect(canonicalChord("shift+mod+,")).toBe("shift+cmd+,");
+
+  const globalHotkeys = {
+    "cmd+space": "bip.toggle",
+    "cmd+shift+c": "clipboard.history",
+    "opt+cmd+c": "app:com.example.copytool",
+    "cmd+shift+comma": "bip.settings",
+    "alt+1": "app:com.superlogical.rex",
+  };
+
+  const claimed = claimedChords(globalHotkeys);
+  expect(claimed.has("cmd+space")).toBe(true);
+  expect(claimed.has("shift+cmd+c")).toBe(true);
+  expect(claimed.has("alt+cmd+c")).toBe(true);
+  expect(claimed.has("shift+cmd+,")).toBe(true);
+
+  expect(isClaimedByGlobalHotkey("shift+mod+c", globalHotkeys)).toBe(true);
+  expect(isClaimedByGlobalHotkey("alt+mod+c", globalHotkeys)).toBe(true);
+  expect(isClaimedByGlobalHotkey("shift+mod+,", globalHotkeys)).toBe(true);
+  expect(isClaimedByGlobalHotkey("mod+y", globalHotkeys)).toBe(false);
+  expect(isClaimedByGlobalHotkey(undefined, globalHotkeys)).toBe(false);
+
+  // Built-in action list: colliding shortcuts are cleared, while non-colliding shortcuts & all actions remain.
+  const baseActions = [
+    ...actions(["reveal", "open", "quick-look", "path", "assign", "trash"]),
+    { id: "copy-file", label: "Copy File", shortcut: "shift+mod+c" },
+    { id: "bundle", label: "Copy Bundle ID", shortcut: "shift+mod+c" },
+  ];
+
+  const suppressed = suppressConflictingActions(baseActions, globalHotkeys);
+  expect(suppressed.map(a => a.id)).toEqual(baseActions.map(a => a.id));
+
+  // Claimed chords (shift+mod+c, alt+mod+c, shift+mod+,) have shortcuts suppressed.
+  expect(suppressed.find(a => a.id === "copy-file")?.shortcut).toBeUndefined();
+  expect(suppressed.find(a => a.id === "bundle")?.shortcut).toBeUndefined();
+  expect(suppressed.find(a => a.id === "path")?.shortcut).toBeUndefined();
+  expect(suppressed.find(a => a.id === "assign")?.shortcut).toBeUndefined();
+
+  // Unclaimed chords (enter, mod+enter, mod+y, ctrl+x) stay intact.
+  expect(suppressed.find(a => a.id === "reveal")?.shortcut).toBe("enter");
+  expect(suppressed.find(a => a.id === "open")?.shortcut).toBe("mod+enter");
+  expect(suppressed.find(a => a.id === "quick-look")?.shortcut).toBe("mod+y");
+  expect(suppressed.find(a => a.id === "trash")?.shortcut).toBe("ctrl+x");
+
+  // With empty [hotkeys], all action shortcuts remain untouched.
+  const untouched = suppressConflictingActions(baseActions, {});
+  expect(untouched.find(a => a.id === "copy-file")?.shortcut).toBe("shift+mod+c");
+  expect(untouched.find(a => a.id === "path")?.shortcut).toBe("alt+mod+c");
 });

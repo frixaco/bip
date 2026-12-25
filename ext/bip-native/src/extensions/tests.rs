@@ -1,9 +1,20 @@
-use super::{Extensions, manifest, modules, runtime};
+use super::{
+    EXTENSION_HEAP_LIMIT_MB, Extensions, MAX_LOG_ENTRIES, manifest, modules, record_log, runtime,
+    status, tasks,
+};
 use bip_core::extensions::Access;
-use nsh_engine::{Bundle, EngineConfig};
+use nsh_engine::{Bundle, EngineConfig, Limits};
 use nsh_testing::Headless;
 use serde_json::{Value, json};
-use std::fs;
+use std::{
+    collections::BTreeMap,
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 const SAMPLE_MANIFEST: &str = r#"name = "fixture"
 title = "Fixture"
@@ -52,6 +63,7 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
     assert!(row.enabled);
     assert!(row.approved);
     assert!(row.permissions.is_empty());
+    assert_eq!(row.heap_limit_mb, EXTENSION_HEAP_LIMIT_MB);
     assert_eq!(row.commands[0].id, "ext:fixture/show");
     assert_eq!(row.launcher, ["fixture/count"]);
     assert_eq!(row.island, ["fixture/count"]);
@@ -87,7 +99,9 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
     );
     // Valid [access] table parses cleanly, lists permissions, stays disabled until approved,
     // and blocks loading source until approval is granted.
-    let privileged = format!("{manifest}\n[access]\nexec=['codex', 'agy']\nnet=['api.ampcode.com']\nsecrets=true");
+    let privileged = format!(
+        "{manifest}\n[access]\nexec=['codex', 'agy']\nnet=['api.ampcode.com']\nsecrets=true"
+    );
     let gated = scan(&privileged);
     assert!(gated.error.is_none());
     assert!(!gated.approved);
@@ -243,10 +257,28 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
             "bip.power.release",
             "bip.island.push",
             "bip.island.end",
+            "bip.fs.read_text",
+            "bip.fs.write_text",
+            "bip.fs.remove",
+            "bip.fs.list",
+            "bip.launcher.toast",
+            "bip.launcher.hud",
+            "bip.launcher.close",
+            "bip.launcher.push_view",
+            "bip.hotkeys.list",
+            "bip.audio.snapshot",
+            "bip.audio.set_app_volume",
+            "bip.audio.set_app_muted",
         ]
     );
     assert_eq!(access.granted.as_ref(), Some(&access.declared));
     assert!(access.allows_host("bip.set"));
+    assert!(access.allows_host("bip.fs.read_text"));
+    assert!(access.allows_host("bip.launcher.toast"));
+    assert!(access.allows_host("bip.hotkeys.list"));
+    assert!(access.allows_host("bip.audio.snapshot"));
+    assert!(!access.allows_host("bip.clipboard.read_text"));
+    assert!(!access.allows_host("bip.clipboard.write_text"));
     assert!(!access.allows_host("bip.exec"));
     assert!(!access.allows_host("bip.request"));
     assert!(!access.allows_host("bip.apps.launch"));
@@ -284,6 +316,8 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     assert!(p_access.allows_host("bip.secrets.get"));
     assert!(p_access.allows_host("bip.secrets.set"));
     assert!(p_access.allows_host("bip.secrets.remove"));
+    assert!(p_access.allows_host("bip.clipboard.read_text"));
+    assert!(p_access.allows_host("bip.clipboard.write_text"));
     assert!(p_access.allows_http("GET", "https://api.ampcode.com/v1/threads"));
     assert!(!p_access.allows_http("GET", "https://evil.example.org/"));
     assert!(!p_access.allows_clipboard());
@@ -316,6 +350,24 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
               const secret = await bip.secrets.get("token");
               await bip.secrets.remove("token");
               if (secret !== "ok") throw Error("secret");
+              await bip.fs.writeText("notes/info.txt", "hello-fs");
+              const content = await bip.fs.readText("notes/info.txt");
+              const entries = await bip.fs.list("notes");
+              await bip.fs.remove("notes/info.txt");
+              if (content !== "hello-fs" || entries.length !== 1) throw Error("fs");
+              await bip.clipboard.writeText("copied");
+              const clip = await bip.clipboard.readText();
+              if (clip !== "copied") throw Error("clip");
+              await bip.launcher.toast("Saved");
+              await bip.launcher.hud("Done", "All checks");
+              await bip.launcher.pushView("show");
+              await bip.launcher.close();
+              const keys = await bip.hotkeys.list();
+              if (keys[0]?.keys !== "cmd+space") throw Error("hotkeys");
+              const snap = await bip.audio.snapshot();
+              const vol = await bip.audio.setAppVolume("spotify", 120);
+              const muted = await bip.audio.setAppMuted("spotify", true);
+              if (snap.volume !== 50 || vol.volume !== 50 || muted.volume !== 50) throw Error("audio");
               result.set(name);
             } catch (e) { result.set(e.message); }
           }
@@ -329,12 +381,14 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
         &Access {
             exec: vec!["codex".into()],
             secrets: true,
+            clipboard: true,
             ..Access::default()
         },
     )
     .unwrap();
     let config = EngineConfig {
         ui_sets: vec![nsh_base::registry()],
+        limits: runtime::extension_limits(),
         ..EngineConfig::new(runtime::bundle("probe", &program).unwrap())
     };
     // Replace only the kernel boundary, not the bundled API, policy or channel.
@@ -375,7 +429,39 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
                 return Ok(json!({"value":"ok"}));
             }
             "bip.secrets.remove" => assert_eq!(args, json!({"key":"token"})),
-            _ => return Err("Unexpected guest call".into()),
+            "bip.fs.write_text" => {
+                assert_eq!(args, json!({"path":"notes/info.txt","text":"hello-fs"}))
+            }
+            "bip.fs.read_text" => {
+                assert_eq!(args, json!({"path":"notes/info.txt"}));
+                return Ok(json!("hello-fs"));
+            }
+            "bip.fs.list" => {
+                assert_eq!(args, json!({"path":"notes"}));
+                return Ok(json!([{"name":"info.txt","kind":"file","size":8}]));
+            }
+            "bip.fs.remove" => assert_eq!(args, json!({"path":"notes/info.txt"})),
+            "bip.clipboard.write_text" => assert_eq!(args, json!({"text":"copied"})),
+            "bip.clipboard.read_text" if args.is_null() => return Ok(json!("copied")),
+            "bip.launcher.toast" => assert_eq!(args, json!({"message":"Saved"})),
+            "bip.launcher.hud" => assert_eq!(args, json!({"title":"Done","detail":"All checks"})),
+            "bip.launcher.push_view" => assert_eq!(args, json!({"command":"show"})),
+            "bip.launcher.close" => assert!(args.is_null()),
+            "bip.hotkeys.list" if args.is_null() => {
+                return Ok(json!([{"keys":"cmd+space","command":"bip.toggle"}]));
+            }
+            "bip.audio.snapshot" if args.is_null() => {
+                return Ok(json!({"outputs":[],"selected":null,"volume":50,"can_set_volume":true,"muted":false,"can_mute":true,"warning":null,"apps":[]}));
+            }
+            "bip.audio.set_app_volume" => {
+                assert_eq!(args, json!({"id":"spotify","percent":120}));
+                return Ok(json!({"outputs":[],"selected":null,"volume":50,"can_set_volume":true,"muted":false,"can_mute":true,"warning":null,"apps":[]}));
+            }
+            "bip.audio.set_app_muted" => {
+                assert_eq!(args, json!({"id":"spotify","muted":true}));
+                return Ok(json!({"outputs":[],"selected":null,"volume":50,"can_set_volume":true,"muted":false,"can_mute":true,"warning":null,"apps":[]}));
+            }
+            _ => return Err(format!("Unexpected guest call: {method}")),
         }
         Ok(Value::Null)
     });
@@ -383,10 +469,490 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
     guest.wait_for("Ready").unwrap();
     guest.press("Check").unwrap();
     guest.wait_for("Demo").unwrap();
+    assert!(status("probe").calls >= 20);
     Extensions::set_enabled("probe".into(), false);
     guest.press("Check").unwrap();
     guest.wait_for("Extension unavailable").unwrap();
     Extensions::set_enabled("probe".into(), true);
+}
+
+#[test]
+fn fs_sandbox_confines_io_and_rejects_traversal_and_symlinks() {
+    let data = tempfile::tempdir().unwrap();
+    let outside = data.path().join("secret.txt");
+    fs::write(&outside, "top-secret").unwrap();
+
+    // Empty sandbox lists cleanly without creating directories.
+    assert_eq!(
+        runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap(),
+        json!([])
+    );
+
+    // Basic write / read / list / remove inside <data>/extensions/alpha/files/.
+    runtime::fs_call(
+        data.path(),
+        "alpha",
+        "bip.fs.write_text",
+        json!({"path": "sub/note.txt", "text": "hello"}),
+    )
+    .unwrap();
+    assert_eq!(
+        runtime::fs_call(
+            data.path(),
+            "alpha",
+            "bip.fs.read_text",
+            json!({"path": "sub/note.txt"}),
+        )
+        .unwrap(),
+        json!("hello")
+    );
+    assert_eq!(
+        runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap(),
+        json!([{"name": "sub", "kind": "dir", "size": fs::metadata(data.path().join("extensions/alpha/files/sub")).unwrap().len()}])
+    );
+    assert_eq!(
+        runtime::fs_call(
+            data.path(),
+            "alpha",
+            "bip.fs.list",
+            json!({"path": "sub"}),
+        )
+        .unwrap(),
+        json!([{"name": "note.txt", "kind": "file", "size": 5}])
+    );
+
+    // Another extension cannot read alpha's files.
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "beta",
+            "bip.fs.read_text",
+            json!({"path": "sub/note.txt"}),
+        )
+        .is_err()
+    );
+
+    // Reject path traversal, absolute paths, backslashes, empty paths, and NUL bytes.
+    for bad in [
+        "../secret.txt",
+        "sub/../../secret.txt",
+        "/etc/passwd",
+        "\\secret.txt",
+        "sub\\note.txt",
+        "",
+        ".",
+        "..",
+        "a\0b",
+    ] {
+        assert!(
+            runtime::fs_call(data.path(), "alpha", "bip.fs.read_text", json!({"path": bad})).is_err(),
+            "expected read rejection for {bad:?}"
+        );
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "alpha",
+                "bip.fs.write_text",
+                json!({"path": bad, "text": "x"}),
+            )
+            .is_err(),
+            "expected write rejection for {bad:?}"
+        );
+        assert!(
+            runtime::fs_call(data.path(), "alpha", "bip.fs.remove", json!({"path": bad})).is_err(),
+            "expected remove rejection for {bad:?}"
+        );
+    }
+
+    // Reject symlinks escaping outside AND symlinks inside the sandbox.
+    let files_root = data.path().join("extensions/alpha/files");
+    std::os::unix::fs::symlink(&outside, files_root.join("escape.txt")).unwrap();
+    std::os::unix::fs::symlink(data.path(), files_root.join("escape_dir")).unwrap();
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "alpha",
+            "bip.fs.read_text",
+            json!({"path": "escape.txt"}),
+        )
+        .unwrap_err()
+        .contains("Symlink")
+    );
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "alpha",
+            "bip.fs.write_text",
+            json!({"path": "escape_dir/pwn.txt", "text": "no"}),
+        )
+        .unwrap_err()
+        .contains("Symlink")
+    );
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "alpha",
+            "bip.fs.remove",
+            json!({"path": "escape.txt"}),
+        )
+        .unwrap_err()
+        .contains("Symlink")
+    );
+    // Symlinks are also omitted from list().
+    let listed = runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    // Reject oversized write (> 256 KiB).
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "alpha",
+            "bip.fs.write_text",
+            json!({"path": "huge.txt", "text": "a".repeat(256 * 1024 + 1)}),
+        )
+        .unwrap_err()
+        .contains("256 KiB")
+    );
+
+    // Clean removal works for regular files and empty dirs.
+    runtime::fs_call(
+        data.path(),
+        "alpha",
+        "bip.fs.remove",
+        json!({"path": "sub/note.txt"}),
+    )
+    .unwrap();
+    runtime::fs_call(
+        data.path(),
+        "alpha",
+        "bip.fs.remove",
+        json!({"path": "sub"}),
+    )
+    .unwrap();
+    assert_eq!(
+        runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap(),
+        json!([])
+    );
+}
+
+#[test]
+fn clipboard_api_requires_manifest_grant() {
+    let denied = Access::default();
+    let allowed = Access {
+        clipboard: true,
+        ..Access::default()
+    };
+
+    assert!(
+        runtime::clipboard_call_with(
+            &denied,
+            "bip.clipboard.read_text",
+            Value::Null,
+            || Ok(Some("secret".into())),
+            |_| Ok(()),
+        )
+        .unwrap_err()
+        .contains("not permitted")
+    );
+    assert!(
+        runtime::clipboard_call_with(
+            &denied,
+            "bip.clipboard.write_text",
+            json!({"text": "hello"}),
+            || Ok(None),
+            |_| Ok(()),
+        )
+        .unwrap_err()
+        .contains("not permitted")
+    );
+
+    let mut written = String::new();
+    runtime::clipboard_call_with(
+        &allowed,
+        "bip.clipboard.write_text",
+        json!({"text": "bip-test"}),
+        || Ok(None),
+        |t| {
+            written = t;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(written, "bip-test");
+
+    let read = runtime::clipboard_call_with(
+        &allowed,
+        "bip.clipboard.read_text",
+        Value::Null,
+        || Ok(Some("bip-test".into())),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(read, json!("bip-test"));
+
+    // Oversized clipboard write (> 1 MiB) is rejected.
+    assert!(
+        runtime::clipboard_call_with(
+            &allowed,
+            "bip.clipboard.write_text",
+            json!({"text": "x".repeat(1024 * 1024 + 1)}),
+            || Ok(None),
+            |_| Ok(()),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn launcher_hotkeys_and_audio_host_handlers() {
+    let rx = runtime::subscribe_launcher();
+    let mut pushed = Vec::new();
+
+    runtime::launcher_call_with(
+        "demo",
+        "bip.launcher.toast",
+        json!({"message": "Synced"}),
+        |_| Ok(()),
+    )
+    .unwrap();
+    runtime::launcher_call_with(
+        "demo",
+        "bip.launcher.hud",
+        json!({"title": "Copied", "detail": "Token"}),
+        |_| Ok(()),
+    )
+    .unwrap();
+    runtime::launcher_call_with("demo", "bip.launcher.close", Value::Null, |_| Ok(())).unwrap();
+    runtime::launcher_call_with(
+        "demo",
+        "bip.launcher.push_view",
+        json!({"command": "details"}),
+        |route| {
+            pushed.push(route);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(pushed, ["ext:demo/details"]);
+
+    // Cross-extension pushView and invalid commands are rejected.
+    assert!(
+        runtime::launcher_call_with(
+            "demo",
+            "bip.launcher.push_view",
+            json!({"command": "ext:other/details"}),
+            |_| Ok(()),
+        )
+        .is_err()
+    );
+    assert!(
+        runtime::launcher_call_with(
+            "demo",
+            "bip.launcher.push_view",
+            json!({"command": "system:lock"}),
+            |_| Ok(()),
+        )
+        .is_err()
+    );
+
+    let ev1 = rx.try_recv().unwrap();
+    let ev2 = rx.try_recv().unwrap();
+    let ev3 = rx.try_recv().unwrap();
+    let ev4 = rx.try_recv().unwrap();
+    assert_eq!(ev1, json!({"kind": "toast", "owner": "demo", "message": "Synced"}));
+    assert_eq!(
+        ev2,
+        json!({"kind": "hud", "owner": "demo", "title": "Copied", "detail": "Token"})
+    );
+    assert_eq!(ev3, json!({"kind": "close", "owner": "demo"}));
+    assert_eq!(
+        ev4,
+        json!({"kind": "push-view", "owner": "demo", "command": "ext:demo/details"})
+    );
+
+    // Hotkeys read-only listing.
+    let mut bindings = BTreeMap::new();
+    bindings.insert("alt+1".into(), "app:com.superlogical.rex".into());
+    bindings.insert("cmd+space".into(), "bip.toggle".into());
+    assert_eq!(
+        runtime::hotkeys_call(&bindings, Value::Null).unwrap(),
+        json!([
+            {"keys": "alt+1", "command": "app:com.superlogical.rex"},
+            {"keys": "cmd+space", "command": "bip.toggle"},
+        ])
+    );
+
+    // Audio delegation and bounds checking.
+    let mut seen = Vec::new();
+    runtime::audio_call_with("bip.audio.snapshot", Value::Null, |a, i, v| {
+        seen.push((a.to_owned(), i.to_owned(), v));
+        Ok(json!({"volume": 40}))
+    })
+    .unwrap();
+    runtime::audio_call_with(
+        "bip.audio.set_app_volume",
+        json!({"id": "spotify", "percent": 150}),
+        |a, i, v| {
+            seen.push((a.to_owned(), i.to_owned(), v));
+            Ok(json!({"volume": 40}))
+        },
+    )
+    .unwrap();
+    runtime::audio_call_with(
+        "bip.audio.set_app_muted",
+        json!({"id": "spotify", "muted": true}),
+        |a, i, v| {
+            seen.push((a.to_owned(), i.to_owned(), v));
+            Ok(json!({"volume": 40}))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        seen,
+        vec![
+            ("snapshot".into(), "".into(), 0),
+            ("app-volume".into(), "spotify".into(), 150),
+            ("app-mute".into(), "spotify".into(), 1),
+        ]
+    );
+    assert!(
+        runtime::audio_call_with(
+            "bip.audio.set_app_volume",
+            json!({"id": "spotify", "percent": 201}),
+            |_, _, _| Ok(Value::Null),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn idle_reaper_shuts_down_idle_task_engines_and_keeps_active_ones() {
+    struct MockEngine(Arc<AtomicUsize>);
+    impl Drop for MockEngine {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    assert_eq!(tasks::IDLE_TIMEOUT, Duration::from_secs(30));
+    assert_eq!(tasks::CALL_TIMEOUT, Duration::from_secs(2));
+
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let mut reg = tasks::SlotRegistry::<MockEngine>::new();
+    let t0 = Instant::now();
+
+    // Start two task engines: a background poller and a search provider.
+    reg.begin("background:alpha/0", "alpha", false, 1, t0)
+        .unwrap();
+    reg.get_mut("background:alpha/0").unwrap().engine =
+        Some((json!({"v": 1}), MockEngine(dropped.clone())));
+    reg.begin("search:beta/search", "beta", true, 2, t0)
+        .unwrap();
+    reg.get_mut("search:beta/search").unwrap().engine =
+        Some((json!({"v": 1}), MockEngine(dropped.clone())));
+    assert_eq!(reg.count_for_owner("alpha"), 1);
+    assert_eq!(reg.count_for_owner("beta"), 1);
+
+    // Concurrent non-search task is rejected while in_flight.
+    assert!(reg.begin("background:alpha/0", "alpha", false, 3, t0).is_err());
+
+    // Neither engine is reaped while still in_flight, even well past timeout.
+    let t_later = t0 + Duration::from_secs(60);
+    assert!(reg.reap_idle_at(t_later, Duration::from_secs(30)).is_empty());
+    assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+    // Complete alpha cleanly at t1; beta stays in_flight.
+    let t1 = t0 + Duration::from_secs(1);
+    assert!(reg.finish("background:alpha/0", 1, false, t1));
+    assert_eq!(reg.count_for_owner("alpha"), 1);
+
+    // Before 30s idle (29s), alpha stays warm.
+    assert!(
+        reg.reap_idle_at(t1 + Duration::from_secs(29), Duration::from_secs(30))
+            .is_empty()
+    );
+    assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+    // At 30s idle, alpha is reaped and dropped while in-flight beta remains alive.
+    let reaped = reg.reap_idle_at(t1 + Duration::from_secs(30), Duration::from_secs(30));
+    assert_eq!(
+        reaped,
+        vec![("background:alpha/0".to_owned(), "alpha".to_owned())]
+    );
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(reg.count_for_owner("alpha"), 0);
+    assert_eq!(reg.count_for_owner("beta"), 1);
+
+    // stop_owner immediately drops beta.
+    assert_eq!(reg.stop_owner("beta"), 1);
+    assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    assert!(reg.is_empty());
+}
+
+#[test]
+fn vm_resource_limits_match_spec_and_interrupt_runaway_js() {
+    let limits = runtime::extension_limits();
+    assert_eq!(limits.memory_bytes, 256 * 1024 * 1024);
+    assert_eq!(limits.call_budget, Duration::from_secs(2));
+
+    // Prove NSH's QuickJS call_budget interrupts a tight infinite loop in an extension.
+    let runaway = r#"import { Button, mount, Text } from "@bip/api";
+    function Spin() {
+      return <Button onPress={() => { while (true) {} }}><Text>Spin</Text></Button>;
+    }
+    mount(Spin);
+    "#;
+    let sources = modules::load(None, "Spin.tsx".into(), runaway.into()).unwrap();
+    let program = runtime::compile(&sources, &Access::default()).unwrap();
+    let config = EngineConfig {
+        ui_sets: vec![nsh_base::registry()],
+        limits: Limits {
+            call_budget: Duration::from_millis(120),
+            ..runtime::extension_limits()
+        },
+        ..EngineConfig::new(runtime::bundle("spin", &program).unwrap())
+    };
+    let mut guest = Headless::start(config).unwrap();
+    guest.wait_for("Spin").unwrap();
+    let started = Instant::now();
+    let _ = guest.press("Spin");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "call_budget failed to interrupt runaway JS"
+    );
+}
+
+#[test]
+fn log_ring_buffer_caps_at_fifty_entries_and_remove_dir_is_scoped() {
+    // Push 65 entries; only the last 50 remain in order.
+    let owner = "ring-buffer-test";
+    for i in 1..=65 {
+        record_log(owner, format!("entry-{i}"));
+    }
+    let snap = status(owner).snapshot(owner);
+    assert_eq!(snap.logs.len(), MAX_LOG_ENTRIES);
+    assert_eq!(snap.logs.first().unwrap(), "entry-16");
+    assert_eq!(snap.logs.last().unwrap(), "entry-65");
+    assert_eq!(snap.heap_limit_mb, 256);
+
+    // manifest::remove_dir deletes only a real directory matching a valid slug.
+    let root = tempfile::tempdir().unwrap();
+    let ext_dir = root.path().join("removable");
+    fs::create_dir_all(ext_dir.join("src")).unwrap();
+    fs::write(ext_dir.join("extension.toml"), SAMPLE_MANIFEST).unwrap();
+    fs::write(ext_dir.join("src/index.tsx"), "export {};").unwrap();
+
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep.txt"), "safe").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
+
+    assert!(manifest::remove_dir(root.path(), "../outside").is_err());
+    assert!(manifest::remove_dir(root.path(), "linked").is_err());
+    assert!(outside.path().join("keep.txt").exists());
+
+    manifest::remove_dir(root.path(), "removable").unwrap();
+    assert!(!ext_dir.exists());
+    assert!(manifest::remove_dir(root.path(), "removable").is_err());
 }
 
 fn counter_bundle(scope: &str) -> Bundle {
@@ -398,6 +964,7 @@ fn counter_bundle(scope: &str) -> Bundle {
 fn start(scope: &str, bundle: Bundle) -> Headless {
     let config = EngineConfig {
         ui_sets: vec![nsh_base::registry()],
+        limits: runtime::extension_limits(),
         ..EngineConfig::new(bundle)
     };
     runtime::connect(&config.host, scope, Access::default());

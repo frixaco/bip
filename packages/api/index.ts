@@ -55,6 +55,53 @@ export type ExecResult = {
   stderr: string;
 };
 
+/** One entry returned by `bip.fs.list()`. */
+export type FsEntry = {
+  name: string;
+  kind: "file" | "dir";
+  size: number;
+};
+
+/** Read-only summary of one configured global hotkey binding. */
+export type HotkeyBinding = {
+  keys: string;
+  command: string;
+};
+
+/** Audio output device reported by `bip.audio.snapshot()`. */
+export type AudioOutput = {
+  id: number;
+  name: string;
+  bluetooth: boolean;
+};
+
+/** Per-app mixer row reported by `bip.audio.snapshot()`. */
+export type AudioApp = {
+  id: string;
+  name: string;
+  bundle: string;
+  playing: boolean;
+  volume: number;
+  muted: boolean;
+  tapped: boolean;
+  can_mix: boolean;
+  excluded: boolean;
+  optInAvailable?: boolean;
+  warning: string | null;
+};
+
+/** Mixer snapshot returned by `bip.audio` methods. */
+export type AudioSnapshot = {
+  outputs: AudioOutput[];
+  selected: number | null;
+  volume: number;
+  can_set_volume: boolean;
+  muted: boolean;
+  can_mute: boolean;
+  warning: string | null;
+  apps: AudioApp[];
+};
+
 /** Semantic class presets matching Bip's active V5 theme tokens. */
 export const ui = {
   surface: "flex-1 bg-background",
@@ -97,6 +144,39 @@ export const bip = {
       ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
       ...(options.timeoutMs !== undefined ? { timeout_ms: options.timeoutMs } : {}),
     }),
+  /** Sandboxed to this extension's private data directory (`<data>/extensions/<name>/files/`). */
+  fs: {
+    readText: (path: string) => host.call<string>("bip.fs.read_text", { path }),
+    writeText: (path: string, text: string) => host.call<void>("bip.fs.write_text", { path, text }),
+    remove: (path: string) => host.call<void>("bip.fs.remove", { path }),
+    list: (path?: string) =>
+      host.call<FsEntry[]>("bip.fs.list", path !== undefined ? { path } : {}),
+  },
+  /** Requires `[access].clipboard = true` in `extension.toml`. */
+  clipboard: {
+    readText: () => host.call<string | null>("bip.clipboard.read_text"),
+    writeText: (text: string) => host.call<void>("bip.clipboard.write_text", { text }),
+  },
+  /** Launcher notifications and navigation scoped to this extension. */
+  launcher: {
+    toast: (message: string) => host.call<void>("bip.launcher.toast", { message }),
+    hud: (title: string, detail?: string) =>
+      host.call<void>("bip.launcher.hud", detail !== undefined ? { title, detail } : { title }),
+    close: () => host.call<void>("bip.launcher.close"),
+    pushView: (command: string) => host.call<void>("bip.launcher.push_view", { command }),
+  },
+  /** Read-only summary of configured global hotkeys. */
+  hotkeys: {
+    list: () => host.call<HotkeyBinding[]>("bip.hotkeys.list"),
+  },
+  /** Per-app audio mixer state and controls. */
+  audio: {
+    snapshot: () => host.call<AudioSnapshot>("bip.audio.snapshot"),
+    setAppVolume: (id: string, percent: number) =>
+      host.call<AudioSnapshot>("bip.audio.set_app_volume", { id, percent }),
+    setAppMuted: (id: string, muted: boolean) =>
+      host.call<AudioSnapshot>("bip.audio.set_app_muted", { id, muted }),
+  },
   /** Persistent JSON, not secrets. Up to 64 keys of 64 KiB each per extension. */
   storage: {
     /** A missing key returns undefined, distinct from a stored null. */

@@ -312,7 +312,7 @@ Managing extensions is live. **Manage Extensions** in the palette lists each one
 
 One part of this design goes beyond what NSH documents, and the first spike tests it: mounting an `AppView` inside another NSH window as a native component. NSH documents both halves separately. If it fails, extension surfaces become child windows that bip positions over the shell.
 
-True hot module replacement, where unchanged components keep their state, exists in NSH's dev server and takes about 120 ms from save to screen. It is compiled in only with the platform crates' `dev` feature, and NSH does not document using it in a packaged app. Bip ships with whole-extension reload first and adopts module patches if the second spike shows the dev feature is safe to ship. The shell itself gets full hot reload during development from `nsh run`.
+True hot module replacement, where unchanged components keep their state, exists in NSH's dev server and takes about 120 ms from save to screen, but it is compiled in only with the platform crates' `dev` feature and NSH does not document using it in a packaged app. **Settled decision (`M3-06`):** Bip keeps whole-extension reload on save in packaged builds rather than shipping NSH's `dev` hot-patch feature, for smaller binary size and cleaner isolation. State kept in `bip.state()` survives reload while component-local signals reset; the shell itself still gets full hot reload during development from `nsh run`.
 
 ## Configuration is one folder of plain text
 
@@ -350,7 +350,7 @@ max_item = "1GB"                       # copied files are references and never c
 ignore_apps = ["com.apple.Passwords", "com.apple.keychainaccess", "com.1password.1password"]
 
 [files]
-roots = ["~"]
+roots = []                             # opt-in on first launch; pick folders or click "Add Home (~)" in Settings
 hidden = false
 enter = "reveal"                       # reveal or open; ⌘Enter does the other one
 
@@ -397,6 +397,11 @@ processes = ["opencode"]               # programs to list that open no port
 
 [sounds]
 agents = true
+
+[updates]
+mode = "ask"                           # install, ask or off
+feed_url = "https://github.com/frixaco/bip/releases/latest/download/manifest.json"
+check_interval_hours = 24              # 1 to 168 hours
 ```
 
 The example spells out many settings to show their names, and apart from your hotkeys and `processes` the values are the defaults. A real file holds only what you changed.
@@ -421,7 +426,7 @@ Bip reloads configuration when a file changes. It parses the whole set, validate
 
 Machine state never enters this folder. Clipboard history, usage ranking, the file index, extension storage and logs live in the OS data directory (`~/Library/Application Support/com.frixaco.bip`, `%LOCALAPPDATA%\bip`, `$XDG_STATE_HOME/bip`), and secrets live in the OS keychain. Each store carries a schema version and migrates forward at launch. Setting up a new machine is cloning your dotfiles and launching bip. `bip config check` validates the files from a terminal or CI, and `bip config schema` prints a JSON Schema for editor completion.
 
-Bip reads `~/.config/bip` and leaves the launcher shortcut customizable in `[hotkeys]` (for example, `"cmd+space" = "bip.toggle"`). `[aliases]` maps row ids to strings, `[hidden]` and `[favorites]` map them to booleans, and `[quicklinks]` maps site shortcuts to URL templates. These tables default to empty overrides. `clipboard.enabled` and `island.enabled` are booleans, both off until you opt in, so starting Bip alongside your existing utilities starts neither a clipboard recorder nor a second notch panel. `files.roots` starts empty until you choose Home or add a folder. The default widget row pairs AI limits (remaining rings) with an interactive Keep Awake card. A provider without access shows its connection state, never a made-up value.
+Bip reads `~/.config/bip` and leaves the launcher shortcut customizable in `[hotkeys]` (for example, `"cmd+space" = "bip.toggle"`). `[aliases]` maps row ids to strings, `[hidden]` and `[favorites]` map them to booleans, and `[quicklinks]` maps site shortcuts to URL templates. These tables default to empty overrides. `clipboard.enabled` and `island.enabled` are booleans, both off until you opt in, so starting Bip alongside your existing utilities starts neither a clipboard recorder nor a second notch panel. `files.roots` starts empty (`[]`) on first launch until you pick folders or enable `~` with the one-click **Add Home (`~`)** option in Settings, so macOS TCC prompts for Desktop, Documents, and Downloads never ambush you unexpectedly at launch. The default widget row pairs AI limits (remaining rings) with an interactive Keep Awake card. A provider without access shows its connection state, never a made-up value.
 
 `launcher.favorite_order` is an array of row ids. It defaults to empty, which leaves favorites in file order. Moving a favorite writes the order without moving settings between files. `launcher.usage` is a boolean, off until you enable the AI limits card's local provider connections. An empty URL disables a built-in quicklink.
 
@@ -495,7 +500,7 @@ Your question was whether apps, settings and OS actions need an index like files
 | Applications | hundreds | memory | a watcher on the app folders |
 | Running apps | tens | memory | OS notifications. Open windows join after M4, because reading their titles needs Accessibility |
 | System settings panes | tens to hundreds | macOS: read from the system's settings extensions; Windows: built-in `ms-settings:` table; Omarchy: its menu file | app scan; app release; file change |
-| System actions | about 40 | built-in table per OS | app release |
+| System actions | 12 (locked M2/M4 macOS set) | built-in table per OS | app release |
 | Script commands, quicklinks, snippets | yours | config folder | config reload |
 | Extension commands | yours | manifests | extension reload |
 | Calculator and conversions | computed | none | each keystroke |
@@ -550,7 +555,7 @@ Tinycast has the better index for a whole disk, and fff's README says "FFF is sc
 3. Linux watch limits. fff registers one inotify watch per directory. Bip compares the directory count with the system limit and falls back to periodic rescans.
 4. A launcher re-rank. Bip adds a location and file-kind prior on top of fff's score, and merges results when several roots are indexed.
 
-Bip looks in your home folder, and `roots` under `[files]` adds other folders or drives. Enter shows a file in Finder and ⌘Enter opens it. `enter = "open"` swaps the two. The **Files** lens (and **Search Files**) uses a **64% wide results list** (so long filenames and deep paths fit cleanly, with file sizes right-aligned) beside a **36% compact preview rail** showing a snippet/thumbnail, `Kind`, `Modified`, and a single **`Quick Look`** button (`⌘Y`), with a clear `In: <root> ▾` scope picker in the search bar.
+`[files].roots` is opt-in and defaults to empty (`[]`) on first launch so macOS TCC prompts for Desktop, Documents, and Downloads never ambush the user unexpectedly on launch. Settings provides a one-click **Add Home (`~`)** button alongside custom folder and drive entries in `roots`. Enter shows a file in Finder and ⌘Enter opens it. `enter = "open"` swaps the two. The **Files** lens (and **Search Files**) uses a **64% wide results list** (so long filenames and deep paths fit cleanly, with file sizes right-aligned) beside a **36% compact preview rail** showing a snippet/thumbnail, `Kind`, `Modified`, and a single **`Quick Look`** button (`⌘Y`), with a clear `In: <root> ▾` scope picker in the search bar.
 
 The third spike measures fff on your real home folder: index time, resident memory and 95th-percentile query time at your actual file count. Nobody has published those numbers for a home folder. Index time and memory have no limit for now, so you choose from the numbers. If you choose against fff, bip builds a compact name index in Tinycast's style with the same fuzzy matcher (`neo_frizbee`), which keeps the ranking and the trait unchanged.
 
@@ -637,7 +642,7 @@ A `bip://` link can come from a web page, so it does not run the way a hotkey or
 
 App discovery differs per OS and is one platform trait. On macOS bip scans the application folders one level deep, including the system volume path where Safari lives, and watches them for changes. On Windows it reads the shell's Apps folder, which lists both classic and packaged apps. On Linux it reads `.desktop` entries across the XDG data directories, including Flatpak's exports.
 
-System actions are a built-in list per OS: lock, sleep, restart, shut down, log out, empty trash, toggle appearance, mute, eject, hide others, quit all. Restart, shut down, log out, empty trash and quit all ask "are you sure?" first, from a hotkey too, and `confirm` under `[actions]` changes that list. Sleep does not ask. On macOS, Tinycast locks the screen and toggles Bluetooth through private system calls, which is part of [decision 3](#decisions-you-made).
+System actions are a built-in list per OS. For macOS, the complete locked M2/M4 set consists of 12 actions: `lock`, `sleep`, `restart`, `shut-down`, `log-out`, `toggle-appearance`, `toggle-bluetooth`, `mute`, `hide-others`, `eject`, `empty-trash`, and `quit-all`. `restart`, `shut-down`, `log-out`, `empty-trash`, and `quit-all` ask "are you sure?" first, from a hotkey too, and `confirm` under `[actions]` changes that list. `sleep` does not ask. On macOS, Bip locks the screen and toggles Bluetooth through private system calls, which is part of [decision 3](#decisions-you-made).
 
 ## Keep awake matches Vorssaint, and closed-lid mode costs one admin prompt
 
@@ -838,9 +843,9 @@ None of the rules above reach Linux, because QML has no `src/ui` and Nex's code 
 
 The menu bar icon appears only while something is on: a keep-awake session, or an app whose volume you changed. Because keep awake starts with the charger, you will see it whenever the Mac is charging. Its menu has Settings, Restart to Update when an update is ready, and Quit. There is no panel behind it. The palette has the same three as rows, for when the icon is hidden.
 
-Bip installs updates by itself. It checks once a day, downloads in the background and waits for a quiet moment: no input for five minutes, the palette closed, the lid open, no cleaning lock, no app playing at a changed volume, and no script still running. Then it restarts into the new version. A keep-awake session does not hold an update back, because on the charger one is nearly always running. The session and the volumes you changed carry over the restart, lid setting included.
+Bip checks for updates against an HTTPS release manifest (`[updates].feed_url`, defaulting to GitHub Releases `https://github.com/frixaco/bip/releases/latest/download/manifest.json`) on a configurable cadence (`[updates].check_interval_hours`, default `24`, valid `1..=168`). `[updates].mode` defaults to `ask` and can be set to `install`, `ask`, or `off`. The kernel (`crates/bip-core/src/updater.rs`) validates strict SemVer 2.0.0 versions (including pre-release precedence), rejects non-HTTPS asset URLs or malformed digests, verifies downloaded archives against SHA-256, and gates unattended installs behind `QuietMomentPolicy` (palette hidden, cleaning mode off, and zero active scripts, plus idle/lid/audio guards when available). Before restarting, the kernel persists Keep Awake and Volume Mixer resume state in a `RestartState` snapshot consumed once on the next launch. Both transports expose `updates.status`, `updates.check`, and `updates.restart`.
 
-NSH's updater has two ways to install. `installOnQuit` waits for the next quit, which for bip can be weeks away, so bip uses `installAndRestart`. NSH checks the new app and its signature first, and a failed check leaves the installed version as it was. `mode` under `[updates]` can be `install`, `ask` or `off`.
+NSH's updater (`nsh/updater`) has two ways to install. `installOnQuit` waits for the next quit, which for bip can be weeks away, so bip uses `installAndRestart`. NSH checks the new app and its signature first, and a failed check leaves the installed version as it was. A keep-awake session does not hold an update back, because on the charger one is nearly always running; the persisted `RestartState` carries Keep Awake and adjusted Volume Mixer entries across the restart.
 
 Bip makes a sound in two cases only: an agent finished, or an agent needs you. `agents = false` under `[sounds]` turns that off.
 
@@ -916,7 +921,7 @@ NSH reports 17.6 MB for a hello-world TSX executable on macOS. The first arm64 p
 The spikes come first because each can change the design. Each is a throwaway program, a few days at most.
 
 - [ ] 1. A hotkey palette with one hot-reloaded extension card, built in NSH on macOS. This tests an `AppView` inside a window, and measures the memory of one engine per surface with the card on two surfaces at once. It runs one engine with no window, as a background task needs. It also checks the basics the design assumes: an accessory app with no Dock icon, the palette over a full-screen app and the island gone there, clicks through the island's empty area to the menu bar, hover and trackpad ticks on a panel that does not activate, a launchd agent that starts the app and brings it back after a crash and after a panic on the engine thread, a script that runs without the app's permissions, and whether a rebuild signed with your Developer ID keeps its Accessibility grant.
-- [ ] 2. NSH's module patches in a packaged build, to see whether state-preserving hot reload can ship.
+- [x] 2. Settled (`M3-06`): packaged builds keep whole-extension reload on save rather than shipping NSH's `dev` hot-patch feature, for smaller binary size and cleaner isolation.
 - [ ] 3. `fff-search` on your home folder: index time, memory and 95th-percentile query time, in the main process and in a child.
 - [ ] 4. Taking over ⌘Tab and capturing a window thumbnail on your macOS, with and without the private calls, and with Secure Input on. It also kills the program while it holds ⌘Tab, to check that macOS's own ⌘Tab works again at once, without a relaunch.
 - [ ] 5. One Core Audio process tap: gain, boost to 200%, and the delay it adds on built-in speakers and on Bluetooth. It also sends a pause to the app that is playing, to see whether macOS accepts it.
@@ -927,7 +932,7 @@ The design is locked in this sense. The split into kernel and front end, the one
 | Spike | If it fails |
 | --- | --- |
 | 1 | Extension surfaces become child windows that bip positions. If you find the memory of one engine per surface too high, a widget can be placed on one surface at a time. Without trackpad ticks the island opens silently, and without hover it opens on a click. If NSH cannot draw the palette or the island at all, the front end is replaced and the kernel stays. |
-| 2 | Extensions keep whole-extension reload. |
+| 2 | Settled (`M3-06`): packaged builds keep whole-extension reload on save without NSH's `dev` feature. |
 | 3 | Bip builds a compact name index of its own behind the same trait. |
 | 4 | If neither the tap nor the private call takes ⌘Tab, the switcher moves to a key of its own and ⌘Tab stays macOS's. If no capture works, pictures fall back to icons and titles. |
 | 5 | Per-app sliders are left out on outputs where you find the delay too long, and the master slider and device picker remain. If the pause is refused, bip only mutes the speakers. |
@@ -994,6 +999,7 @@ You settled the first five on 2026-12-20, the next two on 2026-12-22 and the las
 7. **Defaults.** You answered 44 questions about how bip behaves, and the feature sections hold the answers as bip's defaults. Where you had no preference about a key, bip follows Raycast, then Tinycast, then Vorssaint. You turned down four things: finding images by the words in them, the next meeting in the island, a menu bar panel with tabs like Vorssaint's, and other suggestions when nothing matches. You then settled two points about the lid: its switch applies to every keep-awake session, and the built-in display turns off while the lid is closed.
 8. **Island, switcher and limits.** Opening the island works like the one on an iPhone: it grows into a bigger black island with content. The app switcher is for the Mac only. The spikes have no limits for now on an engine's memory, the file index's time and memory, or the delay of an audio tap, and you decide from what they measure.
 9. **Visual system (V5 Clean Pass, 2026-12-25).** Locked across all 9 surfaces: `748×476` Liquid Glass palette with a 5-lens strip (`All`, `Clipboard`, `Mixer`, `Files`, `Servers`; no `Agents` tab), zero bottom footer bars (replaced by a single `?` button), zero decorative indicator dots, remaining-% circular rings for AI limits paired with an interactive Keep Awake card, generic Pinned items (no pinned hotkeys row), icon-driven `⌘K` menus without inline shortcut badges (red trash destructive actions at bottom), reversed 64/36 File Search split with a single `Quick Look` trigger, 2-row 3-tile solid-black Dynamic Island (AI Limits Remaining + scrollable Servers / full-width File Shelf with single-file drag-out + `Drag All` handle + notch drop halo; no player, Amp, or favorites tiles), zero-chrome `⌘Tab` App Switcher without `H`/`Q` shortcuts, ultra-minimal Cleaning Mode, and gear-icon hover tooltips for TOML config paths in Settings.
+10. **Scope locks (`M2-02b`, `M2-27a`, `M3-06`, 2026-12-25).** `[files].roots` stays opt-in (`[]`) on first launch until the user picks folders or clicks **Add Home (`~`)** in Settings so macOS TCC prompts never ambush the user at launch. The macOS system actions table is locked at 12 actions (`lock`, `sleep`, `restart`, `shut-down`, `log-out`, `toggle-appearance`, `toggle-bluetooth`, `mute`, `hide-others`, `eject`, `empty-trash`, `quit-all`) for M2/M4. Packaged builds keep whole-extension reload on save rather than shipping NSH's `dev` hot-patch feature, prioritizing smaller binary size and cleaner isolation.
 
 ## Sources
 

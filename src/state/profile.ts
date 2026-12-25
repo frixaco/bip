@@ -8,6 +8,7 @@ type Profile = {
   sites: Record<string, string>;
   currency: string;
   shortcutError?: string;
+  hotkeyConflicts?: { action: string; chord: string; reason: string }[];
   needsAccessibility?: boolean;
   mediaKeyError?: string;
   switcherError?: string;
@@ -47,6 +48,8 @@ type Profile = {
     quicklinks?: Record<string, string>;
     hidden?: Record<string, boolean>;
     web_search?: { with?: string };
+    updates?: { mode?: string; feed_url?: string; check_interval_hours?: number };
+    mixer?: { allow_excluded?: string[] };
   };
 };
 

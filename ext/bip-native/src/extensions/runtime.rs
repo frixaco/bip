@@ -1,24 +1,86 @@
 //! Compile only the checked in-memory graph. No filesystem loader runs in JS.
 
-use super::modules::Module;
-use bip_core::extensions::{self, Access};
+use super::{EXTENSION_HEAP_LIMIT_MB, manifest, modules::Module};
+use async_channel::{Receiver, Sender};
+use bip_core::{
+    api::Event,
+    extensions::{self, Access},
+};
+use bip_platform::pasteboard::Pasteboard;
+use cap_std::{ambient_authority, fs::Dir};
 use nsh_core::{
     JsonValue,
     access::{Capabilities, HostPattern},
 };
-use nsh_engine::{Bundle, Chunk, HostCall, HostChannel, HostSender, Policy};
+use nsh_engine::{Bundle, Chunk, HostCall, HostChannel, HostSender, Limits, Policy};
+use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::BTreeMap,
+    io::Read,
+    path::Path,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
+    time::Duration,
 };
 
 const API: &str = include_str!("../../../../packages/api/index.ts");
 const THEME: &str = include_str!("../../../../theme.json");
+
+/// Maximum synchronous JS call budget and host `bip.invoke` reply timeout (2s).
+pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum size of a single file read/written through `bip.fs` (256 KiB).
+const FS_MAX_FILE_BYTES: usize = 256 * 1024;
+/// Maximum total files in one extension's private `bip.fs` directory.
+const FS_MAX_FILES: usize = 256;
+/// Maximum total bytes across one extension's private `bip.fs` directory (8 MiB).
+const FS_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+/// Maximum UTF-8 bytes accepted by `bip.clipboard.writeText` (1 MiB).
+const CLIPBOARD_MAX_BYTES: usize = 1024 * 1024;
+
+/// Permission-free host API methods served directly by `bip-native`.
+pub(super) const HOST_BASE_METHODS: &[&str] = &[
+    "bip.fs.read_text",
+    "bip.fs.write_text",
+    "bip.fs.remove",
+    "bip.fs.list",
+    "bip.launcher.toast",
+    "bip.launcher.hud",
+    "bip.launcher.close",
+    "bip.launcher.push_view",
+    "bip.hotkeys.list",
+    "bip.audio.snapshot",
+    "bip.audio.set_app_volume",
+    "bip.audio.set_app_muted",
+];
+
+/// Privileged host API methods gated by `[access].clipboard = true`.
+pub(super) const CLIPBOARD_METHODS: &[&str] = &[
+    "bip.clipboard.read_text",
+    "bip.clipboard.write_text",
+];
+
+/// NSH 0.10.1 VM resource limits applied to every embedded extension engine:
+/// - `memory_bytes`: 256 MiB QuickJS heap ceiling (enforced natively by NSH/QuickJS)
+/// - `call_budget`: 2 s per JS call / event / timer / microtask drain
+/// - `load_budget`: 10 s bundle evaluation budget
+/// - `stack_bytes`: 4 MiB interpreter stack (turns deep recursion into `RangeError`)
+/// - `max_op_values` / `max_canvas_ops` / `max_nodes`: NSH Rust-side memory caps
+///
+/// Host-side caps complement these VM limits: 2 s `bip.invoke` reply timeout,
+/// 30 s idle task shutdown, 16-request bounded worker queue, 1 KiB × 64 state keys,
+/// 64 KiB × 64 SQLite storage keys, 256 KiB / 256 files / 8 MiB `bip.fs` quota,
+/// and a 50-entry log ring buffer.
+pub(super) fn extension_limits() -> Limits {
+    Limits {
+        memory_bytes: (EXTENSION_HEAP_LIMIT_MB as usize) << 20,
+        call_budget: CALL_TIMEOUT,
+        ..Limits::default()
+    }
+}
 
 pub(super) fn merged_theme_json() -> String {
     let Ok(k) = crate::kernel() else {
@@ -63,6 +125,9 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
     grants
         .host
         .extend(extensions::BASE_METHODS.iter().map(|s| (*s).into()));
+    grants
+        .host
+        .extend(HOST_BASE_METHODS.iter().map(|s| (*s).into()));
     if !access.exec.is_empty() {
         grants.host.push("bip.exec".into());
     }
@@ -72,6 +137,12 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
             "bip.secrets.set".into(),
             "bip.secrets.remove".into(),
         ]);
+    }
+    if access.clipboard {
+        // Keep NSH's native Clipboard capability OFF; clipboard flows through Bip's host gate.
+        grants
+            .host
+            .extend(CLIPBOARD_METHODS.iter().map(|s| (*s).into()));
     }
     if !access.net.is_empty() {
         let patterns: Vec<HostPattern> = access
@@ -115,11 +186,32 @@ struct State {
 }
 
 static STATES: Mutex<BTreeMap<String, State>> = Mutex::new(BTreeMap::new());
+static LAUNCHER_SUBSCRIBERS: Mutex<Vec<Sender<JsonValue>>> = Mutex::new(Vec::new());
+
+pub(super) fn clear_state(scope: &str) {
+    STATES.lock().unwrap().remove(scope);
+}
+
+pub(super) fn subscribe_launcher() -> Receiver<JsonValue> {
+    let (tx, rx) = async_channel::bounded(64);
+    let mut subs = LAUNCHER_SUBSCRIBERS.lock().unwrap();
+    subs.retain(|s| !s.is_closed());
+    subs.push(tx);
+    rx
+}
+
+fn emit_launcher_event(event: JsonValue) {
+    let mut subs = LAUNCHER_SUBSCRIBERS.lock().unwrap();
+    subs.retain(|tx| !tx.is_closed());
+    for tx in subs.iter() {
+        let _ = tx.try_send(event.clone());
+    }
+}
 
 // AppView reuses a channel across loads. A late call from the outgoing VM
 // must not run against the next guest's newly installed handlers.
 fn available(scope: &str, call: &HostCall) -> bool {
-    !call.sender().is_closed() && super::manifest::slug(scope) && !super::status(scope).disabled
+    !call.sender().is_closed() && manifest::slug(scope) && !super::status(scope).disabled
 }
 
 type GuestCall = Box<dyn Fn(&str, &str, JsonValue) -> Result<JsonValue, String> + Send + Sync>;
@@ -136,8 +228,13 @@ fn worker(scope: String, run: Arc<GuestCall>) -> Result<SyncSender<HostCall>, St
                     call.reject("Extension unavailable");
                     continue;
                 }
+                super::record_call(&scope);
+                let method = call.name().to_owned();
                 let args = call.take_data();
-                let result = run(&scope, call.name(), args);
+                let result = run(&scope, &method, args);
+                if let Err(ref error) = result {
+                    super::record_log(&scope, format!("{method}: {error}"));
+                }
                 call.reply(result);
             }
         })
@@ -147,8 +244,542 @@ fn worker(scope: String, run: Arc<GuestCall>) -> Result<SyncSender<HostCall>, St
 
 pub(super) fn connect(channel: &HostChannel, name: &str, access: Access) {
     connect_with(channel, name, move |owner, method, args| {
-        extensions::call(crate::kernel()?, owner, &access, method, args)
+        let k = crate::kernel()?;
+        if !access.is_empty()
+            && !extensions::is_approved(&k.state_db, &k.platform, owner, &access)?
+        {
+            return Err("Extension permissions have not been approved".into());
+        }
+        if method.starts_with("bip.fs.") {
+            return fs_call(&k.data, owner, method, args);
+        }
+        if method.starts_with("bip.clipboard.") {
+            return clipboard_call_with(
+                &access,
+                method,
+                args,
+                || Ok(read_plain_text(&k.platform)),
+                |text| k.write_text(text, false).map(|_| ()),
+            );
+        }
+        if method.starts_with("bip.launcher.") {
+            return launcher_call_with(owner, method, args, |route| {
+                let exists = k
+                    .catalog
+                    .read()
+                    .map_err(|_| "Catalog unavailable".to_string())?
+                    .find(&route)
+                    .is_some();
+                if exists {
+                    k.emit(Event::Run {
+                        id: route,
+                        args: vec![],
+                    });
+                }
+                Ok(())
+            });
+        }
+        if method == "bip.hotkeys.list" {
+            let bindings = k
+                .catalog
+                .read()
+                .map_err(|_| "Catalog unavailable".to_string())?
+                .bindings();
+            return hotkeys_call(&bindings, args);
+        }
+        if method.starts_with("bip.audio.") {
+            return audio_call_with(method, args, |action, id, value| {
+                k.audio_action(action, id, value)
+            });
+        }
+        extensions::call(k, owner, &access, method, args)
     });
+}
+
+fn read_plain_text(platform: &impl Pasteboard) -> Option<String> {
+    let items = platform.read(CLIPBOARD_MAX_BYTES)?;
+    for item in items {
+        for (ty, bytes) in item {
+            if matches!(
+                ty.as_str(),
+                "public.utf8-plain-text" | "public.plain-text" | "UTF8_STRING" | "text/plain"
+            ) && let Ok(text) = String::from_utf8(bytes)
+            {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+// --- Sandboxed bip.fs (<data>/extensions/<owner>/files/) ---
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FsPathArg {
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FsWriteArg {
+    path: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FsListArg {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+fn validate_rel_path(path: &str) -> Result<Vec<&str>, String> {
+    if path.is_empty() || path.len() > 512 {
+        return Err("Expected a non-empty relative path (max 512 chars)".into());
+    }
+    if path.starts_with(['/', '\\']) || path.contains('\\') || path.contains('\0') {
+        return Err("Path must be relative and use '/' separators".into());
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.len() > 16 || segments.iter().any(|s| matches!(*s, "" | "." | "..")) {
+        return Err("Path escapes extension sandbox".into());
+    }
+    Ok(segments)
+}
+
+fn reject_symlinks(dir: &Dir, segments: &[&str]) -> Result<(), String> {
+    let mut prefix = String::new();
+    for seg in segments {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(seg);
+        match dir.symlink_metadata(&prefix) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err("Symlinks are not permitted in extension storage".into());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn ensure_sandbox_dir(data_dir: &Path, owner: &str, create: bool) -> Result<Option<Dir>, String> {
+    if !manifest::slug(owner) {
+        return Err("Invalid extension name".into());
+    }
+    let ext_root = data_dir.join("extensions");
+    let owner_dir = ext_root.join(owner);
+    let files_dir = owner_dir.join("files");
+    for candidate in [&ext_root, &owner_dir, &files_dir] {
+        if let Ok(meta) = std::fs::symlink_metadata(candidate)
+            && (meta.file_type().is_symlink() || !meta.is_dir())
+        {
+            return Err("Extension storage path is invalid".into());
+        }
+    }
+    if !files_dir.exists() {
+        if !create {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(&files_dir).map_err(|e| e.to_string())?;
+    }
+    Dir::open_ambient_dir(&files_dir, ambient_authority())
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+fn count_sandbox_usage(dir: &Dir, depth: usize) -> Result<(usize, u64), String> {
+    if depth > 16 {
+        return Ok((0, 0));
+    }
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for entry in dir.entries().map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            let sub = entry.open_dir().map_err(|e| e.to_string())?;
+            let (sub_files, sub_bytes) = count_sandbox_usage(&sub, depth + 1)?;
+            files = files.saturating_add(sub_files);
+            bytes = bytes.saturating_add(sub_bytes);
+        } else if ft.is_file() {
+            let meta = entry.metadata().map_err(|e| e.to_string())?;
+            files = files.saturating_add(1);
+            bytes = bytes.saturating_add(meta.len());
+        }
+    }
+    Ok((files, bytes))
+}
+
+pub(super) fn fs_call(
+    data_dir: &Path,
+    owner: &str,
+    method: &str,
+    args: JsonValue,
+) -> Result<JsonValue, String> {
+    match method {
+        "bip.fs.read_text" => {
+            let FsPathArg { path } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let segments = validate_rel_path(&path)?;
+            let Some(sandbox) = ensure_sandbox_dir(data_dir, owner, false)? else {
+                return Err("File not found".into());
+            };
+            reject_symlinks(&sandbox, &segments)?;
+            let meta = sandbox
+                .symlink_metadata(&path)
+                .map_err(|_| "File not found".to_string())?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err("Expected a regular file inside extension storage".into());
+            }
+            let mut text = String::new();
+            sandbox
+                .open(&path)
+                .and_then(|f| f.take(FS_MAX_FILE_BYTES as u64 + 1).read_to_string(&mut text))
+                .map_err(|e| e.to_string())?;
+            if text.len() > FS_MAX_FILE_BYTES {
+                return Err("File exceeds 256 KiB".into());
+            }
+            Ok(JsonValue::String(text))
+        }
+        "bip.fs.write_text" => {
+            let FsWriteArg { path, text } =
+                serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let segments = validate_rel_path(&path)?;
+            if text.len() > FS_MAX_FILE_BYTES {
+                return Err("File exceeds 256 KiB".into());
+            }
+            let sandbox = ensure_sandbox_dir(data_dir, owner, true)?
+                .ok_or("Extension storage unavailable")?;
+            reject_symlinks(&sandbox, &segments)?;
+            let existing_len = match sandbox.symlink_metadata(&path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || meta.is_dir() {
+                        return Err("Cannot overwrite directory or symlink".into());
+                    }
+                    Some(meta.len())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            let (file_count, total_bytes) = count_sandbox_usage(&sandbox, 0)?;
+            if existing_len.is_none() && file_count >= FS_MAX_FILES {
+                return Err("Extension file limit (256 files) exceeded".into());
+            }
+            let next_total = total_bytes
+                .saturating_sub(existing_len.unwrap_or(0))
+                .saturating_add(text.len() as u64);
+            if next_total > FS_MAX_TOTAL_BYTES {
+                return Err("Extension storage quota (8 MiB) exceeded".into());
+            }
+            if segments.len() > 1 {
+                let parent = segments[..segments.len() - 1].join("/");
+                sandbox.create_dir_all(&parent).map_err(|e| e.to_string())?;
+            }
+            sandbox
+                .write(&path, text.as_bytes())
+                .map_err(|e| e.to_string())?;
+            Ok(JsonValue::Null)
+        }
+        "bip.fs.remove" => {
+            let FsPathArg { path } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let segments = validate_rel_path(&path)?;
+            let Some(sandbox) = ensure_sandbox_dir(data_dir, owner, false)? else {
+                return Err("File not found".into());
+            };
+            reject_symlinks(&sandbox, &segments)?;
+            let meta = sandbox
+                .symlink_metadata(&path)
+                .map_err(|_| "File not found".to_string())?;
+            if meta.file_type().is_symlink() {
+                return Err("Symlinks are not permitted in extension storage".into());
+            }
+            if meta.is_dir() {
+                sandbox.remove_dir(&path).map_err(|e| e.to_string())?;
+            } else {
+                sandbox.remove_file(&path).map_err(|e| e.to_string())?;
+            }
+            Ok(JsonValue::Null)
+        }
+        "bip.fs.list" => {
+            let FsListArg { path } = if args.is_null() {
+                FsListArg { path: None }
+            } else {
+                serde_json::from_value(args).map_err(|e| e.to_string())?
+            };
+            let target_rel = path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && *p != ".");
+            let segments = match target_rel {
+                Some(rel) => Some(validate_rel_path(rel)?),
+                None => None,
+            };
+            let Some(sandbox) = ensure_sandbox_dir(data_dir, owner, false)? else {
+                return Ok(JsonValue::Array(vec![]));
+            };
+            let dir = match (target_rel, segments) {
+                (Some(rel), Some(segs)) => {
+                    reject_symlinks(&sandbox, &segs)?;
+                    sandbox
+                        .open_dir(rel)
+                        .map_err(|_| "Directory not found".to_string())?
+                }
+                _ => sandbox,
+            };
+            let mut rows = Vec::new();
+            for entry in dir.entries().map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                let ft = entry.file_type().map_err(|e| e.to_string())?;
+                if ft.is_symlink() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let kind = if ft.is_dir() { "dir" } else { "file" };
+                rows.push((name, kind, size));
+                if rows.len() >= FS_MAX_FILES {
+                    break;
+                }
+            }
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(JsonValue::Array(
+                rows.into_iter()
+                    .map(|(name, kind, size)| json!({ "name": name, "kind": kind, "size": size }))
+                    .collect(),
+            ))
+        }
+        _ => Err("Unsupported filesystem operation".into()),
+    }
+}
+
+// --- Gated bip.clipboard ---
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClipboardWriteArg {
+    text: String,
+}
+
+pub(super) fn clipboard_call_with(
+    access: &Access,
+    method: &str,
+    args: JsonValue,
+    read_fn: impl FnOnce() -> Result<Option<String>, String>,
+    write_fn: impl FnOnce(String) -> Result<(), String>,
+) -> Result<JsonValue, String> {
+    if !access.clipboard {
+        return Err("Extension is not permitted to access clipboard".into());
+    }
+    match method {
+        "bip.clipboard.read_text" => {
+            if !args.is_null() {
+                return Err("Unexpected arguments for clipboard.readText".into());
+            }
+            Ok(match read_fn()? {
+                Some(text) => JsonValue::String(text),
+                None => JsonValue::Null,
+            })
+        }
+        "bip.clipboard.write_text" => {
+            let ClipboardWriteArg { text } =
+                serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if text.len() > CLIPBOARD_MAX_BYTES {
+                return Err("Clipboard text exceeds 1 MiB".into());
+            }
+            write_fn(text)?;
+            Ok(JsonValue::Null)
+        }
+        _ => Err("Unsupported clipboard operation".into()),
+    }
+}
+
+// --- bip.launcher ---
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToastArg {
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HudArg {
+    title: String,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushViewArg {
+    command: String,
+}
+
+fn valid_ui_text(text: &str, max_len: usize) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && text.len() <= max_len
+        && !text.chars().any(|c| c.is_control() && c != '\n')
+}
+
+pub(super) fn launcher_call_with(
+    owner: &str,
+    method: &str,
+    args: JsonValue,
+    emit_run: impl FnOnce(String) -> Result<(), String>,
+) -> Result<JsonValue, String> {
+    match method {
+        "bip.launcher.toast" => {
+            let ToastArg { message } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if !valid_ui_text(&message, 256) {
+                return Err("Toast message must be 1–256 printable characters".into());
+            }
+            super::record_log(owner, format!("toast: {message}"));
+            emit_launcher_event(json!({
+                "kind": "toast",
+                "owner": owner,
+                "message": message,
+            }));
+            Ok(JsonValue::Null)
+        }
+        "bip.launcher.hud" => {
+            let HudArg { title, detail } =
+                serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if !valid_ui_text(&title, 128) {
+                return Err("HUD title must be 1–128 printable characters".into());
+            }
+            if let Some(ref d) = detail
+                && !valid_ui_text(d, 256)
+            {
+                return Err("HUD detail must be 1–256 printable characters".into());
+            }
+            let summary = match &detail {
+                Some(d) => format!("hud: {title} — {d}"),
+                None => format!("hud: {title}"),
+            };
+            super::record_log(owner, summary);
+            emit_launcher_event(json!({
+                "kind": "hud",
+                "owner": owner,
+                "title": title,
+                "detail": detail,
+            }));
+            Ok(JsonValue::Null)
+        }
+        "bip.launcher.close" => {
+            if !args.is_null() {
+                return Err("Unexpected arguments for launcher.close".into());
+            }
+            super::record_log(owner, "launcher.close");
+            emit_launcher_event(json!({
+                "kind": "close",
+                "owner": owner,
+            }));
+            Ok(JsonValue::Null)
+        }
+        "bip.launcher.push_view" => {
+            let PushViewArg { command } =
+                serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let route = if let Some(rest) = command.strip_prefix("ext:") {
+                let (ext_owner, cmd_id) = rest
+                    .split_once('/')
+                    .filter(|(o, c)| manifest::slug(o) && manifest::slug(c))
+                    .ok_or("Invalid extension command")?;
+                if ext_owner != owner {
+                    return Err("Extensions may only push their own views".into());
+                }
+                format!("ext:{ext_owner}/{cmd_id}")
+            } else if manifest::slug(&command) {
+                format!("ext:{owner}/{command}")
+            } else {
+                return Err("Invalid extension command".into());
+            };
+            super::record_log(owner, format!("launcher.pushView: {route}"));
+            emit_launcher_event(json!({
+                "kind": "push-view",
+                "owner": owner,
+                "command": route,
+            }));
+            emit_run(route)?;
+            Ok(JsonValue::Null)
+        }
+        _ => Err("Unsupported launcher operation".into()),
+    }
+}
+
+// --- bip.hotkeys ---
+
+pub(super) fn hotkeys_call(
+    bindings: &BTreeMap<String, String>,
+    args: JsonValue,
+) -> Result<JsonValue, String> {
+    if !args.is_null() {
+        return Err("Unexpected arguments for hotkeys.list".into());
+    }
+    Ok(JsonValue::Array(
+        bindings
+            .iter()
+            .map(|(keys, command)| json!({ "keys": keys, "command": command }))
+            .collect(),
+    ))
+}
+
+// --- bip.audio ---
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioVolumeArg {
+    id: String,
+    percent: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioMuteArg {
+    id: String,
+    muted: bool,
+}
+
+pub(super) fn audio_call_with(
+    method: &str,
+    args: JsonValue,
+    audio_fn: impl FnOnce(&str, &str, u16) -> Result<JsonValue, String>,
+) -> Result<JsonValue, String> {
+    match method {
+        "bip.audio.snapshot" => {
+            if !args.is_null() {
+                return Err("Unexpected arguments for audio.snapshot".into());
+            }
+            audio_fn("snapshot", "", 0)
+        }
+        "bip.audio.set_app_volume" => {
+            let AudioVolumeArg { id, percent } =
+                serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if id.is_empty() || id.len() > 128 || percent > 200 {
+                return Err("Invalid audio app id or volume percent (0–200)".into());
+            }
+            audio_fn("app-volume", &id, percent)
+        }
+        "bip.audio.set_app_muted" => {
+            let AudioMuteArg { id, muted } =
+                serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if id.is_empty() || id.len() > 128 {
+                return Err("Invalid audio app id".into());
+            }
+            audio_fn("app-mute", &id, u16::from(muted))
+        }
+        _ => Err("Unsupported audio operation".into()),
+    }
 }
 
 pub(super) fn connect_with(
@@ -158,7 +789,11 @@ pub(super) fn connect_with(
 ) {
     let run: Arc<GuestCall> = Arc::new(Box::new(run));
     let queue = Arc::new(OnceLock::new());
-    for &method in extensions::METHODS {
+    for &method in extensions::METHODS
+        .iter()
+        .chain(HOST_BASE_METHODS.iter())
+        .chain(CLIPBOARD_METHODS.iter())
+    {
         let queue = queue.clone();
         let run = run.clone();
         let scope = name.to_owned();
@@ -203,7 +838,7 @@ pub(super) fn connect_with(
         }
         let Some(key) = call.data()["key"]
             .as_str()
-            .filter(|key| super::manifest::slug(key))
+            .filter(|key| manifest::slug(key))
         else {
             return call.reject("Invalid state key");
         };
