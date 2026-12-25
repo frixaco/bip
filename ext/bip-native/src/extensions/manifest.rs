@@ -154,6 +154,27 @@ pub(super) fn root() -> Result<PathBuf, String> {
         .ok_or_else(|| "Config folder unavailable".into())
 }
 
+pub(super) fn bundled_root_from_exe(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    if macos.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents = macos.parent()?;
+    if contents.file_name()? != "Contents" {
+        return None;
+    }
+    let dir = contents.join("Resources").join("Extensions");
+    dir.is_dir().then_some(dir)
+}
+
+pub fn bundled_root() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("BIP_BUNDLED_EXTENSIONS_DIR").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(dir);
+        return path.is_dir().then_some(path);
+    }
+    bundled_root_from_exe(&std::env::current_exe().ok()?)
+}
+
 pub(super) fn read(dir: &Dir, path: &str) -> Result<String, String> {
     const LIMIT: u64 = 256 * 1024;
     if !dir.metadata(path).is_ok_and(|m| m.is_file()) {
@@ -178,48 +199,121 @@ fn open_dir(root: &Path, name: &str) -> Result<Dir, String> {
     if !slug(name) {
         return Err("Invalid extension name".into());
     }
-    let root = Dir::open_ambient_dir(root, ambient_authority()).map_err(|e| e.to_string())?;
+    let root = match Dir::open_ambient_dir(root, ambient_authority()) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err("Extension folder unavailable".into());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
     if !root.symlink_metadata(name).is_ok_and(|m| m.is_dir()) {
         return Err("Extension folder unavailable".into());
     }
     root.open_dir(name).map_err(|e| e.to_string())
 }
 
-pub(super) fn read_access(root: &Path, name: &str) -> Result<Access, String> {
-    let dir = open_dir(root, name)?;
-    Ok(manifest(&dir, name)?.access)
-}
-
-/// Verify `<root>/<name>` exists and is a real, non-symlinked directory.
-pub(super) fn check_removable_dir(root: &Path, name: &str) -> Result<Dir, String> {
+fn open_dir_in(user_root: &Path, bundled_root: Option<&Path>, name: &str) -> Result<Dir, String> {
     if !slug(name) {
         return Err("Invalid extension name".into());
     }
-    let root = Dir::open_ambient_dir(root, ambient_authority()).map_err(|e| e.to_string())?;
-    let meta = root
-        .symlink_metadata(name)
-        .map_err(|_| "Extension folder unavailable".to_string())?;
+    match open_dir(user_root, name) {
+        Ok(dir) => Ok(dir),
+        Err(user_err) => {
+            if let Some(bundled) = bundled_root
+                && let Ok(dir) = open_dir(bundled, name)
+            {
+                return Ok(dir);
+            }
+            Err(user_err)
+        }
+    }
+}
+
+pub(super) fn read_access_in(
+    user_root: &Path,
+    bundled_root: Option<&Path>,
+    name: &str,
+) -> Result<Access, String> {
+    let dir = open_dir_in(user_root, bundled_root, name)?;
+    Ok(manifest(&dir, name)?.access)
+}
+
+pub(super) fn read_access(root: &Path, name: &str) -> Result<Access, String> {
+    read_access_in(root, bundled_root().as_deref(), name)
+}
+
+fn exists_in_bundled(bundled_root: Option<&Path>, name: &str) -> bool {
+    bundled_root.is_some_and(|root| open_dir(root, name).is_ok())
+}
+
+/// Verify `<user_root>/<name>` exists and is a real, non-symlinked directory.
+/// Refuses bundled-only extensions without touching the app bundle.
+pub(super) fn check_removable_dir_in(
+    user_root: &Path,
+    bundled_root: Option<&Path>,
+    name: &str,
+) -> Result<Dir, String> {
+    if !slug(name) {
+        return Err("Invalid extension name".into());
+    }
+    let root = match Dir::open_ambient_dir(user_root, ambient_authority()) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if exists_in_bundled(bundled_root, name) {
+                return Err("Built-in extensions cannot be removed; disable it instead".into());
+            }
+            return Err("Extension folder unavailable".into());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let meta = match root.symlink_metadata(name) {
+        Ok(meta) => meta,
+        Err(_) => {
+            if exists_in_bundled(bundled_root, name) {
+                return Err("Built-in extensions cannot be removed; disable it instead".into());
+            }
+            return Err("Extension folder unavailable".into());
+        }
+    };
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Refusing to remove non-directory or symlinked extension folder".into());
     }
     Ok(root)
 }
 
-/// Safely remove only `<root>/<name>`, refusing invalid slugs and symlinks.
-pub(super) fn remove_dir(root: &Path, name: &str) -> Result<(), String> {
-    let root = check_removable_dir(root, name)?;
+/// Verify `<root>/<name>` exists and is a real, non-symlinked directory.
+pub(super) fn check_removable_dir(root: &Path, name: &str) -> Result<Dir, String> {
+    check_removable_dir_in(root, bundled_root().as_deref(), name)
+}
+
+/// Safely remove only `<user_root>/<name>`, refusing invalid slugs, symlinks,
+/// and bundled-only extensions.
+pub(super) fn remove_dir_in(
+    user_root: &Path,
+    bundled_root: Option<&Path>,
+    name: &str,
+) -> Result<(), String> {
+    let root = check_removable_dir_in(user_root, bundled_root, name)?;
     root.remove_dir_all(name).map_err(|e| e.to_string())
+}
+
+/// Safely remove only `<root>/<name>`, refusing invalid slugs, symlinks,
+/// and bundled-only extensions.
+pub(super) fn remove_dir(root: &Path, name: &str) -> Result<(), String> {
+    remove_dir_in(root, bundled_root().as_deref(), name)
 }
 
 fn info(
     name: &str,
     dir: &Dir,
+    bundled: bool,
     approved_check: &impl Fn(&str, &Access) -> bool,
 ) -> ExtensionInfo {
     let current = status(name);
     let mut row = ExtensionInfo {
         name: name.into(),
         title: name.into(),
+        bundled,
         running: current.running(),
         active_views: current.active_views,
         last_used_ms: current.last_used_ms,
@@ -266,14 +360,26 @@ fn info(
     row
 }
 
-pub(super) fn list_with(
-    path: &Path,
+pub(super) fn list_in(
+    user_root: &Path,
+    bundled_root: Option<&Path>,
     approved_check: impl Fn(&str, &Access) -> bool,
 ) -> Vec<ExtensionInfo> {
     let mut rows = Vec::new();
-    if let Err(error) = scan(path, &mut rows, &approved_check) {
+    let mut seen = HashSet::new();
+    if let Err(error) = scan(user_root, false, &mut seen, &mut rows, &approved_check) {
         rows.push(ExtensionInfo {
             title: "Extensions folder".into(),
+            error: Some(error.to_string()),
+            ..Default::default()
+        });
+    }
+    if let Some(bundled) = bundled_root
+        && let Err(error) = scan(bundled, true, &mut seen, &mut rows, &approved_check)
+    {
+        rows.push(ExtensionInfo {
+            title: "Bundled extensions folder".into(),
+            bundled: true,
             error: Some(error.to_string()),
             ..Default::default()
         });
@@ -282,10 +388,18 @@ pub(super) fn list_with(
     rows
 }
 
+#[cfg(test)]
+pub(super) fn list_with(
+    path: &Path,
+    approved_check: impl Fn(&str, &Access) -> bool,
+) -> Vec<ExtensionInfo> {
+    list_in(path, None, approved_check)
+}
+
 // A broken configuration must not prevent the palette or built-in commands
 // from starting. Return the error in Manage Extensions, not to Bip.start.
 pub(super) fn list(path: &Path) -> Vec<ExtensionInfo> {
-    list_with(path, |name, access| {
+    list_in(path, bundled_root().as_deref(), |name, access| {
         crate::kernel()
             .and_then(|k| bip_core::extensions::is_approved(&k.state_db, &k.platform, name, access))
             .unwrap_or(false)
@@ -294,6 +408,8 @@ pub(super) fn list(path: &Path) -> Vec<ExtensionInfo> {
 
 fn scan(
     path: &Path,
+    bundled: bool,
+    seen: &mut HashSet<String>,
     rows: &mut Vec<ExtensionInfo>,
     approved_check: &impl Fn(&str, &Access) -> bool,
 ) -> std::io::Result<()> {
@@ -308,11 +424,15 @@ fn scan(
             continue;
         };
         if entry.file_type()?.is_dir() {
+            if !seen.insert(name.to_owned()) {
+                continue;
+            }
             rows.push(match entry.open_dir() {
-                Ok(dir) => info(name, &dir, approved_check),
+                Ok(dir) => info(name, &dir, bundled, approved_check),
                 Err(error) => ExtensionInfo {
                     name: name.into(),
                     title: name.into(),
+                    bundled,
                     error: Some(error.to_string()),
                     ..Default::default()
                 },
@@ -322,8 +442,9 @@ fn scan(
     Ok(())
 }
 
-pub(super) fn source_with(
-    root: &Path,
+pub(super) fn source_in(
+    user_root: &Path,
+    bundled_root: Option<&Path>,
     name: &str,
     id: &str,
     surface: &str,
@@ -332,7 +453,7 @@ pub(super) fn source_with(
     if !slug(name) || !slug(id) || status(name).disabled {
         return Err("Extension unavailable".into());
     }
-    let dir = open_dir(root, name)?;
+    let dir = open_dir_in(user_root, bundled_root, name)?;
     let manifest = manifest(&dir, name)?;
     if !manifest.access.is_empty() && !approved_check(name, &manifest.access) {
         return Err("Extension permissions require approval in Manage Extensions".into());
@@ -368,13 +489,24 @@ pub(super) fn source_with(
     Ok((modules, manifest.access))
 }
 
+#[cfg(test)]
+pub(super) fn source_with(
+    root: &Path,
+    name: &str,
+    id: &str,
+    surface: &str,
+    approved_check: impl Fn(&str, &Access) -> bool,
+) -> Result<(Vec<modules::Module>, Access), String> {
+    source_in(root, None, name, id, surface, approved_check)
+}
+
 pub(super) fn source(
     root: &Path,
     name: &str,
     id: &str,
     surface: &str,
 ) -> Result<(Vec<modules::Module>, Access), String> {
-    source_with(root, name, id, surface, |name, access| {
+    source_in(root, bundled_root().as_deref(), name, id, surface, |name, access| {
         crate::kernel()
             .and_then(|k| bip_core::extensions::is_approved(&k.state_db, &k.platform, name, access))
             .unwrap_or(false)

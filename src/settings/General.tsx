@@ -1,6 +1,14 @@
 import { Text, View, computed, keymap, resource, signal } from "nsh";
+import { Button } from "nsh/base";
 import { Bip } from "bip-native";
 import { message, profile, refresh, save, section } from "../state/profile";
+import {
+  checkForUpdates,
+  installReadyUpdate,
+  readyUpdate,
+  runningVersionLabel,
+  updateStatus,
+} from "../state/updates";
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
 import { cardSurface } from "../ui/tokens";
 import { ToggleOnboarding } from "./Bindings";
@@ -22,11 +30,37 @@ const TEAMS_BUNDLES = ["com.microsoft.teams2", "com.microsoft.teams"] as const;
 export function General() {
   const currency = signal(values()?.calculator?.currency || profile()?.currency || "");
   const apply = () => save("calculator", "currency", currency().trim().toUpperCase() || null);
-  const login = resource(() => Bip.login());
+  const login = resource(() => Bip.login().catch(() => "Unavailable"));
   const toggleLogin = async (value: boolean) => {
     try { await Bip.login(value); }
     catch (e) { message.set(String(e)); }
     login.refetch();
+  };
+  const loginStatus = () => login();
+  const loginUnavailable = () =>
+    !loginStatus() || loginStatus() === "Unavailable" || loginStatus() === "NotFound";
+  const loginChecked = () =>
+    loginStatus() === "Enabled" || loginStatus() === "RequiresApproval";
+  const loginNote = () => {
+    if (loginStatus() === "RequiresApproval") {
+      return "Allow Bip in System Settings → Login Items.";
+    }
+    if (loginUnavailable()) {
+      return "Install Bip.app in ~/Applications to start at login.";
+    }
+    return "Restart after a crash. Turning this off may quit Bip.";
+  };
+  const checkingUpdates = () => {
+    const phase = updateStatus().phase;
+    return phase === "checking" || phase === "downloading";
+  };
+  const updateNote = () => {
+    const status = updateStatus();
+    if (!status.message) return runningVersionLabel();
+    if (status.phase === "downloading" && status.progress != null) {
+      return `${status.message} (${Math.round(status.progress * 100)}%)`;
+    }
+    return status.message;
   };
   const toggleKey = () => {
     const hotkeys = values()?.hotkeys ?? {};
@@ -61,21 +95,15 @@ export function General() {
         <Option title="Open Bip" note="Global shortcut to toggle Bip" configPath={overridePath("hotkeys")}>
           <Control id="go-hotkeys" label={toggleKey()} press={() => section.set("hotkeys")} />
         </Option>
-        <If when={login() && login() !== "Unavailable"}>
-          <Option
-            title="Start at login"
-            note={login() === "RequiresApproval"
-              ? "Allow Bip in System Settings → Login Items."
-              : "Restart after a crash. Turning this off may quit Bip."}
-          >
-            <Toggle
-              id="login"
-              label="Start at login"
-              checked={login() === "Enabled" || login() === "RequiresApproval"}
-              set={toggleLogin}
-            />
-          </Option>
-        </If>
+        <Option title="Start at login" note={loginNote()}>
+          <Toggle
+            id="login"
+            label="Start at login"
+            checked={loginChecked()}
+            disabled={loginUnavailable()}
+            set={toggleLogin}
+          />
+        </Option>
         <Option title="Resume last search" configPath={overridePath("launcher.reopen_within")}>
           <Choices
             id="resume"
@@ -105,6 +133,34 @@ export function General() {
             value={values()?.updates?.mode ?? "ask"}
             set={v => save("updates", "mode", v)}
           />
+        </Option>
+        <Option
+          title="Software updates"
+          note={updateNote()}
+        >
+          <View class="flex-row items-center gap-2">
+            <If when={updateStatus().message}>
+              <Text testID="updates-version" class="text-[11px] tabular-nums text-muted-foreground">
+                {runningVersionLabel()}
+              </Text>
+            </If>
+            <If when={readyUpdate()}>
+              <Button
+                testID="settings-restart-update"
+                accessibilityLabel="Restart to Update"
+                onPress={() => void installReadyUpdate({ force: true })}
+                class="h-7 px-2.5 rounded-[8px] bg-primary border border-primary items-center justify-center focus-visible:border-ring"
+              >
+                <Text class="text-[12px] font-medium text-primary-foreground">Restart to Update</Text>
+              </Button>
+            </If>
+            <Control
+              id="check-updates"
+              label={checkingUpdates() ? "Checking…" : "Check for Updates…"}
+              disabled={checkingUpdates()}
+              press={() => void checkForUpdates()}
+            />
+          </View>
         </Option>
       </View>
 

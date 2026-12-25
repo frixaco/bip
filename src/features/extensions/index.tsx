@@ -235,11 +235,13 @@ export function ManageExtensions(p: {
 
   return (
     <View class="flex-1" testID="manage-extensions">
-      <View class="flex-row items-center px-4 py-2.5 gap-2 border-b border-divider">
+      <View class="flex-row items-center px-4 py-2.5 gap-2 border-b border-divider" desktop={{ windowDrag: true }}>
         <Text class="flex-1 text-[12px] text-muted-foreground" accessibilityLiveRegion="polite">
           {running() ? "Running action…" : busy() ? "Reading extensions…" : "Changes apply immediately"}
         </Text>
-        <Control id="extensions-refresh" label="Refresh" subject="extensions" disabled={busy()} press={() => void refresh()} />
+        <View desktop={{ windowDrag: false }}>
+          <Control id="extensions-refresh" label="Refresh" subject="extensions" disabled={busy()} press={() => void refresh()} />
+        </View>
       </View>
 
       <If when={error()}>

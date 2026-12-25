@@ -22,7 +22,7 @@
 - Anything that must survive a UI reload lives in the kernel: hotkeys, clipboard capture, keep-awake sessions, the cleaning-mode lock and audio taps.
 - Views never branch on the OS. Extensions in `extensions/` import only `@bip/api`.
 - Apart from spike 6, write no Linux code before M6.
-- NSH is pinned to v0.10.1, its latest stable release. Do not build against `main` or a nightly, and ask before moving the pin. Its API changes between releases and `main` already differs, so read NSH at the pinned tag.
+- NSH is pinned to v0.11.0, its latest stable release. Do not build against `main` or a nightly, and ask before moving the pin. Its API changes between releases and `main` already differs, so read NSH at the pinned tag.
 - Before you write TSX or an NSH module, read NSH's own guide for agents, `skills/nsh/references/` in `longbridge/nsh`. Nex, `huacnlee/nex`, is the worked example whose layout bip follows.
 - A spike is a throwaway program in `spikes/<number>-<name>/` that bip's own code never imports. Tick its box in the plan when it ends.
 
@@ -44,10 +44,11 @@ The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab
 
 ## Commands
 
-`scripts/nsh` fetches the pinned Apple silicon SDK (v0.10.1) into `target/`. Use it in place of a global `nsh`.
+`scripts/nsh` fetches the pinned Apple silicon SDK (v0.11.0) into `target/`. Use it in place of a global `nsh`.
 
 - `scripts/nsh run` opens Bip locally using an isolated dev profile (`target/dev-profile/{config,data}` unless `BIP_CONFIG_DIR`/`BIP_DATA_DIR` are set), so it never touches the installed app's data, socket, launch agent, or closed-lid guard. Its toggle shortcut is configured in `[hotkeys]` (`bip.toggle`).
 - `scripts/check-boundaries` enforces the crate, styling, and OS-isolation rules above.
 - `cargo test --workspace` runs the Rust tests. `scripts/nsh check` checks the bridge and TSX, and `scripts/nsh build` bundles the UI.
 - `scripts/nsh test tests/Palette.test.tsx` runs the UI tests. Add `--target macos --headless` for AppKit rendering.
 - `scripts/package out` builds, adds `Contents/Helpers/bip` and the launch agent, signs (`BIP_SIGN_IDENTITY` or ad hoc), and verifies `out/Bip.app`.
+- `scripts/release-patch` builds a signed NSH 0.11 `.nshpkg` OTA patch and signed `latest.json` / `latest.json.sig` (with optional zstd delta patches) for GitHub Releases.

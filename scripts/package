@@ -1,12 +1,39 @@
 #!/bin/sh
 set -eu
 
-# Build from the repo root. Only publish the final signed .app; any archive
-# NSH created before the additions is stale. Never install or register it.
-out=${1:-out}
+# Build from the repo root. Only publish the final signed .app (and optional
+# archive built from it); any archive NSH created before the additions is stale.
+# Never install or register it.
+export_archive=${BIP_EXPORT_ARCHIVE:-0}
+out=""
+for arg in "$@"; do
+    case "$arg" in
+        --archive)
+            export_archive=1
+            ;;
+        -*)
+            echo "Unknown option: $arg" >&2
+            exit 1
+            ;;
+        *)
+            if [ -n "$out" ]; then
+                echo "Usage: $0 [--archive] [out]" >&2
+                exit 1
+            fi
+            out=$arg
+            ;;
+    esac
+done
+out=${out:-out}
 name=$(plutil -extract name raw -o - nsh.json)
+version=$(plutil -extract version raw -o - nsh.json)
+archive_name="$name-$version-macos-aarch64.tar.gz"
 if [ -e "$out/$name.app" ]; then
     echo "Choose an output directory without an existing $name.app" >&2
+    exit 1
+fi
+if [ "$export_archive" = "1" ] && [ -e "$out/$archive_name" ]; then
+    echo "Choose an output directory without an existing $archive_name" >&2
     exit 1
 fi
 mkdir -p "$out"
@@ -30,6 +57,15 @@ sdk="$app/Contents/Resources/ExtensionSDK"
 mkdir -p "$sdk/types"
 cp -R .nsh/types/nsh "$sdk/types/"
 cp .nsh/tsconfig.json packages/api/index.ts "$sdk/"
+bundled_ext="$app/Contents/Resources/Extensions"
+for ext in ai-usage amp; do
+    src_ext="extensions/$ext"
+    dst_ext="$bundled_ext/$ext"
+    mkdir -p "$dst_ext"
+    cp "$src_ext/extension.toml" "$dst_ext/extension.toml"
+    cp -R "$src_ext/src" "$dst_ext/src"
+    find "$dst_ext" \( -name '.DS_Store' -o -name 'node_modules' \) -prune -exec rm -rf {} +
+done
 cp "$plist" "$app/Contents/Library/LaunchAgents/"
 cp "${CARGO_TARGET_DIR:-target}/release/bip" "$app/Contents/Helpers/bip"
 # Local builds need a stable identity for privacy grants, not a timestamp server.
@@ -37,4 +73,10 @@ identity=${BIP_SIGN_IDENTITY:--}
 codesign --force --sign "$identity" --timestamp=none --options runtime "$app/Contents/Helpers/bip"
 codesign --force --sign "$identity" --timestamp=none --options runtime --preserve-metadata=identifier,entitlements "$app"
 codesign --verify --deep --strict "$app"
+if [ "$export_archive" = "1" ]; then
+    COPYFILE_DISABLE=1 tar -czf "$stage/$archive_name" -C "$stage" "$name.app"
+fi
 mv "$app" "$out/"
+if [ "$export_archive" = "1" ]; then
+    mv "$stage/$archive_name" "$out/"
+fi

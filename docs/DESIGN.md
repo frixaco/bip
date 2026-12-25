@@ -2,7 +2,7 @@
 
 Bip is a Rust kernel that owns every OS integration and stays up, with a front end that can reload at any moment. On macOS and Windows the two are one process, and the front end is TSX on [NSH](https://nsh.dev). Extensions are full NSH apps that load straight from `~/.config/bip`, each surface in its own engine, so you can write a widget, save the file, and see it change without restarting anything. On Linux the same kernel runs as a daemon and [Quickshell](https://quickshell.org) draws the UI in QML, because NSH cannot make a launcher window there. macOS is the first target, Windows the second and Linux the third, starting with Hyprland and Omarchy. The [decisions at the end of this document](#decisions-you-made) are settled.
 
-Bip replaces three apps you run today: Tinycast (launcher, hotkeys, clipboard, calculator), Vorssaint (keep awake, cleaning mode, volume mixer) and your own FinderTab. This document describes Bip's architecture and current macOS implementation on NSH 0.10.1 (`~/.config/bip`, customizable `[hotkeys]`, and opt-in file search folders in Settings).
+Bip replaces three apps you run today: Tinycast (launcher, hotkeys, clipboard, calculator), Vorssaint (keep awake, cleaning mode, volume mixer) and your own FinderTab. This document describes Bip's architecture and current macOS implementation on NSH 0.11.0 (`~/.config/bip`, customizable `[hotkeys]`, and opt-in file search folders in Settings).
 
 Three apps are the reference for how bip's features behave: [Tinycast](reference/tinycast.md), [Vorssaint](reference/vorssaint.md) and [Raycast](reference/raycast.md). Each file records where its windows sit, its keys and defaults, and how it works underneath. This document says what bip does, and it wins where the two differ.
 
@@ -33,7 +33,7 @@ Linux means a Wayland compositor with layer-shell: KDE, Hyprland, Sway, niri or 
 | --- | --- | --- |
 | How many processes? | One on macOS and Windows, plus a small guard process while closed-lid mode is on. Two on Linux: the bip daemon and Quickshell | A launcher is already a background app. Hot reload needs the front end to restart, never the kernel. |
 | Which UI framework? | NSH on macOS and Windows, Quickshell on Linux | NSH gives TSX and the platform's own views, but cannot make a launcher window on Linux. Quickshell gives layer-shell windows and reload on save there. |
-| Where does logic live? | Rust kernel with no NSH dependency | NSH is at 0.10 with no compatibility contract in force, and on Linux the same kernel runs with no NSH at all. |
+| Where does logic live? | Rust kernel with no NSH dependency | NSH is at 0.11 with no compatibility contract in force, and on Linux the same kernel runs with no NSH at all. |
 | How do extensions run? | Each surface in its own NSH engine, loaded from unsigned TSX on disk | NSH's own extension packages need signatures, load only at app start, cannot unload, and share one VM. |
 | How do extensions get "full access"? | Through bip's host API, which runs in Rust | NSH's sandbox rejects a wildcard for spawning processes. Rust code is outside that sandbox. |
 | Which file search engine? | `fff-search`, behind a trait, with four additions | It is Rust, MIT, cross-platform, typo-tolerant and learns from use. Tinycast's is Swift, macOS-only and AGPL. |
@@ -43,7 +43,7 @@ Linux means a Wayland compositor with layer-shell: KDE, Hyprland, Sway, niri or 
 
 ## NSH draws macOS and Windows; Quickshell draws Linux
 
-NSH 0.10 gives bip most of the shell on macOS for free. Its `popup` window kind is a non-activating `NSPanel`: the source comment says "like Spotlight it takes the keyboard without bringing the app front", which is exactly what paste-into-previous-app needs. It also has global shortcuts, a tray, five window levels including one above the menu bar, Liquid Glass, a `bip://` URL scheme, and `displays()` that reports the notch rectangle.
+NSH 0.11 gives bip most of the shell on macOS for free. Its `popup` window kind is a non-activating `NSPanel`: the source comment says "like Spotlight it takes the keyboard without bringing the app front", which is exactly what paste-into-previous-app needs. It also has global shortcuts, a tray, five window levels including one above the menu bar, Liquid Glass, a `bip://` URL scheme, `displays()` that reports the notch rectangle, and patched updates (signed OTA `.nshpkg` packages plus zstd delta archives).
 
 | Need | macOS | Windows | Linux under NSH (GTK 4) |
 | --- | --- | --- | --- |
@@ -58,7 +58,7 @@ The Linux column is why NSH does not draw bip there. Quickshell does: it is a se
 
 Two other routes to Linux were considered and dropped. Rune, the opencode team's Rust UI framework, has launcher windows on all three systems, but its UI is Rust view functions with a fixed set of scripted nodes, and its README says "Rune is pre-release". Patching NSH's GTK backend with `gtk4-layer-shell` would keep TSX on Linux, at the cost of carrying a fork of a framework that rewrote its window model a month ago.
 
-NSH is young, and the design treats that as the main external risk. Its internal compatibility record says "No release is recorded yet", and its window model was rewritten on 2026-11-17. Bip pins NSH to its latest stable release, which is v0.10.1 from 2026-12-18, never to `main` or a nightly, and moves to a newer release on purpose. It keeps all NSH types inside one bridge crate, and copies Nex's layout so that upstream fixes in Nex show the way.
+NSH is young, and the design treats that as the main external risk. Its internal compatibility record says "No release is recorded yet", and its window model was rewritten on 2026-11-17. Bip pins NSH to its latest stable release, v0.11.0, never to `main` or a nightly, and moves to a newer release on purpose. It keeps all NSH types inside one bridge crate, and copies Nex's layout so that upstream fixes in Nex show the way.
 
 ## On macOS and Windows, one process: a kernel that stays up and TSX that reloads
 
@@ -135,7 +135,7 @@ On Linux this socket also carries the whole UI. The kernel therefore has one API
 NSH's own launch at login registers `SMAppService.mainApp`, which opens an app at login and does nothing after a crash. On macOS bip ships its own launchd agent inside the app instead and registers it through `SMAppService`. Five rules make the restart work:
 
 - The agent sets `KeepAlive` to `SuccessfulExit = false`, so launchd starts bip at login and again after any exit by a signal or with a failing status. A normal quit returns 0 and stays quit.
-- Only a quit, restart or update that was asked for may return 0, and bip never stays up with a dead UI. On the pinned v0.10.1, a panic on the shell's engine thread ends that thread and leaves the app running with windows that no longer answer. On NSH's `main` the same panic ends the app with status 0, which launchd would read as a normal quit. Neither brings bip back. The kernel therefore installs a panic hook, and the shell tells it which thread its engine runs on. A panic on that thread makes the kernel exit with a failing status, and so does any exit that was not asked for. A panic in an extension's engine does not: that surface stops and bip stays up. A shell that hangs without a panic is not detected.
+- Only a quit, restart or update that was asked for may return 0, and bip never stays up with a dead UI. On earlier 0.10 releases, a panic on the shell's engine thread ended that thread and left the app running with windows that no longer answer, whereas newer NSH builds end the app with status 0, which launchd would read as a normal quit. Neither brings bip back. The kernel therefore installs a panic hook, and the shell tells it which thread its engine runs on. A panic on that thread makes the kernel exit with a failing status, and so does any exit that was not asked for. A panic in an extension's engine does not: that surface stops and bip stays up. A shell that hangs without a panic is not detected.
 - Opening bip by hand asks launchd to start the agent and then exits, because launchd restarts only the copy it started. If you have switched the agent off under Login Items in System Settings, bip runs as an ordinary app with no restart after a crash, and the settings window says so.
 - Bip writes a start marker at launch and clears it after 20 seconds or at a normal quit. When two starts in a row leave the marker behind, the next one runs with extensions off and a toast says so. **Manage Extensions** turns them back on one at a time. Without this rule, a widget that crashes NSH would crash it again at every restart.
 - Restarting has an end. Each start that finds the last run died is counted, and the fifth within ten minutes shows a notification, if you have allowed them, and exits with status 0, so launchd leaves bip down until you open it. That start runs with extensions off and shows the last error.
@@ -845,7 +845,7 @@ The menu bar icon appears only while something is on: a keep-awake session, or a
 
 Bip checks for updates against an HTTPS release manifest (`[updates].feed_url`, defaulting to GitHub Releases `https://github.com/frixaco/bip/releases/latest/download/manifest.json`) on a configurable cadence (`[updates].check_interval_hours`, default `24`, valid `1..=168`). `[updates].mode` defaults to `ask` and can be set to `install`, `ask`, or `off`. The kernel (`crates/bip-core/src/updater.rs`) validates strict SemVer 2.0.0 versions (including pre-release precedence), rejects non-HTTPS asset URLs or malformed digests, verifies downloaded archives against SHA-256, and gates unattended installs behind `QuietMomentPolicy` (palette hidden, cleaning mode off, and zero active scripts, plus idle/lid/audio guards when available). Before restarting, the kernel persists Keep Awake and Volume Mixer resume state in a `RestartState` snapshot consumed once on the next launch. Both transports expose `updates.status`, `updates.check`, and `updates.restart`.
 
-NSH's updater (`nsh/updater`) has two ways to install. `installOnQuit` waits for the next quit, which for bip can be weeks away, so bip uses `installAndRestart`. NSH checks the new app and its signature first, and a failed check leaves the installed version as it was. A keep-awake session does not hold an update back, because on the charger one is nearly always running; the persisted `RestartState` carries Keep Awake and adjusted Volume Mixer entries across the restart.
+NSH 0.11's updater (`nsh/updater`, configured in `nsh.json` under `"updater"` for GitHub Releases `frixaco/bip` with `publicKey` and trusted `packages.roots`) supports two layers of patched updates, coordinated by `src/state/updates.ts`. Bip checks for a signed OTA `.nshpkg` code patch first (`checkForPackage` → `downloadPackage` → `restartToPackage`), which updates TSX/JS code without replacing the signed app shell or invalidating macOS privacy grants. When no newer package applies or the native shell/runtime changed, Bip falls back to a zstd delta-patched whole-app update (`checkForUpdate` → `downloadUpdate` → `installAndRestart`, because `installOnQuit` waits for a quit that can be weeks away). Before either restart, the UI calls `updates.restart` to persist Keep Awake and adjusted Volume Mixer entries in `update-restart.json`; on the next launch `Kernel::open` consumes that snapshot and restores both states (ignoring apps that are no longer running). `scripts/release-patch` builds signed `.nshpkg` patches, `latest.json` + `latest.json.sig`, and zstd delta patches via `scripts/nsh publish` and `scripts/nsh update-manifest`.
 
 Bip makes a sound in two cases only: an agent finished, or an agent needs you. `agents = false` under `[sounds]` turns that off.
 
@@ -951,7 +951,7 @@ The Windows and Linux sections are designs from reading, with less source behind
 
 The kernel is tested without a window, with `cargo test` against fake platform backends, which is why it has no NSH dependency. The UI is tested with `nsh test`, which opens the real app headlessly, emulates each platform and seeds storage; Nex runs the same setup on macOS, Linux and Windows in CI. The socket protocol is tested with `cargo test` against a daemon with fake backends. Permissions, hotkeys, audio and the lid cannot be tested headlessly, and the Linux QML has no automated test in this design, so each feature section above becomes a manual checklist on a real machine.
 
-Releases on macOS and Windows use `scripts/package.sh` and NSH's updater with a signed manifest on GitHub Releases, which is what Nex ships. The repository, `frixaco/bip`, is public, so the updater needs no token. On Linux a release is the `bip` binary and the QML folder in one archive or distro package that depends on `quickshell`, and the system's package manager updates it.
+Releases on macOS and Windows use `scripts/package`, `scripts/release-patch`, and NSH 0.11's updater with signed `.nshpkg` OTA patches, zstd delta patches, and a signed `latest.json` manifest on GitHub Releases (`frixaco/bip`), which is public so the updater needs no token. On Linux a release is the `bip` binary and the QML folder in one archive or distro package that depends on `quickshell`, and the system's package manager updates it.
 
 ## What is not verified
 
@@ -980,7 +980,7 @@ The packaged Mac prototype opened Calculator, hid and reopened with ⌃⌥Space 
 - Whether cleaning mode blocks the power button and Touch ID.
 - Whether macOS's heat reading reaches "serious" soon enough in a closed bag. I read it once, on a cool Mac.
 - How large bip's own calculator engine grows. Tinycast's is 9,500 lines, and I did not read fend's unit definitions to see what can be adapted.
-- The NSH claims in this document were read on `main` at `f2297fe`, two days after the pinned v0.10.1. At the tag I confirmed only that the pieces this design names exist: the island's click-through, the `overlay` capability, `installAndRestart`, `cutouts`, `aboveDock`, the `NSPanel` popup, `activationPolicy`, capability files and `host.call`. The engine panic in the crash section differs between the two, and other differences may exist.
+- The NSH claims in this document were originally read on `main` at `f2297fe` and verified against the pinned `v0.11.0` SDK headers and CLI (`checkForPackage`, `downloadPackage`, `restartToPackage`, `runningPackage`, `shellInfo`, `checkForUpdate`, `downloadUpdate`, `installAndRestart`, `cutouts`, `aboveDock`, the `NSPanel` popup, `activationPolicy`, capability files, `host.call`, `nsh publish`, and `nsh update-manifest`).
 - The panic hook that tells the kernel the shell's engine has died is a design on paper. That a module function runs on the engine thread comes from NSH's documentation.
 - Whether changing the lid action on Windows needs administrator rights.
 - Whether a logind lid lock is enough on GNOME and KDE, which hold their own.
@@ -1005,7 +1005,7 @@ You settled the first five on 2026-12-20, the next two on 2026-12-22 and the las
 
 | Project | Revision read | License |
 | --- | --- | --- |
-| NSH, `longbridge/nsh` | `f2297fe` on `main` (2026-12-20); pinned release `v0.10.1`, `b799cb0` | Apache-2.0 |
+| NSH, `longbridge/nsh` | pinned release `v0.11.0` (originally read at `f2297fe` / `v0.10.1`) | Apache-2.0 |
 | Nex, `huacnlee/nex` | `e5e0b6b` | MIT |
 | Quickshell, `quickshell-mirror/quickshell` | documentation for 0.3.2 only | LGPL-3.0 |
 | Omarchy, `omacom/omarchy` | `9cf54d3`, tag `v4.6.1` | MIT |

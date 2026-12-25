@@ -59,7 +59,7 @@ Items where `docs/DESIGN.md` specifies behavior not yet built (or diverging from
 - [x] `M4-51` **Native file shelf drag-out**: added native macOS `NSDraggingSession` drag-source (`crates/bip-platform/src/island/drag.rs` + `ext/bip-native/src/drag.rs` `<FileDragSource>`) wired to individual shelf chips and `Drag All (N)` handle (live Finder drop verification pending Section 3).
 
 ### Updates & Distribution (`M2` / `M4`)
-- [x] `M2-41` **Auto-updater (`M2-42`, `M2-43`, `M4-56`)**: added `[updates]` config/schema (`mode = install | ask | off`, `feed_url`, `check_interval_hours`), `crates/bip-core/src/updater.rs` (SemVer 2.0.0, FIPS 180-4 SHA-256 verification, quiet-moment gating, atomic Keep Awake/Mixer `RestartState`), `updates.*` RPCs, and `App.tsx` `nsh/updater` daily check + "Restart to Update" tray action.
+- [x] `M2-41` **Auto-updater (`M2-42`, `M2-43`, `M4-56`)**: upgraded to NSH `0.11.0` with signed OTA `.nshpkg` patched updates (`checkForPackage`/`downloadPackage`/`restartToPackage`), zstd delta whole-app updates (`nsh.json` `"updater"` with `github: "frixaco/bip"` + Ed25519 `publicKey` & `packages.roots`), `scripts/release-patch`, `Kernel::open` Keep Awake/Mixer restart-snapshot restoration, "Restart to Update" palette row & tray menu item, and Settings → General update controls.
 - [ ] `M2-40` **Signed, notarized GitHub Release**: set up Developer ID signing + Apple notarization (`spctl -a -vv`, `stapler validate`) and signed update manifest on GitHub Releases. (Note: current local Developer ID cert expires `2027-02-01`.)
 
 ---
@@ -82,7 +82,7 @@ Items that cannot be verified headlessly or need dedicated measurement/VM runs b
 Implemented across `crates/bip-core`, `crates/bip-platform`, `crates/bip-calc`, `crates/bip-cli`, `ext/bip-native`, and `src/` with **185 Rust tests + 25 UI tests** passing and boundary/CI checks active.
 
 ### Groundwork, Kernel & Infrastructure
-- [x] `G-1` Pinned NSH `0.10.1` via `scripts/nsh` (with isolated test profile).
+- [x] `G-1` Pinned NSH `0.11.0` via `scripts/nsh` (with isolated dev/test profiles).
 - [x] `M1-01` Workspace layout (`bip-core`, `bip-platform`, `bip-calc`, `bip-cli`, `ext/bip-native`, `App.tsx`, `src/`), accessory app (`LSUIElement`), no Dock icon.
 - [x] `M1-02` GitHub Actions CI (`.github/workflows/ci.yml`) running boundary checks, `cargo test --workspace`, `scripts/nsh check`, and all `tests/*.test.tsx`.
 - [x] `M1-03` Automated boundary enforcement (`scripts/check-boundaries`).

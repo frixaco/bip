@@ -1,0 +1,166 @@
+#!/bin/sh
+# Build a signed NSH 0.11 OTA code patch (.nshpkg) and signed update manifest
+# (latest.json + latest.json.sig + optional zstd delta patches) for GitHub Releases.
+set -eu
+
+KEY_DIR="${BIP_SIGNING_DIR:-$HOME/.config/bip-signing}"
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/release-patch [OPTIONS] [ARCHIVES...]
+
+Build a signed NSH 0.11 .nshpkg OTA patch and signed latest.json + latest.json.sig
+(with optional zstd delta patches) ready to upload to GitHub Releases.
+
+Options:
+  -o, --out <DIR>                  Output directory (default: out/release-patch)
+      --tag <TAG>                  GitHub release tag (default: v<version>)
+      --base-url <URL>             Asset base URL (default: https://github.com/frixaco/bip/releases/download/<tag>)
+      --version, --app-version <V> Override version from nsh.json
+      --build <N>                  Override build number from nsh.json
+      --key-dir <DIR>              Signing key directory (default: $BIP_SIGNING_DIR or ~/.config/bip-signing)
+      --notes <FILE>               Release notes file (repeatable; supports <lang>=<file>)
+      --previous <ARCHIVE>         Previous release archive for zstd delta patch (repeatable)
+      --previous-package <NSHPKG>  Previous .nshpkg for zstd delta patch (repeatable)
+  -h, --help                       Show this help
+
+Required signing keys in KEY_DIR:
+  release.secret   Release signing private key (certified by trusted root)
+  release.cert     Release certificate (scripts/nsh certify)
+  update.secret    Update manifest private key matching nsh.json updater.publicKey
+
+Examples:
+  scripts/release-patch --tag v0.1.0-b2 --build 2 --previous-package out/bip-0.1.0-1.nshpkg
+  scripts/release-patch -o dist --tag v0.2.0 --previous old/Bip-0.1.0-macos-arm64.tar.gz \
+    out/Bip-0.2.0-macos-arm64.tar.gz
+EOF
+}
+
+die() {
+  printf 'release-patch: %s\n' "$1" >&2
+  exit 1
+}
+
+out="out/release-patch"
+tag=""
+base_url=""
+version=""
+build=""
+
+# Parse flags while preserving repeatable manifest flags and positional archives in "$@".
+n=$#
+i=0
+while [ "$i" -lt "$n" ]; do
+  arg=$1
+  shift
+  i=$((i + 1))
+  case "$arg" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -o|--out)
+      [ "$i" -lt "$n" ] || die "missing value for $arg"
+      out=$1; shift; i=$((i + 1))
+      ;;
+    --tag)
+      [ "$i" -lt "$n" ] || die "missing value for $arg"
+      tag=$1; shift; i=$((i + 1))
+      ;;
+    --base-url)
+      [ "$i" -lt "$n" ] || die "missing value for $arg"
+      base_url=$1; shift; i=$((i + 1))
+      ;;
+    --version|--app-version)
+      [ "$i" -lt "$n" ] || die "missing value for $arg"
+      version=$1; shift; i=$((i + 1))
+      ;;
+    --build)
+      [ "$i" -lt "$n" ] || die "missing value for $arg"
+      build=$1; shift; i=$((i + 1))
+      ;;
+    --key-dir)
+      [ "$i" -lt "$n" ] || die "missing value for $arg"
+      KEY_DIR=$1; shift; i=$((i + 1))
+      ;;
+    --previous|--previous-package|--notes)
+      [ "$i" -lt "$n" ] || die "missing value for $arg"
+      val=$1; shift; i=$((i + 1))
+      set -- "$@" "$arg" "$val"
+      ;;
+    --)
+      while [ "$i" -lt "$n" ]; do
+        set -- "$@" "$1"
+        shift
+        i=$((i + 1))
+      done
+      ;;
+    -*)
+      die "unknown option: $arg (run with --help)"
+      ;;
+    *)
+      set -- "$@" "$arg"
+      ;;
+  esac
+done
+
+missing=""
+for keyfile in release.secret release.cert update.secret; do
+  if [ ! -f "$KEY_DIR/$keyfile" ]; then
+    missing="${missing}  - $KEY_DIR/$keyfile
+"
+  fi
+done
+
+if [ -n "$missing" ]; then
+  printf 'release-patch: missing signing key files:\n%s\n' "$missing" >&2
+  cat >&2 <<EOF
+Set BIP_SIGNING_DIR (or --key-dir) to your signing directory (default: $HOME/.config/bip-signing).
+To generate keys for a new signing setup:
+  mkdir -p "$KEY_DIR"
+  scripts/nsh keygen -o "$KEY_DIR/update"
+  scripts/nsh keygen -o "$KEY_DIR/root"
+  scripts/nsh keygen -o "$KEY_DIR/release"
+  scripts/nsh certify --root "$KEY_DIR/root.secret" --key "$KEY_DIR/release.pub" -o "$KEY_DIR/release.cert"
+EOF
+  exit 1
+fi
+
+manifest_json="$root/nsh.json"
+if [ -z "$version" ]; then
+  version=$(plutil -extract version raw -o - "$manifest_json")
+fi
+if [ -z "$build" ]; then
+  build=$(plutil -extract build raw -o - "$manifest_json")
+fi
+if [ -z "$tag" ]; then
+  tag="v$version"
+fi
+if [ -z "$base_url" ]; then
+  base_url="https://github.com/frixaco/bip/releases/download/$tag"
+fi
+
+mkdir -p "$out"
+pkg="$out/bip-$version-$build.nshpkg"
+
+"$root/scripts/nsh" publish \
+  --key "$KEY_DIR/release.secret" \
+  --cert "$KEY_DIR/release.cert" \
+  --app-version "$version" \
+  --build "$build" \
+  -o "$pkg" \
+  "$root"
+
+"$root/scripts/nsh" update-manifest \
+  --entry "$root" \
+  --key "$KEY_DIR/update.secret" \
+  --package "$pkg" \
+  --base-url "$base_url" \
+  -o "$out" \
+  "$@"
+
+printf 'Built signed OTA patch and manifest in %s:\n' "$out"
+printf '  %s\n' "$pkg"
+printf '  %s/latest.json\n' "$out"
+printf '  %s/latest.json.sig\n' "$out"

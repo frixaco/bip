@@ -43,6 +43,8 @@ pub struct ExtensionInfo {
     pub name: String,
     /// Display title.
     pub title: String,
+    /// Whether this extension is shipped inside Bip's app bundle (cannot be removed).
+    pub bundled: bool,
     /// Whether commands are available in this session.
     pub enabled: bool,
     /// Validated commands.

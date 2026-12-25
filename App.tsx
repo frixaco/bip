@@ -1,8 +1,8 @@
 import { UrlScheme, cleanup, computed, effect, mount, signal } from "nsh";
 import { Application, Tray, Window, displays } from "nsh/desktop";
-import { checkForUpdate, downloadUpdate, installAndRestart, type AppUpdate } from "nsh/updater";
 import { Bip, Extensions, type ResultRow } from "bip-native";
 import { backgroundTasks } from "./src/features/extensions";
+import { OnboardingWindow, initOnboarding, onboardingOpen } from "./src/onboarding/Onboarding";
 import { openLink } from "./src/palette/Links";
 import { Palette } from "./src/palette/Palette";
 import { ScriptHud, hud } from "./src/palette/Prompt";
@@ -19,6 +19,7 @@ import {
   refresh,
   section,
 } from "./src/state/profile";
+import { checkForUpdates, installReadyUpdate, readyUpdate } from "./src/state/updates";
 import { SettingsWindow } from "./src/settings/Settings";
 import { Cleaning } from "./src/features/cleaning";
 import { Island, announce } from "./src/island";
@@ -87,13 +88,14 @@ function App(p: { interactive: boolean }) {
     assignment.set(row);
     section.set(name);
   }
+  const modalOpen = computed(() => !!section() || onboardingOpen());
   let editing = false;
   effect(() => {
-    const open = !!section();
+    const open = modalOpen();
     if (open === editing) return;
     editing = open;
     queueMicrotask(() => {
-      if (disposed || !!section() !== open) return;
+      if (disposed || modalOpen() !== open) return;
       if (open) {
         if (visible()) hide();
       } else if (!visible()) {
@@ -103,15 +105,13 @@ function App(p: { interactive: boolean }) {
   });
 
   const adjusted = signal(false);
-  const readyUpdate = signal<AppUpdate | null>(null);
   async function checkMixer() {
     const next = !!await Bip.audio("adjusted", "", 0);
     if (!disposed) adjusted.set(next);
   }
   async function restartToUpdate() {
     try {
-      await Bip.request({ method: "updates.restart", force: true });
-      await installAndRestart();
+      await installReadyUpdate({ force: true });
     } catch (e) {
       if (!disposed) message.set(String(e));
     }
@@ -122,11 +122,16 @@ function App(p: { interactive: boolean }) {
     const label = countdown();
     const pendingUpdate = readyUpdate();
     if (!label && !adjusted() && !pendingUpdate) return Tray.set(null);
+    const updateLabel = pendingUpdate
+      ? (pendingUpdate.kind === "package"
+        ? `Apply Patch (${pendingUpdate.version} · #${pendingUpdate.build})`
+        : `Restart to Update (${pendingUpdate.version})`)
+      : "";
     Tray.set({
       title: label ? [{ text: label }] : undefined,
-      tooltip: label ? `Keep Awake · ${label}` : pendingUpdate ? `Bip · Restart to Update (${pendingUpdate.version})` : "Bip · Volume Mixer",
+      tooltip: label ? `Keep Awake · ${label}` : pendingUpdate ? `Bip · ${updateLabel}` : "Bip · Volume Mixer",
       menu: [
-        ...(pendingUpdate ? [{ label: `Restart to Update (${pendingUpdate.version})`, onSelect: () => { void restartToUpdate(); } }] : []),
+        ...(pendingUpdate ? [{ label: updateLabel, onSelect: () => { void restartToUpdate(); } }] : []),
         { label: "Settings…", onSelect: () => settings() },
         { label: "Quit Bip", onSelect: quit },
       ],
@@ -164,6 +169,7 @@ function App(p: { interactive: boolean }) {
         const args = ev.kind === "run" ? ev.args : [];
         if (id === "bip.toggle") {
           if (section()) return section.set("");
+          if (onboardingOpen()) return Window.get("onboarding")?.focus();
           return visible() ? hide() : show();
         }
         if (id.startsWith("app:")) return Bip.toggleApp(id.slice(4));
@@ -182,7 +188,9 @@ function App(p: { interactive: boolean }) {
   }
 
   const fail = (e: unknown) => { if (!disposed) message.set(String(e)); };
-  cleanup(Application.on("reopen", () => section() ? Window.get("settings")?.focus() : show()));
+  cleanup(Application.on("reopen", () =>
+    section() ? Window.get("settings")?.focus() : onboardingOpen() ? Window.get("onboarding")?.focus() : show(),
+  ));
   const stop = Bip.onEvent(value => event(value as KernelEvent).catch(fail));
   cleanup(() => { void Promise.resolve(stop).then(unsubscribe => { if (typeof unsubscribe === "function") unsubscribe(); }).catch(() => {}); });
   const stopExt = Extensions.onLauncherEvent(raw => {
@@ -196,22 +204,14 @@ function App(p: { interactive: boolean }) {
   const ready = refresh("start");
   ready.then(checkMixer).catch(fail);
   ready.then(() => runPower("status")).catch(fail);
+  ready.then(() => initOnboarding()).catch(fail);
   ready.then(async () => {
     if (disposed) return;
     const mode = profile()?.values.updates?.mode ?? "ask";
-    if (mode === "off") return;
-    const status = await Bip.request({ method: "updates.status" }) as { checkDue?: boolean; feedUrl?: string } | null;
-    if (disposed || !status?.checkDue) return;
-    const available = await checkForUpdate(status.feedUrl ? { url: status.feedUrl } : undefined);
-    if (disposed || !available) return;
-    if (available.canInstall) {
-      await downloadUpdate();
-      if (disposed) return;
-      readyUpdate.set(available);
-      if (mode === "install" && !visible() && !cleaning()) {
-        await Bip.request({ method: "updates.restart", palette_visible: visible(), active_script_count: 0 });
-        if (!disposed) await installAndRestart();
-      }
+    await checkForUpdates({ quiet: true, mode });
+    if (disposed) return;
+    if (mode === "install" && readyUpdate()?.canInstall && !visible() && !cleaning()) {
+      await installReadyUpdate({ force: false, paletteVisible: visible(), activeScriptCount: 0 });
     }
   }).catch(() => {});
   cleanup(UrlScheme.on("open", ({ url }) => {
@@ -240,6 +240,7 @@ function App(p: { interactive: boolean }) {
         clean={() => { cleaning.set(true); hide(true); }} />
     </Window>
     <SettingsWindow close={() => section.set("")} />
+    <OnboardingWindow />
     <If when={hud()}><ScriptHud /></If>
     <If when={profile()?.values.island?.enabled}>
       <Island revision={revision()} openOn={profile()?.values.island?.open_on ?? "hover"} settings={() => settings("island")} />

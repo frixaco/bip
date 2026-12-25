@@ -8,7 +8,7 @@ It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You 
 
 ## Build and run on macOS
 
-With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The first run downloads the pinned NSH 0.10.1 SDK into `target/`. For a local signed app with the `bip` command and optional login agent, run `scripts/package out` in the repository root, then `open "out/Bip.app"`. Pick a fresh output folder for each build and run one copy at a time.
+With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The first run downloads the pinned NSH 0.11.0 SDK into `target/`. For a local signed app with the `bip` command and optional login agent, run `scripts/package out` in the repository root, then `open "out/Bip.app"`. Pick a fresh output folder for each build and run one copy at a time.
 
 For the same signing identity across local builds, set `BIP_SIGN_IDENTITY` to the name or fingerprint of your Developer ID Application certificate when running `scripts/package`. The script signs the helper and app locally, without requesting a timestamp or notarization.
 
@@ -16,7 +16,7 @@ Bind `bip.toggle` in **Settings → Hotkeys** (or `[hotkeys]` in `~/.config/bip/
 
 Try a control name like `low power mode` or `screen saver`. Bip shows the matching control beside its System Settings pane when macOS supplies that title. Return opens the pane. Type `lock screen settings` to open the pane instead of locking the Mac. For Bip's own preferences, try `Widget Settings`, `File Search Settings` or `Clipboard Settings`.
 
-Press ⌘, for Bip Settings. Drag the header or empty sidebar space to move it. Settings remembers its position. To move the palette, drag the left side of its footer.
+Press ⌘, for Bip Settings. Drag the header or empty sidebar space to move it. Settings remembers its position. To move the palette, drag the top bar or empty space on the lens strip.
 
 Try `10kg + 500g`, `5pm london in sf`, `gh liquid glass`, `Search Emoji` or `Manage Hotkeys`.
 
@@ -54,7 +54,7 @@ Ordinary sessions need no administrator access. **Set Up…** for closed-lid mod
 
 Look for **Active now** beside **Keep awake with the lid closed** before closing the lid. The switch alone means the mode is available for sessions. After a crash, Bip restores sleep and leaves closed-lid mode off until you start a session yourself or choose **Enable Again…**.
 
-Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before using their features. Automatic updates are not wired to a signed release feed yet.
+Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before using their features. Automatic updates use NSH 0.11 patched updates from GitHub Releases (`frixaco/bip`): signed OTA `.nshpkg` code patches apply first without replacing the signed app shell, falling back to zstd delta whole-app archives when native/runtime code changes, with Keep Awake and Volume Mixer state restored across restarts. Use `scripts/release-patch` to sign `.nshpkg` patches, delta patches, and `latest.json`.
 
 Quit FinderTab and enable **Settings → App Switcher → Use ⌘Tab**. Full Accessibility is required. Screen Recording is optional: without it Bip shows icons and titles. Hold ⌘ and use Tab, Shift-Tab or arrows to choose an app. Release ⌘ or press Return to switch, Escape to cancel, or click a window picture to focus it. Extension access to window titles and focus is off by default and granted separately on this page.
 

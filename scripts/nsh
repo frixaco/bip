@@ -2,7 +2,7 @@
 set -eu
 
 # Keep Bip's pinned SDK separate from any global NSH installation.
-version=0.10.1
+version=0.11.0
 sdk="$(dirname "$0")/../target/nsh-$version"
 if [ ! -x "$sdk/bin/nsh" ]; then
   if [ "$(uname -sm)" != 'Darwin arm64' ]; then
@@ -12,7 +12,7 @@ if [ ! -x "$sdk/bin/nsh" ]; then
   mkdir -p "$sdk"
   archive="$sdk/nsh.tar.gz"
   curl -fLsS "https://github.com/longbridge/nsh/releases/download/v$version/nsh-macos-arm64.tar.gz" -o "$archive"
-  echo "cc5d47a2b914517ccf87d1077562daf8c4f1849ae2bd5a885290642f1aa50678  $archive" | shasum -a 256 -c -
+  echo "0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c  $archive" | shasum -a 256 -c -
   tar -xzf "$archive" --strip-components 1 -C "$sdk"
   rm "$archive"
 fi

@@ -1315,3 +1315,232 @@ fn extension_state_survives_engine_replacement_and_updates_only_its_own_peers() 
     replacement.press("Reset").unwrap();
     peer.wait_for("0").unwrap();
 }
+
+#[test]
+fn bundled_extensions_discover_override_and_protect_from_removal() {
+    // Verify .app bundle path resolution from current_exe().
+    let fake_bundle = tempfile::tempdir().unwrap();
+    let fake_exe = fake_bundle.path().join("Bip.app/Contents/MacOS/Bip");
+    fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
+    assert_eq!(manifest::bundled_root_from_exe(&fake_exe), None);
+    let bundled_in_app = fake_bundle.path().join("Bip.app/Contents/Resources/Extensions");
+    fs::create_dir_all(&bundled_in_app).unwrap();
+    assert_eq!(
+        manifest::bundled_root_from_exe(&fake_exe),
+        Some(bundled_in_app)
+    );
+    assert_eq!(
+        manifest::bundled_root_from_exe(&fake_bundle.path().join("target/debug/bip")),
+        None
+    );
+
+    let repo_bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let user_parent = tempfile::tempdir().unwrap();
+    let user_root = user_parent.path().join("extensions");
+
+    // Non-existent user_root still discovers bundled extensions with bundled == true,
+    // enforces [access] approval, and refuses removal of bundled-only extensions.
+    let rows = manifest::list_in(&user_root, Some(&repo_bundled), |_, _| false);
+    let ai = rows.iter().find(|r| r.name == "ai-usage").unwrap();
+    let amp = rows.iter().find(|r| r.name == "amp").unwrap();
+    assert!(ai.bundled);
+    assert!(amp.bundled);
+    assert!(ai.error.is_none());
+    assert!(amp.error.is_none());
+    assert!(!ai.approved);
+    assert!(!ai.enabled);
+    assert!(!amp.approved);
+    assert!(!amp.enabled);
+    assert!(
+        manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| false)
+            .unwrap_err()
+            .contains("approval")
+    );
+    let (bundled_sources, bundled_access) =
+        manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| true)
+            .unwrap();
+    assert!(!bundled_sources.is_empty());
+    assert!(bundled_access.secrets);
+    assert_eq!(
+        manifest::read_access_in(&user_root, Some(&repo_bundled), "amp")
+            .unwrap()
+            .exec,
+        ["amp"]
+    );
+    assert_eq!(
+        manifest::remove_dir_in(&user_root, Some(&repo_bundled), "ai-usage").unwrap_err(),
+        "Built-in extensions cannot be removed; disable it instead"
+    );
+    assert!(repo_bundled.join("ai-usage/extension.toml").exists());
+
+    // User extension with the same name overrides the bundled one with bundled == false.
+    let override_dir = user_root.join("ai-usage");
+    fs::create_dir_all(override_dir.join("src")).unwrap();
+    fs::write(
+        override_dir.join("extension.toml"),
+        r#"name = "ai-usage"
+title = "Custom AI Usage"
+api = "1"
+
+[[command]]
+id = "show"
+title = "Custom AI Usage"
+mode = "view"
+entry = "src/index.tsx"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        override_dir.join("src/index.tsx"),
+        "import { mount, Text } from '@bip/api';\nmount(() => <Text>Override</Text>);\n",
+    )
+    .unwrap();
+
+    let rows = manifest::list_in(&user_root, Some(&repo_bundled), |_, _| false);
+    assert_eq!(rows.iter().filter(|r| r.name == "ai-usage").count(), 1);
+    let ai_override = rows.iter().find(|r| r.name == "ai-usage").unwrap();
+    assert!(!ai_override.bundled);
+    assert_eq!(ai_override.title, "Custom AI Usage");
+    assert!(ai_override.approved);
+    assert!(ai_override.enabled);
+    let amp_bundled = rows.iter().find(|r| r.name == "amp").unwrap();
+    assert!(amp_bundled.bundled);
+
+    let (override_sources, override_access) =
+        manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| false)
+            .unwrap();
+    assert!(override_sources[0].source.contains("Override"));
+    assert!(override_access.is_empty());
+    assert!(
+        manifest::read_access_in(&user_root, Some(&repo_bundled), "ai-usage")
+            .unwrap()
+            .is_empty()
+    );
+
+    // Bundled-only extension still cannot be removed even when user_root exists.
+    assert_eq!(
+        manifest::remove_dir_in(&user_root, Some(&repo_bundled), "amp").unwrap_err(),
+        "Built-in extensions cannot be removed; disable it instead"
+    );
+    assert!(repo_bundled.join("amp/extension.toml").exists());
+
+    // Removing the user override deletes only the user copy and falls back to bundled.
+    manifest::remove_dir_in(&user_root, Some(&repo_bundled), "ai-usage").unwrap();
+    assert!(!override_dir.exists());
+    assert!(repo_bundled.join("ai-usage/extension.toml").exists());
+    assert_eq!(
+        manifest::remove_dir_in(&user_root, Some(&repo_bundled), "ai-usage").unwrap_err(),
+        "Built-in extensions cannot be removed; disable it instead"
+    );
+    let after = manifest::list_in(&user_root, Some(&repo_bundled), |_, _| true);
+    let ai_restored = after.iter().find(|r| r.name == "ai-usage").unwrap();
+    assert!(ai_restored.bundled);
+    assert_eq!(ai_restored.title, "AI Usage");
+
+    // Bundled extensions enforce the same cap_std symlink sandbox as user extensions.
+    let sandbox_bundled = tempfile::tempdir().unwrap();
+    let escaped_ext = sandbox_bundled.path().join("escape");
+    fs::create_dir(&escaped_ext).unwrap();
+    fs::write(
+        escaped_ext.join("extension.toml"),
+        SAMPLE_MANIFEST.replace("fixture", "escape"),
+    )
+    .unwrap();
+    fs::write(sandbox_bundled.path().join("outside.tsx"), "outside").unwrap();
+    std::os::unix::fs::symlink("../outside.tsx", escaped_ext.join("View.tsx")).unwrap();
+    assert!(
+        manifest::source_in(
+            &user_root,
+            Some(sandbox_bundled.path()),
+            "escape",
+            "show",
+            "ext",
+            |_, _| true,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn bundled_root_env_var_discovers_real_extensions_and_protects_removal() {
+    use std::ffi::OsString;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<OsString>,
+    }
+    impl EnvGuard {
+        fn set(key: &'static str, value: &std::path::Path) -> Self {
+            let prev = std::env::var_os(key);
+            // SAFETY: serialized by ENV_LOCK across tests in this module.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, prev }
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: serialized by ENV_LOCK across tests in this module.
+            unsafe {
+                match &self.prev {
+                    Some(val) => std::env::set_var(self.key, val),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    let _lock = ENV_LOCK.lock().unwrap();
+    let repo_bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let config_dir = tempfile::tempdir().unwrap();
+
+    let _cfg_guard = EnvGuard::set("BIP_CONFIG_DIR", config_dir.path());
+    let _bundled_guard = EnvGuard::set("BIP_BUNDLED_EXTENSIONS_DIR", &repo_bundled);
+
+    assert_eq!(manifest::bundled_root(), Some(repo_bundled.clone()));
+    let user_root = manifest::root().unwrap();
+    let rows = manifest::list_in(&user_root, manifest::bundled_root().as_deref(), |_, _| false);
+    assert!(rows.iter().any(|r| r.name == "ai-usage" && r.bundled));
+    assert!(rows.iter().any(|r| r.name == "amp" && r.bundled));
+    assert_eq!(manifest::read_access(&user_root, "amp").unwrap().exec, ["amp"]);
+    assert_eq!(
+        manifest::remove_dir(&user_root, "amp").unwrap_err(),
+        "Built-in extensions cannot be removed; disable it instead"
+    );
+
+    // Override `amp` in user config dir, confirm bundled == false, then remove override cleanly.
+    let amp_override = user_root.join("amp");
+    fs::create_dir_all(amp_override.join("src")).unwrap();
+    fs::write(
+        amp_override.join("extension.toml"),
+        r#"name = "amp"
+title = "Local Amp"
+api = "1"
+
+[[command]]
+id = "show"
+title = "Local Amp"
+mode = "view"
+entry = "src/index.tsx"
+"#,
+    )
+    .unwrap();
+    let rows = manifest::list_in(&user_root, manifest::bundled_root().as_deref(), |_, _| false);
+    let local_amp = rows.iter().find(|r| r.name == "amp").unwrap();
+    assert!(!local_amp.bundled);
+    assert_eq!(local_amp.title, "Local Amp");
+
+    manifest::remove_dir(&user_root, "amp").unwrap();
+    assert!(!amp_override.exists());
+    assert!(repo_bundled.join("amp/extension.toml").exists());
+    assert_eq!(
+        manifest::remove_dir(&user_root, "amp").unwrap_err(),
+        "Built-in extensions cannot be removed; disable it instead"
+    );
+
+    // Missing directory in BIP_BUNDLED_EXTENSIONS_DIR yields None.
+    let missing = config_dir.path().join("does-not-exist");
+    let _missing_guard = EnvGuard::set("BIP_BUNDLED_EXTENSIONS_DIR", &missing);
+    assert_eq!(manifest::bundled_root(), None);
+}

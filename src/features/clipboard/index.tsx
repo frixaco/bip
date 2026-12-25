@@ -591,8 +591,10 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
         when={searchParams()}
         else={
           <View class="flex-1" testID="history-setup">
-            <View class={searchBar}>
-              <BackButton id="history-back" back={p.back} />
+            <View class={searchBar} desktop={{ windowDrag: true }}>
+              <View desktop={{ windowDrag: false }}>
+                <BackButton id="history-back" back={p.back} />
+              </View>
               <Icon name="clipboard" size={16} tone="primary" />
               <Text class="flex-1 text-[16px] font-medium text-foreground">Clipboard History</Text>
             </View>
@@ -635,6 +637,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             autoFocus
             separator={false}
             testID="history"
+            desktop={{ windowDrag: true }}
             accessibilityLabel="Clipboard history"
             searchAccessibilityLabel="Search clipboard"
             placeholder="Search clipboard…"
@@ -650,19 +653,23 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             listClass="flex-1 w-[44%] px-2 py-1.5 border-r border-divider"
             searchPrefix={
               <View class="flex-row items-center gap-2">
-                <BackButton id="history-back" back={p.back} />
+                <View desktop={{ windowDrag: false }}>
+                  <BackButton id="history-back" back={p.back} />
+                </View>
                 <Icon name="search" size={15} tone="muted" />
               </View>
             }
             searchSuffix={
-              <Dropdown
-                id="history-filter"
-                label="Filter by type"
-                value={kind() || "all"}
-                set={value => change(query(), value === "all" ? "" : value)}
-                options={FILTER_OPTIONS}
-                class="min-w-[104px]"
-              />
+              <View desktop={{ windowDrag: false }}>
+                <Dropdown
+                  id="history-filter"
+                  label="Filter by type"
+                  value={kind() || "all"}
+                  set={value => change(query(), value === "all" ? "" : value)}
+                  options={FILTER_OPTIONS}
+                  class="min-w-[104px]"
+                />
+              </View>
             }
             items={rows().map(row => ({
               id: String(row.id),
@@ -675,7 +682,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             onSelect={e => run("paste", Number(e.id))}
             onCancel={p.back}
             empty={
-              <View class="pt-16 items-center gap-2">
+              <View class="pt-16 items-center gap-2" desktop={{ windowDrag: false }}>
                 <Text class="text-[13px] text-muted-foreground">
                   {entries.error() ? "Couldn’t load history" : query() || kind() ? "No results" : "No copies yet"}
                 </Text>
@@ -694,7 +701,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
               const swatch = () => (kindName() === "color" ? hexColor(row()?.preview ?? "") : null);
               const thumb = () => (kindName() === "image" && !missing() && !failedThumbs()[entry.id] ? row()?.image ?? null : null);
               return (
-                <View testID={`history-${entry.id}`} class="flex-1 flex-row items-center gap-2">
+                <View testID={`history-${entry.id}`} desktop={{ windowDrag: false }} class="flex-1 flex-row items-center gap-2">
                   <If
                     when={swatch()}
                     else={

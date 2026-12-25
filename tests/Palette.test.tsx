@@ -639,3 +639,170 @@ test("Script Prompt validates up to 3 arguments, handles errors and Escape; bip:
     ["bip://run/cmd:release", "always:tok-1"],
   ]);
 });
+
+test("palette search bar and lens strip drag regions stay interactive for typing, clearing, and lens switching", async () => {
+  let serverLists = 0;
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { files: true, values: { files: { roots: ["~/Documents"] } }, bindings: [], sources: {} },
+        "Bip.files": (_q: string, _browse: boolean, hidden: boolean) => [
+          {
+            id: "file:/Users/demo/Documents/README.md",
+            label: "README.md",
+            kind: "File",
+            group: "Files",
+            actions: ["reveal", "open", "quick-look"],
+            target: "/Users/demo/Documents/README.md",
+          },
+          ...(hidden ? [{
+            id: "file:/Users/demo/Documents/.gitignore",
+            label: ".gitignore",
+            kind: "File",
+            group: "Files",
+            actions: ["reveal", "open", "quick-look"],
+            target: "/Users/demo/Documents/.gitignore",
+          }] : []),
+        ],
+        "Bip.preview": () => ({ kind: "md", size: 512, modified: "Today, 12:00" }),
+        "Bip.request": ({ method }: { method: string }) => {
+          if (method === "servers.list") {
+            serverLists++;
+            return [{ id: "srv-drag", name: "vite-dev", pid: 9001, port: 5173, url: "http://localhost:5173" }];
+          }
+          return null;
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Suggestions");
+  expect(app.shows("id:palette-lens-container")).toBe(true);
+  expect(app.layout("id:palette-lens-container")!.height).toBeGreaterThan(0);
+
+  // Typing and clearing inside draggable Command header stay responsive.
+  await app.type("id:palette", "safri");
+  await app.waitFor("Safari");
+  await app.press("id:clear-search");
+  await app.waitFor("Suggestions");
+
+  // Switching to Files lens keeps back button, scope dropdown, hidden toggle, and search input clickable.
+  await app.press("id:lens-files");
+  await app.waitFor("README.md");
+  await app.press("id:toggle-hidden");
+  await app.waitFor(".gitignore");
+  await app.press("id:toggle-hidden");
+  await app.waitUntil(() => !app.texts().includes(".gitignore"));
+
+  // Switching to Servers lens keeps filter input, clear button, and refresh icon clickable.
+  await app.press("id:lens-servers");
+  await app.waitFor("text:localhost:5173");
+  await app.type("id:servers-search", "vite");
+  await app.waitFor("id:clear-search");
+  await app.press("id:clear-search");
+  const beforeRefresh = serverLists;
+  await app.press("id:servers-refresh");
+  await app.waitUntil(() => serverLists > beforeRefresh);
+
+  // Returning to All lens restores home palette and typing.
+  await app.press("id:lens-all");
+  await app.waitFor("Suggestions");
+  await app.type("id:palette", "safari");
+  await app.waitFor("Safari");
+});
+
+test("Restart to Update row appears for ready OTA patches and app updates and invokes installReadyUpdate", async () => {
+  // 1. OTA signed package patch (.nshpkg): shows "Restart to Update" + "Patch #42" on Home & matching queries,
+  //    hides on unrelated queries, and calls updates.restart(force: true) + restartToPackage on press.
+  const patchEvents: string[] = [];
+  const patchApp = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: { updates: { mode: "ask" } }, bindings: [], sources: {} },
+        "Bip.request": (payload: { method: string; force?: boolean }) => {
+          if (payload.method === "updates.status") return { mode: "ask", checkDue: true };
+          if (payload.method === "updates.restart") {
+            patchEvents.push(`rpc:updates.restart:force=${String(payload.force)}`);
+            return null;
+          }
+          return null;
+        },
+      },
+      "nsh/updater": {
+        checkForPackage: async () => ({ version: "0.2.0", build: 42, notes: "Fast patch" }),
+        downloadPackage: async () => { patchEvents.push("downloadPackage"); },
+        restartToPackage: async () => { patchEvents.push("restartToPackage"); },
+        checkForUpdate: async () => null,
+      },
+    },
+  });
+
+  await patchApp.waitFor("id:restart-to-update");
+  expect(patchApp.texts()).toContain("Restart to Update");
+  expect(patchApp.texts()).toContain("Patch #42");
+
+  // Unrelated query hides the update row; "update" and "restart" queries show it.
+  await patchApp.type("id:palette", "safari");
+  await patchApp.waitFor("Safari");
+  expect(patchApp.shows("id:restart-to-update")).toBe(false);
+
+  await patchApp.clear("id:palette");
+  await patchApp.type("id:palette", "update");
+  await patchApp.waitFor("id:restart-to-update");
+
+  await patchApp.clear("id:palette");
+  await patchApp.type("id:palette", "restart");
+  await patchApp.waitFor("id:restart-to-update");
+
+  await patchApp.press("id:restart-to-update");
+  await patchApp.waitUntil(() => patchEvents.includes("restartToPackage"));
+  expect(patchEvents).toEqual([
+    "downloadPackage",
+    "rpc:updates.restart:force=true",
+    "restartToPackage",
+  ]);
+
+  // 2. Whole-app update fallback: shows "v0.3.0" badge and invokes installAndRestart on press.
+  const appEvents: string[] = [];
+  const fullApp = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: { updates: { mode: "ask" } }, bindings: [], sources: {} },
+        "Bip.request": (payload: { method: string; force?: boolean }) => {
+          if (payload.method === "updates.status") return { mode: "ask", checkDue: true };
+          if (payload.method === "updates.restart") {
+            appEvents.push(`rpc:updates.restart:force=${String(payload.force)}`);
+            return null;
+          }
+          return null;
+        },
+      },
+      "nsh/updater": {
+        checkForPackage: async () => null,
+        checkForUpdate: async () => ({
+          version: "0.3.0",
+          notes: "New shell",
+          url: "https://github.com/frixaco/bip/releases/tag/v0.3.0",
+          canInstall: true,
+          shell: true,
+        }),
+        downloadUpdate: async () => { appEvents.push("downloadUpdate"); },
+        installAndRestart: async () => { appEvents.push("installAndRestart"); },
+      },
+    },
+  });
+
+  await fullApp.waitFor("id:restart-to-update");
+  expect(fullApp.texts()).toContain("Restart to Update");
+  expect(fullApp.texts()).toContain("v0.3.0");
+  await fullApp.press("id:restart-to-update");
+  await fullApp.waitUntil(() => appEvents.includes("installAndRestart"));
+  expect(appEvents).toEqual([
+    "downloadUpdate",
+    "rpc:updates.restart:force=true",
+    "installAndRestart",
+  ]);
+});

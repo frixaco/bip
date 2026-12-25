@@ -1,0 +1,312 @@
+import { appInfo, computed, openUrl, signal, type Accessor } from "nsh";
+import {
+  checkForPackage,
+  checkForUpdate,
+  downloadPackage,
+  downloadUpdate,
+  installAndRestart,
+  restartToPackage,
+  runningPackage,
+  shellInfo,
+  type UpdateProgress,
+} from "nsh/updater";
+import { Bip } from "bip-native";
+
+export type ReadyUpdate = {
+  kind: "package" | "app";
+  version: string;
+  build?: number;
+  notes?: string | null;
+  canInstall: boolean;
+  url?: string;
+};
+
+export type UpdateStatusView = {
+  phase: "idle" | "checking" | "downloading" | "ready" | "up-to-date" | "error";
+  progress: number | null;
+  message: string;
+  ready: ReadyUpdate | null;
+};
+
+type UpdateRuntime = {
+  checkForPackage: typeof checkForPackage;
+  downloadPackage: typeof downloadPackage;
+  restartToPackage: typeof restartToPackage;
+  runningPackage: typeof runningPackage;
+  shellInfo: typeof shellInfo;
+  checkForUpdate: typeof checkForUpdate;
+  downloadUpdate: typeof downloadUpdate;
+  installAndRestart: typeof installAndRestart;
+  openUrl: (url: string) => Promise<unknown>;
+  request: (payload: Record<string, unknown>) => Promise<unknown>;
+};
+
+const defaultRuntime: UpdateRuntime = {
+  checkForPackage: (opts) => checkForPackage(opts),
+  downloadPackage: (onProgress) => downloadPackage(onProgress),
+  restartToPackage: () => restartToPackage(),
+  runningPackage: () => runningPackage(),
+  shellInfo: () => shellInfo(),
+  checkForUpdate: (opts) => checkForUpdate(opts),
+  downloadUpdate: (onProgress, opts) => downloadUpdate(onProgress, opts),
+  installAndRestart: () => installAndRestart(),
+  openUrl: (url) => openUrl(url),
+  request: (payload) => Bip.request(payload),
+};
+
+let runtime: UpdateRuntime = defaultRuntime;
+
+const INITIAL_STATUS: UpdateStatusView = {
+  phase: "idle",
+  progress: null,
+  message: "",
+  ready: null,
+};
+
+const statusSignal = signal<UpdateStatusView>(INITIAL_STATUS);
+let inFlight: Promise<ReadyUpdate | null> | null = null;
+
+export const updateStatus: Accessor<UpdateStatusView> = () => statusSignal();
+export const readyUpdate: Accessor<ReadyUpdate | null> = computed(() => statusSignal().ready);
+
+/** @internal Swap native updater/bridge bindings and reset reactive state in tests. */
+export function configureUpdaterForTest(overrides?: Partial<UpdateRuntime> | null): void {
+  runtime = overrides ? { ...defaultRuntime, ...overrides } : defaultRuntime;
+  inFlight = null;
+  statusSignal.set(INITIAL_STATUS);
+}
+
+function progressFraction(progress: UpdateProgress): number | null {
+  if (progress.total == null || !Number.isFinite(progress.total) || progress.total <= 0) {
+    return null;
+  }
+  const ratio = progress.received / progress.total;
+  if (!Number.isFinite(ratio)) return null;
+  return Math.max(0, Math.min(1, ratio));
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === "string" && err) return err;
+  return fallback;
+}
+
+export function runningVersionLabel(): string {
+  try {
+    const pkg = runtime.runningPackage();
+    if (pkg && typeof pkg === "object" && typeof pkg.version === "string" && pkg.version) {
+      return `${pkg.version} (patch build ${pkg.build})`;
+    }
+  } catch {
+    // Unavailable in headless or development runs.
+  }
+  try {
+    const shell = runtime.shellInfo();
+    if (shell && typeof shell === "object" && typeof shell.version === "string" && shell.version) {
+      return shell.build != null ? `${shell.version} (build ${shell.build})` : shell.version;
+    }
+  } catch {
+    // Unavailable in headless or development runs.
+  }
+  let fallbackVersion = "0.1.0";
+  try {
+    const info = appInfo();
+    if (info && typeof info.version === "string" && info.version) {
+      fallbackVersion = info.version;
+    }
+  } catch {
+    // Keep default fallback version.
+  }
+  return `${fallbackVersion} (dev)`;
+}
+
+export async function checkForUpdates(
+  options?: { quiet?: boolean; mode?: string; force?: boolean },
+): Promise<ReadyUpdate | null> {
+  const quiet = options?.quiet ?? false;
+  const mode = options?.mode;
+  const force = options?.force ?? false;
+
+  if (quiet && mode === "off") {
+    return null;
+  }
+
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const run = (async (): Promise<ReadyUpdate | null> => {
+    if (quiet && !force) {
+      try {
+        const status = await runtime.request({ method: "updates.status" }) as {
+          mode?: string;
+          checkDue?: boolean;
+        } | null;
+        if (status?.mode === "off" || status?.checkDue === false) {
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    }
+
+    if (!quiet) {
+      statusSignal.set({
+        phase: "checking",
+        progress: null,
+        message: "Checking for updates…",
+        ready: null,
+      });
+    }
+
+    try {
+      // Check OTA signed code package (.nshpkg) first.
+      const pkg = await runtime.checkForPackage();
+      if (pkg) {
+        const label = `Bip ${pkg.version} (patch build ${pkg.build})`;
+        statusSignal.set({
+          phase: "downloading",
+          progress: 0,
+          message: `Downloading ${label}…`,
+          ready: null,
+        });
+        await runtime.downloadPackage((p) => {
+          statusSignal.set({
+            phase: "downloading",
+            progress: progressFraction(p),
+            message: `Downloading ${label}…`,
+            ready: null,
+          });
+        });
+        const ready: ReadyUpdate = {
+          kind: "package",
+          version: pkg.version,
+          build: pkg.build,
+          notes: pkg.notes ?? null,
+          canInstall: true,
+        };
+        statusSignal.set({
+          phase: "ready",
+          progress: 1,
+          message: `${label} is ready to restart.`,
+          ready,
+        });
+        return ready;
+      }
+
+      // Fall back to zstd delta-patched whole-app update.
+      const app = await runtime.checkForUpdate();
+      if (app) {
+        if (app.canInstall) {
+          statusSignal.set({
+            phase: "downloading",
+            progress: 0,
+            message: `Downloading Bip ${app.version}…`,
+            ready: null,
+          });
+          await runtime.downloadUpdate((p) => {
+            statusSignal.set({
+              phase: "downloading",
+              progress: progressFraction(p),
+              message: `Downloading Bip ${app.version}…`,
+              ready: null,
+            });
+          });
+          const ready: ReadyUpdate = {
+            kind: "app",
+            version: app.version,
+            notes: app.notes ?? null,
+            canInstall: true,
+            url: app.url,
+          };
+          statusSignal.set({
+            phase: "ready",
+            progress: 1,
+            message: `Bip ${app.version} is ready to install.`,
+            ready,
+          });
+          return ready;
+        }
+
+        const ready: ReadyUpdate = {
+          kind: "app",
+          version: app.version,
+          notes: app.notes ?? null,
+          canInstall: false,
+          url: app.url,
+        };
+        statusSignal.set({
+          phase: "ready",
+          progress: null,
+          message: `Bip ${app.version} is available to download.`,
+          ready,
+        });
+        return ready;
+      }
+
+      if (!quiet) {
+        statusSignal.set({
+          phase: "up-to-date",
+          progress: null,
+          message: "Bip is up to date.",
+          ready: null,
+        });
+      }
+      return null;
+    } catch (err) {
+      if (!quiet) {
+        statusSignal.set({
+          phase: "error",
+          progress: null,
+          message: errorMessage(err, "Update check failed."),
+          ready: null,
+        });
+      }
+      return null;
+    }
+  })();
+
+  inFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (inFlight === run) {
+      inFlight = null;
+    }
+  }
+}
+
+export async function installReadyUpdate(
+  options?: { force?: boolean; paletteVisible?: boolean; activeScriptCount?: number },
+): Promise<void> {
+  const ready = readyUpdate();
+  if (!ready) {
+    return;
+  }
+  if (!ready.canInstall) {
+    if (ready.url) {
+      await runtime.openUrl(ready.url);
+    }
+    return;
+  }
+  try {
+    await runtime.request({
+      method: "updates.restart",
+      force: options?.force ?? true,
+      palette_visible: options?.paletteVisible ?? false,
+      active_script_count: options?.activeScriptCount ?? 0,
+    });
+    if (ready.kind === "package") {
+      await runtime.restartToPackage();
+    } else {
+      await runtime.installAndRestart();
+    }
+  } catch (err) {
+    statusSignal.set({
+      phase: "error",
+      progress: null,
+      message: errorMessage(err, "Could not restart to install update."),
+      ready,
+    });
+  }
+}

@@ -22,5 +22,12 @@
     }
   },
   "theme": "theme.json",
+  "updater": {
+    "github": "frixaco/bip",
+    "publicKey": "qp2jzXdm+xOWeFYfkyvZc891JpgwKF4hHHqAz64IMg0=",
+    "packages": {
+      "roots": ["u0aaKTPLSQiwwXFQEI/pqumDcEES7HMGrL8P5kGVEuk="]
+    }
+  },
   "dependencies": { "bip-native": { "path": "ext/bip-native" } }
 }

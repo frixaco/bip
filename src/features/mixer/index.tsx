@@ -278,20 +278,24 @@ export function Mixer(p: { back: () => void }) {
 
   return (
     <View class="flex-1" testID="mixer">
-      <View class={searchBar}>
-        <BackButton id="mixer-back" back={p.back} />
+      <View class={searchBar} desktop={{ windowDrag: true }}>
+        <View desktop={{ windowDrag: false }}>
+          <BackButton id="mixer-back" back={p.back} />
+        </View>
         <Icon name="volume" size={16} tone="primary" />
         <Text role="header" class="flex-1 text-[16px] font-medium text-foreground">Volume Mixer</Text>
-        <Dropdown
-          id="mixer-output"
-          label="Output device"
-          options={devices()}
-          value={selected()}
-          disabled={blocked() || !devices().length}
-          placeholder={devices().length ? "Choose output" : "No outputs"}
-          set={value => { if (value !== selected()) void send("output", value, 0); }}
-          class="min-w-[180px] max-w-[260px]"
-        />
+        <View desktop={{ windowDrag: false }}>
+          <Dropdown
+            id="mixer-output"
+            label="Output device"
+            options={devices()}
+            value={selected()}
+            disabled={blocked() || !devices().length}
+            placeholder={devices().length ? "Choose output" : "No outputs"}
+            set={value => { if (value !== selected()) void send("output", value, 0); }}
+            class="min-w-[180px] max-w-[260px]"
+          />
+        </View>
       </View>
 
       <If when={message()}>

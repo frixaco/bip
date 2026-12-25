@@ -6,6 +6,7 @@ import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
 import { isClaimedByGlobalHotkey, suppressConflictingActions } from "../state/hotkeys";
 import { fileRevision, message, profile, save, widgets } from "../state/profile";
+import { installReadyUpdate, readyUpdate } from "../state/updates";
 import {
   ActionPanel,
   BackButton,
@@ -32,6 +33,20 @@ type Details = { icon?: string; kind: string; size?: number; created?: string; m
 const PREVIEW_WIDTH = 270; // 36% of 748px (leaves 64% = 478px for wide results list)
 const SEARCH_HEIGHT = 54;
 const LENS_HEIGHT = 38;
+const UPDATE_BANNER_HEIGHT = 44;
+
+function matchesUpdateQuery(raw: string): boolean {
+  const q = raw.trim().toLowerCase();
+  if (q.length < 3) return false;
+  return q.includes("update") || q.includes("restart") || q.includes("patch")
+    || "update".startsWith(q) || "restart".startsWith(q);
+}
+
+function formatUpdateBadge(update: { kind?: string; version: string; build?: number | null }): string {
+  if (update.kind === "package" && update.build != null) return `Patch #${update.build}`;
+  const v = update.version.trim();
+  return v.startsWith("v") ? v : `v${v}`;
+}
 
 function fileSize(bytes?: number) {
   if (bytes == null) return;
@@ -522,7 +537,10 @@ export function Search(p: {
   const loading = () => !!request() && response.loading();
   const emptyFiles = () => browse() && !profile()?.files;
   const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : "Search apps, files, or calculate…";
+  const pendingUpdate = computed(() => readyUpdate());
+  const showUpdateBanner = computed(() => !!pendingUpdate() && !p.page && !isCalcHero() && (home() || matchesUpdateQuery(p.query)));
   const lensHeight = () => showLenses() ? LENS_HEIGHT : 0;
+  const updateBannerHeight = () => showUpdateBanner() ? UPDATE_BANNER_HEIGHT : 0;
   const cardHeight = () => cards().length ? cards().length * 84 + 6 : 0;
   const notice = computed(() => {
     if (panel()) return "";
@@ -538,7 +556,7 @@ export function Search(p: {
   // Submitting the search field and choosing a row both emit Command.onSelect.
   // Only a pointer over the list should take focus back from the cards.
   function pointAt(y: number) {
-    if (y >= SEARCH_HEIGHT + lensHeight() + cardHeight()) card.set(-1);
+    if (y >= SEARCH_HEIGHT + lensHeight() + updateBannerHeight() + cardHeight()) card.set(-1);
   }
   return <>
     <View class="flex-1" onTouchStartCapture={e => pointAt(e.pageY)}>
@@ -548,6 +566,7 @@ export function Search(p: {
         filterable={false}
         separator={false}
         testID="palette"
+        desktop={{ windowDrag: true }}
         accessibilityLabel="Bip results"
         searchAccessibilityLabel={placeholder()}
         query={p.query}
@@ -562,16 +581,20 @@ export function Search(p: {
         searchPrefix={
           browse() ? (
             <View class="flex-row items-center gap-2">
-              <BackButton id="back" back={p.back} />
+              <View desktop={{ windowDrag: false }}>
+                <BackButton id="back" back={p.back} />
+              </View>
               <Icon name="folder" size={16} tone="primary" />
             </View>
           ) : p.page ? (
-            <BackButton id="back" back={p.back} />
+            <View desktop={{ windowDrag: false }}>
+              <BackButton id="back" back={p.back} />
+            </View>
           ) : (
             <Icon name="search" size={16} tone={isCalcHero() ? "primary" : "muted"} />
           )
         }
-        searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2">
+        searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
           <If when={p.query}><ClearSearch clear={() => { change(""); field?.focus(); }} /></If>
           <If when={browse() && !emptyFiles()}>
             <Dropdown
@@ -602,7 +625,7 @@ export function Search(p: {
         </View></If>}
         listStyle={isCalcHero()
           ? { display: "none" }
-          : { marginTop: lensHeight() + cardHeight(), marginRight: browse() && rows().length ? PREVIEW_WIDTH : 0 }}
+          : { marginTop: lensHeight() + updateBannerHeight() + cardHeight(), marginRight: browse() && rows().length ? PREVIEW_WIDTH : 0 }}
         loading={!profile() || (!matches().length && loading())}
         items={isCalcHero() ? [] : rows().map(r => ({
           id: r.id,
@@ -615,7 +638,7 @@ export function Search(p: {
         renderItem={entry => {
           const item = rowMap().get(entry.id);
           return (
-            <View class="flex-1 flex-row items-center gap-2">
+            <View class="flex-1 flex-row items-center gap-2" desktop={{ windowDrag: false }}>
               <RowIcon
                 id={entry.id === "translating" ? "translate" : entry.id}
                 kind={entry.keywords[0] ?? ""}
@@ -642,12 +665,12 @@ export function Search(p: {
             </View>
           );
         }}
-        empty={isCalcHero() ? <View /> : browse() ? <View class="pt-16 items-center gap-2.5">
+        empty={isCalcHero() ? <View desktop={{ windowDrag: false }} /> : browse() ? <View class="pt-16 items-center gap-2.5" desktop={{ windowDrag: false }}>
           <Text class="text-[14px] text-muted-foreground">{emptyFiles() ? "Choose which folders to search" :
             response.error() ? "Couldn’t search these folders" : "No matching files or folders"}</Text>
           <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
         </View> : (
-          <View class="pt-16 items-center">
+          <View class="pt-16 items-center" desktop={{ windowDrag: false }}>
             <Text class="text-[14px] text-muted-foreground">No results</Text>
           </View>
         )}
@@ -655,9 +678,38 @@ export function Search(p: {
         onHighlightChange={e => highlight.set(e.highlighted)} onCancel={p.back}
         onSelect={e => run(rows().find(r => r.id === e.id))} />
       <If when={showLenses()}>
-        <View class="absolute inset-x-0" style={{ top: SEARCH_HEIGHT }}>
+        <View testID="palette-lens-container" class="absolute inset-x-0" style={{ top: SEARCH_HEIGHT }} desktop={{ windowDrag: true }}>
           <LensStrip active={activeLens()} select={p.selectLens} />
         </View>
+      </If>
+      <If when={showUpdateBanner() ? pendingUpdate() : undefined}>
+        {update => {
+          const badge = () => formatUpdateBadge(update());
+          return (
+            <View
+              class="absolute inset-x-0 px-3 justify-center"
+              style={{ top: SEARCH_HEIGHT + lensHeight(), height: UPDATE_BANNER_HEIGHT }}
+              desktop={{ windowDrag: false }}
+            >
+              <Button
+                testID="restart-to-update"
+                accessibilityLabel={`Restart to Update (${badge()})`}
+                onPress={() => {
+                  void installReadyUpdate({ force: true }).catch(e => p.fail(String(e)));
+                }}
+                class="h-9 px-3 rounded-[10px] bg-primary-soft border border-primary-border hover:bg-accent focus-visible:bg-accent flex-row items-center gap-2.5"
+              >
+                <Icon name="refresh" size={14} tone="primary" />
+                <Text class="flex-1 text-[13px] font-medium text-foreground line-clamp-1">
+                  Restart to Update
+                </Text>
+                <Text testID="restart-to-update-badge" class="text-[11px] font-medium text-primary tabular-nums">
+                  {badge()}
+                </Text>
+              </Button>
+            </View>
+          );
+        }}
       </If>
       <If when={isCalcHero() ? matches()[0] : undefined}>
         {answer => (
@@ -717,7 +769,7 @@ export function Search(p: {
         )}
       </If>
       <If when={cards().length > 0}>
-        <View class="absolute inset-x-0" style={{ top: SEARCH_HEIGHT + lensHeight() }}>
+        <View class="absolute inset-x-0" style={{ top: SEARCH_HEIGHT + lensHeight() + updateBannerHeight() }}>
           <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()} connect={!!profile()?.values.launcher?.usage}
             hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
         </View>

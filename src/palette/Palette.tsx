@@ -215,7 +215,7 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
   const displayAddress = (row: ServerRow) => row.url ? row.url.replace(/^https?:\/\//, "") : row.name;
 
   return <View testID="servers-view" class="flex-1">
-    <View class={searchBar}>
+    <View class={searchBar} desktop={{ windowDrag: true }}>
       <Icon name="server" size={16} tone="primary" />
       <Input
         testID="servers-search"
@@ -228,12 +228,21 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
           const row = selected();
           if (row?.url) void runServerAction("open", row);
         }}
+        desktop={{ windowDrag: false }}
         class={searchText}
       />
-      <If when={filter()}><ClearSearch clear={() => filter.set("")} /></If>
-      <IconButton id="servers-refresh" icon="refresh" label="Refresh servers" press={refreshServers} />
+      <If when={filter()}>
+        <View desktop={{ windowDrag: false }}>
+          <ClearSearch clear={() => filter.set("")} />
+        </View>
+      </If>
+      <View desktop={{ windowDrag: false }}>
+        <IconButton id="servers-refresh" icon="refresh" label="Refresh servers" press={refreshServers} />
+      </View>
     </View>
-    <LensStrip active="servers" select={p.selectLens} />
+    <View desktop={{ windowDrag: true }}>
+      <LensStrip active="servers" select={p.selectLens} />
+    </View>
     <Scroll testID="servers-list" accessibilityLabel="Running dev servers" class="flex-1" contentClass="px-2 py-2 pb-12 gap-1">
       <If when={!rows().length}>
         <View class="pt-16 items-center gap-2.5">
@@ -515,14 +524,18 @@ export function Palette(p: Props) {
       }</Each>
       <If when={page() === "clipboard.history"}>
         <View class="flex-1">
-          <LensStrip active="clipboard" select={selectLens} />
+          <View desktop={{ windowDrag: true }}>
+            <LensStrip active="clipboard" select={selectLens} />
+          </View>
           <History back={back} hide={hide} settings={() => p.settings("clipboard")} />
         </View>
       </If>
       <If when={page() === "emoji"}><Emoji back={back} hide={hide} settings={() => p.settings()} /></If>
       <If when={page() === "mixer"}>
         <View class="flex-1">
-          <LensStrip active="mixer" select={selectLens} />
+          <View desktop={{ windowDrag: true }}>
+            <LensStrip active="mixer" select={selectLens} />
+          </View>
           <Mixer back={back} />
         </View>
       </If>
@@ -530,8 +543,10 @@ export function Palette(p: Props) {
         <ServersView selectLens={selectLens} back={back} hide={hide} />
       </If>
       <If when={extensions()}>
-        <View class={searchBar}>
-          <BackButton id="back" back={back} />
+        <View class={searchBar} desktop={{ windowDrag: true }}>
+          <View desktop={{ windowDrag: false }}>
+            <BackButton id="back" back={back} />
+          </View>
           <Text class="text-[15px] font-medium text-foreground">{Bip.find(page())?.label}</Text>
         </View>
         <If when={page() === "extensions"} else={<ExtensionView command={page()} />}>

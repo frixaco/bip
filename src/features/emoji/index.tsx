@@ -284,8 +284,10 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
 
   return (
     <View class="flex-1">
-      <View class={searchBar}>
-        <BackButton id="emoji-back" back={p.back} />
+      <View class={searchBar} desktop={{ windowDrag: true }}>
+        <View desktop={{ windowDrag: false }}>
+          <BackButton id="emoji-back" back={p.back} />
+        </View>
         <Icon name="search" size={15} tone="muted" />
         <Input
           ref={ref => { field = ref; }}
@@ -295,17 +297,24 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
           value={query()}
           onChange={({ value }) => change(value)}
           placeholder="Search emoji…"
+          desktop={{ windowDrag: false }}
           class={searchText}
         />
-        <If when={query() && !panel()}><ClearSearch clear={clear} /></If>
-        <Dropdown
-          id="emoji-tone-picker"
-          label="Skin tone"
-          value={preferredTone()}
-          set={setPreferredTone}
-          options={TONE_OPTIONS}
-          class="min-w-[104px]"
-        />
+        <If when={query() && !panel()}>
+          <View desktop={{ windowDrag: false }}>
+            <ClearSearch clear={clear} />
+          </View>
+        </If>
+        <View desktop={{ windowDrag: false }}>
+          <Dropdown
+            id="emoji-tone-picker"
+            label="Skin tone"
+            value={preferredTone()}
+            set={setPreferredTone}
+            options={TONE_OPTIONS}
+            class="min-w-[104px]"
+          />
+        </View>
       </View>
 
       <Scroll

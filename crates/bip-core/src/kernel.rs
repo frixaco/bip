@@ -170,6 +170,9 @@ impl<P: Platform> Kernel<P> {
             let _ = audio_tx.try_send(Event::Audio);
         });
         let _ = mixer.set_allow_excluded(initial_settings.mixer_allow_excluded().iter().cloned());
+        if let Ok(Some(snapshot)) = crate::updater::for_data(&data).take_restart_snapshot() {
+            restore_restart_snapshot(&data, &mixer, &snapshot);
+        }
         Ok(Self {
             platform,
             catalog: RwLock::new(catalog),
@@ -962,6 +965,234 @@ mod tests {
         let huge = dir.path().join("huge.png");
         std::fs::write(&huge, vec![0u8; 300 * 1024]).unwrap();
         assert!(encode_script_image_icon(&huge).is_none());
+    }
+
+    #[test]
+    fn kernel_open_consumes_update_restart_snapshot_and_restores_saved_state() {
+        use crate::updater::{KeepAwakeSnapshot, MixerAppSnapshot, MixerSnapshot, UpdateManager};
+        use bip_platform::audio::{Audio, Output, Outputs, Process, Stream};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU16, AtomicU32, Ordering},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let data = dir.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+
+        let mgr = UpdateManager::open(data.clone());
+        mgr.prepare_restart(
+            Some(KeepAwakeSnapshot {
+                active: true,
+                manual: true,
+                until_epoch: Some(1_900_000_000),
+                display_may_sleep: true,
+                lid_closed: false,
+                suppressed: false,
+            }),
+            Some(MixerSnapshot {
+                output_id: Some(999_999),
+                apps: vec![MixerAppSnapshot {
+                    id: "com.example.gone".into(),
+                    bundle: "com.example.gone".into(),
+                    volume: 135,
+                    muted: true,
+                }],
+            }),
+        )
+        .unwrap();
+        assert!(data.join("update-restart.json").is_file());
+
+        // Kernel::open consumes update-restart.json, ignores missing mixer apps,
+        // and seeds power.json so Manager::start resumes the Keep Awake session.
+        let _kernel = Kernel::open(bip_platform::Mac, config, data.clone()).unwrap();
+        assert!(!data.join("update-restart.json").exists());
+        assert!(!crate::updater::for_data(&data).has_restart_snapshot());
+
+        let power_json: Value =
+            serde_json::from_slice(&fs::read(data.join("power.json")).unwrap()).unwrap();
+        assert_eq!(power_json["manual"], json!(1_900_000_000));
+        assert_eq!(power_json["until"], json!(1_900_000_000));
+        assert_eq!(power_json["suppression"], Value::Null);
+        assert_eq!(power_json["saw_power"], json!(false));
+        assert_eq!(power_json["withheld"], json!(false));
+
+        // Verify mixer restoration applies volume & mute to running apps while skipping gone apps.
+        struct FakeStream(Arc<AtomicU16>);
+        impl Stream for FakeStream {
+            fn set_volume(&self, percent: u16) {
+                self.0.store(percent, Ordering::Relaxed);
+            }
+            fn healthy(&mut self) -> bool {
+                true
+            }
+        }
+        #[derive(Clone)]
+        struct FakeAudio {
+            selected: Arc<AtomicU32>,
+            streams: Arc<Mutex<HashMap<String, Arc<AtomicU16>>>>,
+        }
+        impl Audio for FakeAudio {
+            fn outputs(&self) -> Result<Outputs, String> {
+                Ok(Outputs {
+                    devices: vec![Output {
+                        id: 42,
+                        name: "Speakers".into(),
+                        bluetooth: false,
+                        rate: 48_000.0,
+                        mixable: true,
+                    }],
+                    selected: Some(self.selected.load(Ordering::Relaxed)),
+                    volume: Some(50),
+                    can_set_volume: true,
+                    muted: Some(false),
+                    can_mute: true,
+                })
+            }
+            fn set_output(&self, id: u32) -> Result<(), String> {
+                if id != 42 {
+                    return Err("Unknown output".into());
+                }
+                self.selected.store(id, Ordering::Relaxed);
+                Ok(())
+            }
+            fn set_volume(&self, _id: u32, _percent: u16) -> Result<(), String> {
+                Ok(())
+            }
+            fn set_muted(&self, _id: u32, _muted: bool) -> Result<(), String> {
+                Ok(())
+            }
+            fn processes(&self) -> Result<Vec<Process>, String> {
+                Ok(vec![
+                    Process {
+                        id: "app:spotify".into(),
+                        pid: 101,
+                        name: "Spotify".into(),
+                        bundle: "com.spotify.client".into(),
+                        playing: true,
+                        objects: vec![1],
+                        mixable: true,
+                    },
+                    Process {
+                        id: "app:music".into(),
+                        pid: 102,
+                        name: "Music".into(),
+                        bundle: "com.apple.Music".into(),
+                        playing: true,
+                        objects: vec![2],
+                        mixable: true,
+                    },
+                ])
+            }
+            fn alive(&self, _app: &Process) -> bool {
+                true
+            }
+            fn recording_allowed(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn start(
+                &self,
+                app: &Process,
+                _device: &Output,
+                percent: u16,
+            ) -> Result<Box<dyn Stream>, String> {
+                let vol = Arc::new(AtomicU16::new(percent));
+                self.streams
+                    .lock()
+                    .unwrap()
+                    .insert(app.id.clone(), vol.clone());
+                Ok(Box::new(FakeStream(vol)))
+            }
+        }
+
+        let audio = FakeAudio {
+            selected: Arc::new(AtomicU32::new(42)),
+            streams: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let mixer = Mixer::new(audio.clone());
+        let snapshot = crate::updater::RestartState {
+            version: Some("0.2.0".into()),
+            saved_at_epoch: 1_800_000_000,
+            keep_awake: None,
+            mixer: Some(MixerSnapshot {
+                output_id: Some(42),
+                apps: vec![
+                    MixerAppSnapshot {
+                        id: "app:gone".into(),
+                        bundle: "com.example.gone".into(),
+                        volume: 50,
+                        muted: false,
+                    },
+                    MixerAppSnapshot {
+                        id: "app:spotify".into(),
+                        bundle: "com.spotify.client".into(),
+                        volume: 140,
+                        muted: false,
+                    },
+                    MixerAppSnapshot {
+                        id: "app:music".into(),
+                        bundle: "com.apple.Music".into(),
+                        volume: 75,
+                        muted: true,
+                    },
+                ],
+            }),
+        };
+        restore_restart_snapshot(&data, &mixer, &snapshot);
+
+        let snap = mixer.snapshot().unwrap();
+        let spotify = snap.apps.iter().find(|a| a.id == "app:spotify").unwrap();
+        assert_eq!(spotify.volume, 140);
+        assert!(!spotify.muted);
+        let music = snap.apps.iter().find(|a| a.id == "app:music").unwrap();
+        assert_eq!(music.volume, 75);
+        assert!(music.muted);
+    }
+}
+
+fn restore_restart_snapshot(data: &Path, mixer: &Mixer, snapshot: &crate::updater::RestartState) {
+    if let Some(keep_awake) = &snapshot.keep_awake
+        && keep_awake.active
+    {
+        let power_path = data.join("power.json");
+        let mut saved = fs::read(&power_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let manual = if keep_awake.manual {
+            Some(keep_awake.until_epoch.filter(|&t| t > 0).unwrap_or(0))
+        } else {
+            keep_awake.until_epoch.filter(|&t| t > 0)
+        };
+        if let Some(target) = manual {
+            saved.insert("manual".into(), json!(target));
+            saved.insert("until".into(), json!((target > 0).then_some(target)));
+        } else {
+            saved.entry("manual").or_insert(Value::Null);
+            saved.entry("until").or_insert(Value::Null);
+        }
+        saved.insert("suppression".into(), Value::Null);
+        saved.entry("duration").or_insert(Value::Null);
+        saved.entry("saw_power").or_insert(json!(false));
+        saved.entry("withheld").or_insert(json!(false));
+        if let Ok(bytes) = serde_json::to_vec(&Value::Object(saved)) {
+            let _ = crate::store::write_atomic(&power_path, &bytes);
+        }
+    }
+    if let Some(mixer_snap) = &snapshot.mixer {
+        if let Some(output_id) = mixer_snap.output_id {
+            let _ = mixer.set_output(output_id);
+        }
+        for app in &mixer_snap.apps {
+            if app.volume != 100 {
+                let _ = mixer.set_app_volume(&app.id, app.volume);
+            }
+            if app.muted {
+                let _ = mixer.set_app_muted(&app.id, true);
+            }
+        }
     }
 }
 
