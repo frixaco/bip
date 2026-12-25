@@ -332,43 +332,54 @@ function OnboardingContent() {
             title="Global Shortcut"
             note={
               toggleChord()
-                ? "Press your shortcut anywhere to open Bip."
-                : "Assign a shortcut to open Bip. To use ⌘Space, disable Spotlight’s shortcut first."
+                ? "Press anywhere to open Bip."
+                : "Assign a shortcut to open Bip. Disable Spotlight’s shortcut to use ⌘Space."
             }
             badge={
               <If when={toggleChord()}>
                 <Chip id="onboarding-shortcut-status" label="Set" icon="check" tone="primary" />
               </If>
             }
-          >
-            <If when={toggleChord() !== "cmd+space"}>
-              <Button
-                testID="onboarding-shortcut-cmd-space"
-                accessibilityLabel="Use ⌘Space"
-                disabled={savingToggle()}
-                onPress={() => void bindToggle("cmd+space")}
-                class="h-8 px-3 rounded-[8px] border border-primary-border bg-primary-soft hover:bg-accent focus-visible:bg-accent flex-row items-center gap-2 disabled:opacity-50"
-              >
-                <Text class="text-[12px] font-medium text-foreground">Use ⌘Space</Text>
-              </Button>
-            </If>
-            <ChordRecorder
-              id="onboarding-shortcut-record"
-              value={toggleChord()}
-              idleLabel="Record Custom…"
-              onRecord={chord => void bindToggle(chord)}
-              onClear={toggleChord() ? () => void clearToggle() : undefined}
-            />
-            <Button
-              testID="onboarding-shortcut-settings"
-              accessibilityLabel="Open Keyboard Shortcuts"
-              onPress={() => void openKeyboardSettings()}
-              class="h-8 px-3 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1.5"
-            >
-              <Icon name="external-link" size={12} tone="secondary" />
-              <Text class="text-[12px] text-foreground">Keyboard Shortcuts…</Text>
-            </Button>
-          </SetupCard>
+            trailing={
+              <If when={toggleChord()}>
+                <ChordRecorder
+                  id="onboarding-shortcut-record"
+                  value={toggleChord()}
+                  idleLabel="Change…"
+                  onRecord={chord => void bindToggle(chord)}
+                  onClear={() => void clearToggle()}
+                />
+              </If>
+            }
+            children={!toggleChord() ? (
+              <>
+                <Button
+                  testID="onboarding-shortcut-cmd-space"
+                  accessibilityLabel="Use ⌘Space"
+                  disabled={savingToggle()}
+                  onPress={() => void bindToggle("cmd+space")}
+                  class="h-7 px-2.5 rounded-[7px] border border-primary-border bg-primary-soft hover:bg-accent focus-visible:bg-accent flex-row items-center disabled:opacity-50"
+                >
+                  <Text class="text-[12px] font-medium text-primary">Use ⌘Space</Text>
+                </Button>
+                <ChordRecorder
+                  id="onboarding-shortcut-record"
+                  value=""
+                  idleLabel="Record Custom…"
+                  onRecord={chord => void bindToggle(chord)}
+                />
+                <Button
+                  testID="onboarding-shortcut-settings"
+                  accessibilityLabel="Open Keyboard Shortcuts"
+                  onPress={() => void openKeyboardSettings()}
+                  class="h-7 px-2 rounded-[7px] hover:bg-secondary focus-visible:bg-accent flex-row items-center gap-1"
+                >
+                  <Text class="text-[11px] text-muted-foreground">Spotlight settings</Text>
+                  <Icon name="external-link" size={11} tone="muted" />
+                </Button>
+              </>
+            ) : undefined}
+          />
 
           <SetupCard
             id="onboarding-card-accessibility"
@@ -482,15 +493,14 @@ function OnboardingContent() {
                 set={v => void toggleClipboard(v)}
               />
             }
-          >
-            <If when={!clipAlwaysAllowed()}>
+            children={!clipAlwaysAllowed() ? (
               <Control
                 id="onboarding-clipboard-request"
                 label="Request Pasteboard Access"
                 press={() => void requestPasteboard()}
               />
-            </If>
-          </SetupCard>
+            ) : undefined}
+          />
 
           <SetupCard
             id="onboarding-card-login"

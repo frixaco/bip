@@ -319,21 +319,24 @@ export function ChordRecorder(p: {
   }
 
   const baseId = () => p.id ?? "shortcut-recorder";
+  const chordLabel = () => formatChordParts(p.value).join(" ");
   return (
     <View class="gap-1.5">
-      <View class="flex-row items-center gap-2">
+      <View class="flex-row items-center gap-1.5">
         <If
           when={active()}
           else={
             <Button
               testID={baseId()}
-              accessibilityLabel={p.idleLabel ?? "Record Shortcut"}
+              accessibilityLabel={p.value.trim() ? `${p.idleLabel ?? "Change Shortcut"} (${chordLabel()})` : (p.idleLabel ?? "Record Shortcut")}
               onPress={start}
-              class="h-8 px-3 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center gap-2"
+              class="h-7 px-2.5 rounded-[7px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1.5"
             >
-              <Icon name="keyboard" size={14} tone="secondary" />
-              <If when={p.value.trim()} else={<Text class="text-[12px] font-medium text-foreground">{p.idleLabel ?? "Record Shortcut"}</Text>}>
-                <Keycaps chord={p.value} />
+              <If
+                when={p.value.trim()}
+                else={<Text class="text-[12px] font-medium text-foreground">{p.idleLabel ?? "Record Shortcut"}</Text>}
+              >
+                <Text class="text-[12px] font-medium tabular-nums text-foreground">{chordLabel()}</Text>
               </If>
             </Button>
           }
@@ -347,17 +350,30 @@ export function ChordRecorder(p: {
             onPress={() => captureRef?.focus()}
             onKeyDown={onKeyDown}
             onBlur={() => setRecording(false)}
-            class="h-8 px-3 rounded-[8px] border border-primary-border bg-primary-soft flex-row items-center gap-2"
+            class="h-7 px-2.5 rounded-[7px] border border-primary-border bg-primary-soft flex-row items-center gap-1.5"
           >
-            <Icon name="keyboard" size={14} tone="primary" />
-            <Text class="text-[12px] font-medium text-primary">Press keys… (Esc to cancel)</Text>
+            <Text class="text-[12px] font-medium text-primary">Press keys… (Esc)</Text>
           </View>
         </If>
         <If when={active()}>
-          <Control id={`${baseId()}-cancel`} label="Cancel" press={stop} />
+          <Button
+            testID={`${baseId()}-cancel`}
+            accessibilityLabel="Cancel"
+            onPress={stop}
+            class="h-7 px-2 rounded-[7px] hover:bg-secondary focus-visible:bg-accent items-center justify-center"
+          >
+            <Text class="text-[12px] text-muted-foreground">Cancel</Text>
+          </Button>
         </If>
         <If when={!active() && p.value.trim() && p.onClear}>
-          <Control id={`${baseId()}-clear`} label="Clear" press={() => p.onClear?.()} />
+          <Button
+            testID={`${baseId()}-clear`}
+            accessibilityLabel="Clear"
+            onPress={() => p.onClear?.()}
+            class="size-7 rounded-[7px] hover:bg-secondary focus-visible:bg-accent items-center justify-center"
+          >
+            <Icon name="x" size={13} tone="muted" />
+          </Button>
         </If>
       </View>
       <If when={hint()}>
