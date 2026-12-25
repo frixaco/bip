@@ -138,6 +138,8 @@ function sharedPoller<T>(period: number, load: () => Promise<T>, options: Poller
           });
         });
         timer = setInterval(() => { void run(); }, period);
+      } else if (options.freshMs && fetchedAt > 0 && Date.now() - fetchedAt >= options.freshMs) {
+        queueMicrotask(() => { if (active > 0) void run(); });
       }
       return () => {
         if (--active > 0) return;

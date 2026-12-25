@@ -12,6 +12,21 @@ With Rust and Xcode Command Line Tools installed, run `scripts/nsh run`. The fir
 
 For the same signing identity across local builds, set `BIP_SIGN_IDENTITY` to the name or fingerprint of your Developer ID Application certificate when running `scripts/package`. The script signs the helper and app locally, without requesting a timestamp or notarization.
 
+### Local patched updates (TSX/UI changes)
+
+To push TSX/UI changes straight into an already-installed `~/Applications/Bip.app` without rebuilding Rust or resetting macOS permissions:
+
+1. Point `~/.config/bip/config.toml` at the loopback feed (remove `feed_url` later to use GitHub Releases):
+   ```toml
+   [updates]
+   mode = "ask" # or "install" to auto-apply quietly when the palette is hidden
+   feed_url = "http://127.0.0.1:4199/latest.json"
+   ```
+2. After editing TSX/styles, run `./scripts/local-patch`. It builds a signed `.nshpkg` + zstd delta `.nshpatch`, serves `target/local-updates/` on `127.0.0.1:4199`, and nudges the running `Bip.app` over its socket (opening Bip also checks automatically when `feed_url` is loopback).
+3. Click **Restart to Update** in the Palette, Tray menu, or **Settings → General** (or let `mode = "install"` restart quietly). Run `./scripts/local-patch --stop` to stop the local HTTP server.
+
+Rust/Swift changes still require rebuilding with `BIP_SIGN_IDENTITY="…" ./scripts/package out` (using the same Developer ID Team ID keeps macOS permissions intact).
+
 Bind `bip.toggle` in **Settings → Hotkeys** (or `[hotkeys]` in `~/.config/bip/config.toml`) to toggle the palette with any global shortcut. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
 
 Try a control name like `low power mode` or `screen saver`. Bip shows the matching control beside its System Settings pane when macOS supplies that title. Return opens the pane. Type `lock screen settings` to open the pane instead of locking the Mac. For Bip's own preferences, try `Widget Settings`, `File Search Settings` or `Clipboard Settings`.

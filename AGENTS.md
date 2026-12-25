@@ -52,3 +52,7 @@ The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab
 - `scripts/nsh test tests/Palette.test.tsx` runs the UI tests. Add `--target macos --headless` for AppKit rendering.
 - `scripts/package out` builds, adds `Contents/Helpers/bip` and the launch agent, signs (`BIP_SIGN_IDENTITY` or ad hoc), and verifies `out/Bip.app`.
 - `scripts/release-patch` builds a signed NSH 0.11 `.nshpkg` OTA patch and signed `latest.json` / `latest.json.sig` (with optional zstd delta patches) for GitHub Releases.
+- `scripts/local-patch` delivers **TSX / UI / styling changes** straight into an already-installed `~/Applications/Bip.app` without rebuilding Rust or resetting macOS permissions:
+  - Set `[updates].feed_url = "http://127.0.0.1:4199/latest.json"` (with `mode = "ask"` or `"install"`) in `~/.config/bip/config.toml`.
+  - Run `./scripts/local-patch` after TSX edits to publish a signed `.nshpkg` + zstd delta `.nshpatch` (~1s), start/reuse the loopback server on `127.0.0.1:4199`, and nudge the running `Bip.app` over its Unix socket (opening Bip also checks automatically when `feed_url` is loopback). Use `./scripts/local-patch --stop` to stop the local server.
+  - Prefer `./scripts/local-patch` for TSX-only updates to the installed app; use `BIP_SIGN_IDENTITY="…" ./scripts/package out` (same Developer ID Team ID so TCC grants stay intact) whenever Rust, Swift, `nsh.json`, or native assets change.
