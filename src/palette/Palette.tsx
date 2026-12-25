@@ -1,10 +1,24 @@
-import { Text, View, computed, effect, keymap, signal, untracked } from "nsh";
+import { Scroll, Text, View, computed, effect, keymap, resource, signal, untracked } from "nsh";
+import { Button, Input } from "nsh/base";
 import { Bip, Extensions, type ResultRow } from "bip-native";
 import { ExtensionView, ManageExtensions } from "../features/extensions";
 import { power, runPower } from "../state/power";
 import { profile, quit, refresh } from "../state/profile";
-import { Surface } from "../ui";
-import { Control } from "../ui/Controls";
+import {
+  ActionPanel,
+  BackButton,
+  Chip,
+  ClearSearch,
+  HelpButton,
+  Icon,
+  IconButton,
+  LENSES,
+  LensStrip,
+  Surface,
+  Toast,
+  type LensId,
+} from "../ui";
+import { searchBar, searchText } from "../ui/tokens";
 import { History } from "../features/clipboard";
 import { Emoji } from "../features/emoji";
 import { Mixer } from "../features/mixer";
@@ -26,6 +40,8 @@ type Props = {
   clean: () => void;
 };
 
+type ServerRow = { id: string; name: string; pid: number; port: number | null; url: string | null };
+
 const SETTINGS_VIEWS: Record<string, string> = {
   "bip.settings": "general",
   "files.settings": "files",
@@ -36,6 +52,14 @@ const SETTINGS_VIEWS: Record<string, string> = {
   hotkeys: "hotkeys",
   island: "island",
   switcher: "switcher",
+};
+
+const LENS_TO_PAGE: Record<LensId, string> = {
+  all: "",
+  clipboard: "clipboard.history",
+  mixer: "mixer",
+  files: "files.search",
+  servers: "servers",
 };
 
 const COPY_ACTIONS = new Set(["copy", "paste", "unformatted", "equation", "path", "name", "bundle", "deeplink"]);
@@ -53,6 +77,160 @@ function textForCopyAction(row: ResultRow, action: string, input: string) {
     case "deeplink": return `bip://run/${encodeURIComponent(row.id)}`;
     default: return row.target;
   }
+}
+
+function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; hide: () => void }) {
+  const filter = signal("");
+  const selectedId = signal<string | null>(null);
+  const panel = signal(false);
+  const error = signal("");
+  const servers = resource(() => Bip.request({ method: "servers.list" }) as Promise<ServerRow[]>);
+  const rows = computed(() => {
+    const q = filter().trim().toLowerCase();
+    const list = servers() ?? [];
+    if (!q) return list;
+    return list.filter(item =>
+      item.name.toLowerCase().includes(q) ||
+      (item.url?.toLowerCase().includes(q) ?? false) ||
+      String(item.port ?? item.pid).includes(q));
+  });
+  const selected = computed(() => rows().find(item => item.id === selectedId()) ?? rows()[0]);
+
+  async function runServerAction(action: string, row = selected()) {
+    if (!row) return;
+    panel.set(false);
+    error.set("");
+    try {
+      if (action === "open") {
+        await Bip.request({ method: "servers.open", id: row.id });
+        p.hide();
+      } else if (action === "copy" && row.url) {
+        await Bip.write(row.url, false);
+        p.hide();
+      } else if (action === "stop" || action === "force-quit") {
+        await Bip.request({ method: "servers.stop", id: row.id, force: action === "force-quit" });
+        servers.refetch();
+      }
+    } catch (e) {
+      error.set(String(e));
+    }
+  }
+
+  const menuItems = computed(() => {
+    const row = selected();
+    if (!row) return [];
+    const items = [];
+    if (row.url) {
+      items.push({ id: "open", label: "Open in Browser" });
+      items.push({ id: "copy", label: "Copy Address" });
+    }
+    items.push({ id: "stop", label: "Stop Server" });
+    items.push({ id: "force-quit", label: "Force Stop Server" });
+    return items;
+  });
+
+  function cycleLens(step: 1 | -1) {
+    const idx = LENSES.findIndex(item => item.id === "servers");
+    const next = LENSES[(idx + step + LENSES.length) % LENSES.length];
+    p.selectLens(next.id);
+  }
+
+  effect(() => {
+    keymap.bind("mod+k", () => { if (panel()) panel.set(false); else if (menuItems().length) panel.set(true); }, { when: "always" });
+    if (panel()) return;
+    keymap.bind("escape", () => { if (filter()) filter.set(""); else p.back(); }, { when: "always" });
+    keymap.bind("tab", () => cycleLens(1), { when: "always", overFocused: true });
+    keymap.bind("shift+tab", () => cycleLens(-1), { when: "always", overFocused: true });
+    keymap.bind("enter", () => {
+      const row = selected();
+      if (row?.url) void runServerAction("open", row);
+    }, { when: "always" });
+  });
+
+  const displayAddress = (row: ServerRow) => row.url ? row.url.replace(/^https?:\/\//, "") : row.name;
+
+  return <View testID="servers-view" class="flex-1">
+    <View class={searchBar}>
+      <Icon name="server" size={16} tone="primary" />
+      <Input
+        testID="servers-search"
+        accessibilityLabel="Filter dev servers"
+        placeholder="Filter dev servers…"
+        autoFocus
+        value={filter()}
+        onChange={e => filter.set(e.value)}
+        class={searchText}
+      />
+      <If when={filter()}><ClearSearch clear={() => filter.set("")} /></If>
+      <IconButton id="servers-refresh" icon="refresh" label="Refresh servers" press={() => servers.refetch()} />
+    </View>
+    <LensStrip active="servers" select={p.selectLens} />
+    <Scroll testID="servers-list" accessibilityLabel="Running dev servers" class="flex-1" contentClass="px-2 py-2 pb-12 gap-1">
+      <If when={!rows().length}>
+        <View class="pt-16 items-center gap-2">
+          <Icon name="server" size={20} tone="muted" />
+          <Text class="text-[14px] text-muted-foreground">
+            {servers.loading() ? "Checking dev servers…" : filter() ? "No matching dev servers" : "No dev servers running"}
+          </Text>
+        </View>
+      </If>
+      <Each of={rows()} key={item => item.id}>
+        {item => {
+          const active = () => selected()?.id === item().id;
+          return <View
+            testID={`palette-server-${item().id}`}
+            class={`h-10 flex-row items-center gap-2.5 px-2.5 rounded-[9px] ${active() ? "bg-accent" : "hover:bg-secondary"}`}
+          >
+            <Button
+              testID={`palette-server-open-${item().id}`}
+              accessibilityLabel={`${item().name}, ${item().url ?? `PID ${item().pid}`}`}
+              onPress={() => {
+                selectedId.set(item().id);
+                if (item().url) void runServerAction("open", item());
+              }}
+              class="flex-1 flex-row items-center gap-2.5 h-full"
+            >
+              <Icon name="server" size={15} tone={active() ? "primary" : "secondary"} />
+              <Text class="text-[14px] text-foreground line-clamp-1">{displayAddress(item())}</Text>
+              <Text class="flex-1 text-[12px] text-muted-foreground line-clamp-1">
+                {item().url ? item().name : `PID ${item().pid}`}
+              </Text>
+            </Button>
+            <If when={item().url}>
+              <Chip
+                id={`palette-server-copy-${item().id}`}
+                icon="copy"
+                label="Copy"
+                press={() => void runServerAction("copy", item())}
+              />
+            </If>
+            <Chip
+              id={`palette-server-stop-${item().id}`}
+              icon="stop"
+              label="Stop"
+              tone="destructive"
+              press={() => void runServerAction("stop", item())}
+            />
+          </View>;
+        }}
+      </Each>
+    </Scroll>
+    <If when={String(error() || servers.error() || "")}>
+      {text => (
+        <View class="absolute left-3 right-12 bottom-3">
+          <Toast id="servers-toast" message={text()} icon="alert" tone="destructive" />
+        </View>
+      )}
+    </If>
+    <If when={!panel()}>
+      <View class="absolute right-3 bottom-3">
+        <HelpButton />
+      </View>
+    </If>
+    <If when={panel()}>
+      <ActionPanel items={menuItems()} close={() => panel.set(false)} run={id => void runServerAction(id)} />
+    </If>
+  </View>;
 }
 
 export function Palette(p: Props) {
@@ -83,6 +261,13 @@ export function Palette(p: Props) {
     error.set("");
     revision.update(n => n + 1);
   }
+
+  function selectLens(lens: LensId) {
+    const next = LENS_TO_PAGE[lens];
+    if (page() === next) return;
+    navigate(next, "");
+  }
+
   function back() {
     running = undefined;
     if (prompt()) {
@@ -199,17 +384,29 @@ export function Palette(p: Props) {
     <If when={!prompt()}>
       <Each of={searching() ? [page()] : []}>{id =>
         <Search page={id()} query={query()} set={query.set} revision={revision()} hidden={hidden()}
-          toggleHidden={toggleHidden} visible={p.visible} back={back} hide={hide} settings={p.settings} run={run} error={error()} fail={error.set} />
+          toggleHidden={toggleHidden} selectLens={selectLens} visible={p.visible} back={back} hide={hide}
+          settings={p.settings} run={run} error={error()} fail={error.set} />
       }</Each>
       <If when={page() === "clipboard.history"}>
-        <History back={back} hide={hide} settings={() => p.settings("clipboard")} />
+        <View class="flex-1">
+          <LensStrip active="clipboard" select={selectLens} />
+          <History back={back} hide={hide} settings={() => p.settings("clipboard")} />
+        </View>
       </If>
       <If when={page() === "emoji"}><Emoji back={back} hide={hide} settings={() => p.settings()} /></If>
-      <If when={page() === "mixer"}><Mixer back={back} /></If>
+      <If when={page() === "mixer"}>
+        <View class="flex-1">
+          <LensStrip active="mixer" select={selectLens} />
+          <Mixer back={back} />
+        </View>
+      </If>
+      <If when={page() === "servers"}>
+        <ServersView selectLens={selectLens} back={back} hide={hide} />
+      </If>
       <If when={extensions()}>
-        <View class="flex-row h-12 items-center gap-3 px-3 border-b border-border">
-          <Control id="back" label="‹ Back" press={back} />
-          <Text class="text-foreground font-medium">{Bip.find(page())?.label}</Text>
+        <View class={searchBar}>
+          <BackButton id="back" back={back} />
+          <Text class="text-[15px] font-medium text-foreground">{Bip.find(page())?.label}</Text>
         </View>
         <If when={page() === "extensions"} else={<ExtensionView command={page()} />}>
           <ManageExtensions onOpen={id => run(Bip.find(id) ?? undefined)} onChange={() => refresh("extensions")} />

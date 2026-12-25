@@ -1,64 +1,139 @@
 import { Scroll, Text, View, computed, effect, keymap, linkedSignal, signal } from "nsh";
-import { Button, Switch, Tooltip } from "nsh/base";
+import { Button, Tooltip } from "nsh/base";
 import { Bip, ExtensionSurface } from "bip-native";
 import { columnAcross, type CardAction } from "../state/cards";
-import { limitLabel, limitStatus, resetTime, usageProviders, type Limit } from "../state/limits";
+import {
+  limitLabel,
+  limitStatus,
+  remainingPercent,
+  remainingRingText,
+  remainingText,
+  resetTime,
+  usageProviders,
+  type Limit,
+} from "../state/limits";
 import { useLimits, useMedia, type SharedFeed, type Track } from "../state/media";
 import { power, runPower } from "../state/power";
+import { Chip, Icon, Ring, Toggle } from "../ui";
+import { frosted } from "../ui/glass";
+import { cardSurface, tooltipSurface } from "../ui/tokens";
 
 const limitsId = "ai-usage/limits";
 const playerId = "now-playing";
 const powerId = "keep-awake";
+
+const AWAKE_DURATIONS = [
+  { value: "30m", label: "30m" },
+  { value: "1h", label: "1h" },
+  { value: "2h", label: "2h" },
+  { value: "4h", label: "4h" },
+  { value: "forever", label: "∞" },
+] as const;
 
 function Provider(p: {
   id: string; name: string; shortcut: string; usage: SharedFeed<Limit[]>; compact: boolean; open: () => void;
 }) {
   const stale = () => !!p.usage.error() && !!p.usage()?.length;
   const status = () => p.usage.loading() ? "Checking…" : limitStatus(p.usage.error());
-  return <View class="flex-1 min-w-0 overflow-hidden">
-    <Button testID={`widget-${p.id}`} accessibilityLabel={`Open ${p.name} usage${stale() ? ". Refresh failed" : ""}`} onPress={p.open}
-      class="h-6 flex-row items-center justify-between px-2 focus-visible:bg-accent">
-      <Text class="text-[11px] text-foreground">{p.name}</Text>
-      <If when={stale()}><Text class="text-[10px] text-destructive">{p.compact ? "!" : "Stale"}</Text></If>
-      <If when={!p.compact}><Text class="text-[10px] text-muted-foreground">{keymap.label(p.shortcut)}</Text></If>
-    </Button>
-    <If when={p.usage()?.length} else={
-      <Button testID={`widget-${p.id}-status`} accessibilityLabel={`${p.name}: ${status()}. Open usage`}
-        onPress={p.open} class="flex-1 items-center justify-center px-1 focus-visible:bg-accent">
-        <Text class="line-clamp-1 text-[11px] text-muted-foreground">{status()}</Text>
-      </Button>
-    }>
-      <Scroll horizontal scrollbar={false} keyboardShouldPersistTaps="always"
-        testID={`widget-${p.id}-limits`} accessibilityLabel={`${p.name} limits`} class="flex-1" contentClass="flex-row grow">
-        <Each of={p.usage()} key={limit => `${limit.name}:${limit.reset}`}>{limit => {
-          const reading = computed(() => limitLabel(limit(), p.compact));
-          const usage = () => `${stale() ? "Last known: " : ""}${p.name} ${limit().name}: ${limit().used}% used`;
-          const reset = () => limit().reset ? `Resets ${resetTime(limit().reset)}` : "Not started";
-          return <Button testID={`widget-${p.id}-${limit().name}`} onPress={p.open}
-            accessibilityLabel={`${usage()}. ${reset()}`} accessibilityHint={`Open ${p.name} usage`}
-            tooltip={<Tooltip><Text class="border border-border bg-popover px-2 py-1 text-[11px] text-foreground">{`${reset()}\n${usage()}`}</Text></Tooltip>}
-            class="grow shrink-0 min-w-12 items-center justify-center px-1 focus-visible:bg-accent">
-            <Text class="line-clamp-1 text-[11px] text-foreground">{reading().label}</Text>
-            <Text class="line-clamp-1 text-[10px] text-muted-foreground">{reading().detail}</Text>
-          </Button>;
-        }}</Each>
-      </Scroll>
+  const primary = computed(() => {
+    const list = p.usage();
+    if (!list?.length) return undefined;
+    return list[0];
+  });
+  const primaryLeft = () => primary() ? remainingPercent(primary()!.used) : 0;
+  return <View class="flex-1 min-w-0 flex-row items-center gap-2.5 px-2.5 overflow-hidden">
+    <If when={primary()}>
+      {first => (
+        <Button
+          testID={`widget-${p.id}-ring-button`}
+          accessibilityLabel={`Open ${p.name} usage, ${remainingText(first().used)} remaining`}
+          onPress={p.open}
+          class="rounded-full focus-visible:bg-accent"
+        >
+          <Ring
+            testID={`widget-${p.id}-ring`}
+            percent={primaryLeft()}
+            size={38}
+            strokeWidth={3.5}
+            tone={primaryLeft() <= 20 ? "primary" : "foreground"}
+            trackTone="divider"
+            label={remainingRingText(first().used)}
+          />
+        </Button>
+      )}
     </If>
+    <View class="flex-1 min-w-0 h-full justify-center py-1.5 overflow-hidden">
+      <Button testID={`widget-${p.id}`} accessibilityLabel={`Open ${p.name} usage${stale() ? ". Refresh failed" : ""}`} onPress={p.open}
+        class="h-5 flex-row items-center justify-between gap-1 rounded-[6px] px-1 focus-visible:bg-accent">
+        <Text class="text-[12px] font-medium text-foreground line-clamp-1">{p.name}</Text>
+        <If when={stale()}><Text class="text-[10px] text-destructive">{p.compact ? "!" : "Stale"}</Text></If>
+      </Button>
+      <If when={p.usage()?.length} else={
+        <Button testID={`widget-${p.id}-status`} accessibilityLabel={`${p.name}: ${status()}. Open usage`}
+          onPress={p.open} class="h-7 items-start justify-center px-1 rounded-[6px] focus-visible:bg-accent">
+          <Text class="line-clamp-1 text-[11px] text-muted-foreground">{status()}</Text>
+        </Button>
+      }>
+        <Scroll horizontal scrollbar={false} keyboardShouldPersistTaps="always"
+          testID={`widget-${p.id}-limits`} accessibilityLabel={`${p.name} limits`} class="h-8" contentClass="flex-row items-center gap-1 grow">
+          <Each of={p.usage()} key={limit => `${limit.name}:${limit.reset}`}>{limit => {
+            const reading = computed(() => limitLabel(limit(), p.compact));
+            const left = () => remainingText(limit().used);
+            const usage = () => `${stale() ? "Last known: " : ""}${p.name} ${limit().name}: ${left()} remaining`;
+            const reset = () => limit().reset ? `Resets ${resetTime(limit().reset)}` : "Not started";
+            return <Button testID={`widget-${p.id}-${limit().name}`} onPress={p.open}
+              accessibilityLabel={`${usage()}. ${reset()}`} accessibilityHint={`Open ${p.name} usage`}
+              tooltip={<Tooltip style={frosted()} class={tooltipSurface}><Text class="text-[11px] text-popover-foreground">{`${reset()}\n${usage()}`}</Text></Tooltip>}
+              class="grow shrink-0 min-w-12 items-start justify-center px-1 rounded-[6px] hover:bg-secondary focus-visible:bg-accent">
+              <Text class="line-clamp-1 tabular-nums text-[11px] text-foreground">{reading().label}</Text>
+              <Text class="line-clamp-1 tabular-nums text-[10px] text-muted-foreground">{reading().detail}</Text>
+            </Button>;
+          }}</Each>
+        </Scroll>
+      </If>
+    </View>
   </View>;
 }
 
-function KeepAwake(p: { toggle: () => void }) {
-  const detail = () => [power().label, power().active && power().lid && "Lid may close", power().warning].filter(Boolean).join(" · ");
-  return <Switch testID="widget-keep-awake-toggle" accessibilityLabel="Keep Awake" accessibilityHint={detail()}
-    checked={power().active} onChange={p.toggle}
-    class="flex-1 flex-row-reverse items-center gap-2 px-2 focus-visible:bg-accent"
-    trackClass="w-8 h-4 p-0.5 border border-border bg-keycap checked:bg-primary"
-    thumbClass="size-2.5 bg-background checked:translate-x-3.5">
-    <View class="flex-1 min-w-0">
-      <Text class="line-clamp-1 text-[12px] text-foreground">Keep Awake</Text>
-      <Text class="line-clamp-1 tabular-nums text-[11px] text-muted-foreground">{power().label}</Text>
+function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; extend: () => void; compact: boolean }) {
+  const active = () => power().active;
+  const timed = () => active() && power().remaining !== null;
+  const detail = () => [power().label, active() && power().lid && "Lid may close", power().warning].filter(Boolean).join(" · ");
+  return <View class={`flex-1 justify-between px-3 py-2 ${active() ? "bg-primary-soft" : ""}`}>
+    <View class="flex-row items-center gap-1.5">
+      <Icon name="coffee" size={14} tone={active() ? "primary" : "muted"} />
+      <Text class="text-[12px] font-medium text-foreground">Keep Awake</Text>
+      <Text
+        testID="widget-keep-awake-label"
+        accessibilityLabel={detail()}
+        class={`flex-1 line-clamp-1 tabular-nums text-[11px] ${active() ? "text-primary font-medium" : "text-muted-foreground"}`}
+      >
+        {power().label}
+      </Text>
+      <Toggle id="widget-keep-awake-toggle" label="Keep Awake" checked={active()} set={() => p.toggle()} />
     </View>
-  </Switch>;
+    <View class="flex-row items-center gap-1">
+      <Each of={p.compact ? AWAKE_DURATIONS.slice(0, 3) : AWAKE_DURATIONS}>
+        {item => (
+          <Chip
+            id={`widget-keep-awake-${item().value}`}
+            label={item().label}
+            tone={active() && power().label === item().label ? "primary" : "default"}
+            press={() => p.start(item().value)}
+            accessibilityLabel={`Keep Awake for ${item().value === "forever" ? "indefinitely" : item().label}`}
+          />
+        )}
+      </Each>
+      <View class="flex-1" />
+      <Chip
+        id="widget-keep-awake-extend"
+        label="+30m"
+        tone={timed() ? "primary" : "default"}
+        press={p.extend}
+        accessibilityLabel={timed() ? "Extend Keep Awake by 30 minutes" : "Start Keep Awake for 30 minutes"}
+      />
+    </View>
+  </View>;
 }
 
 function Player(p: { track?: Track; status: string; checking: boolean; toggling: boolean; press: (action: string) => void }) {
@@ -66,21 +141,25 @@ function Player(p: { track?: Track; status: string; checking: boolean; toggling:
   const title = () => p.track?.title.trim() || app() || "Now Playing";
   const detail = () => p.track ? p.track.artist.trim() || (app() && app() !== title() ? app() : p.track.playing ? "Playing" : "Paused") : p.status;
   const description = () => p.track ? `${title()}\n${detail()}` : p.checking ? p.status : `${p.status}. Refresh Now Playing`;
-  return <View class="flex-1 flex-row items-center">
+  return <View class="flex-1 flex-row items-center px-2">
     <Button onPress={() => p.press("open")} testID="widget-media-open" disabled={p.checking} busy={p.checking}
       accessibilityLabel={p.track ? `Open ${app() || "player"}: ${description()}` : description()}
-      class="flex-1 min-w-0 justify-center px-2 h-full focus-visible:bg-accent">
-      <Text class="line-clamp-1 text-[12px] text-foreground">{title()}</Text>
+      class="flex-1 min-w-0 justify-center px-1.5 h-full focus-visible:bg-accent rounded-[8px]">
+      <Text class="line-clamp-1 text-[12px] font-medium text-foreground">{title()}</Text>
       <Text class="line-clamp-1 text-[11px] text-muted-foreground">{detail()}</Text>
     </Button>
     <If when={p.track}>{track => (
-      <View class="flex-row items-center gap-0.5 pr-1">
+      <View class="flex-row items-center gap-1">
         <Each of={["previous", track().playing ? "pause" : "play", "next"] as const}>{action => (
           <Button testID={`widget-media-${action()}`} onPress={() => p.press(action())}
             disabled={p.toggling && (action() === "pause" || action() === "play")}
             accessibilityLabel={action()[0].toUpperCase() + action().slice(1)}
-            class="h-6 px-1.5 items-center justify-center border border-border disabled:opacity-50 focus-visible:bg-accent">
-            <Text class="text-[11px] text-foreground">{action() === "previous" ? "‹" : action() === "next" ? "›" : action() === "pause" ? "‖" : "▶"}</Text>
+            class="size-6 rounded-[6px] items-center justify-center border border-border bg-secondary hover:bg-accent disabled:opacity-50 focus-visible:bg-accent">
+            <Icon
+              name={action() === "previous" ? "arrow-left" : action() === "next" ? "chevron-right" : action() === "pause" ? "stop" : "play"}
+              size={11}
+              tone="foreground"
+            />
           </Button>
         )}</Each>
       </View>
@@ -217,15 +296,24 @@ export function Widgets(p: {
     }, { when: "always", overFocused: true });
   });
 
-  return <View class="px-2 pt-2 gap-1.5">
+  return <View class="px-3 pt-2.5 gap-2">
     <Each of={grid()}>{row => (
-      <View class="h-14 flex-row gap-1.5">
-        <Each of={row()}>{card => (
-          <View style={{ flex: card().span }} testID={`widget-${card().id}`}
+      <View class="h-[76px] flex-row gap-2">
+        <Each of={row()}>{card => {
+          const isAwakeActive = () => card().id === powerId && power().active;
+          return <View style={{ flex: card().span }} testID={`widget-${card().id}`}
             accessibilityState={{ selected: p.selected === card().index }}
-            class="min-w-0 overflow-hidden border border-border bg-background selected:bg-accent selected:border-primary">
+            class={`min-w-0 overflow-hidden ${cardSurface} ${isAwakeActive() ? "border-primary-border" : ""} selected:bg-accent selected:border-primary`}>
             <If when={p.visible && card().id === powerId}>
-              <KeepAwake toggle={() => { p.select(card().index); void open(powerId); }} />
+              <KeepAwake
+                compact={card().span < 4}
+                toggle={() => { p.select(card().index); void open(powerId); }}
+                start={duration => { p.select(card().index); void press("start", duration); }}
+                extend={() => {
+                  p.select(card().index);
+                  void press(power().active && power().remaining !== null ? "extend" : "start", "30m");
+                }}
+              />
             </If>
             <If when={card().id === playerId}>
               <Player track={track()} status={status()} checking={checking()} toggling={toggling()}
@@ -234,14 +322,19 @@ export function Widgets(p: {
             <If when={card().id === limitsId}>
               <If when={p.connect} else={
                 <Button testID="widget-enable-limits" accessibilityLabel="Enable AI limits in Settings"
-                  class="flex-1 justify-center px-2 focus-visible:bg-accent" onPress={() => press("settings")}>
-                  <Text class="text-[12px] text-foreground">AI limits</Text>
-                  <Text class="text-[11px] text-muted-foreground">{card().span >= 6 ? "Codex and Antigravity · Enable…" : "Enable in Settings"}</Text>
+                  class="flex-1 flex-row items-center gap-3 px-3.5 focus-visible:bg-accent" onPress={() => press("settings")}>
+                  <Ring percent={100} size={36} strokeWidth={3} tone="muted" trackTone="divider" label="AI" />
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class="text-[13px] font-medium text-foreground">AI limits</Text>
+                    <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                      {card().span >= 6 ? "Codex and Antigravity · Enable in Settings" : "Enable in Settings"}
+                    </Text>
+                  </View>
                 </Button>
               }>
                 <View class="flex-1 flex-row">
                   <Each of={providers}>{(provider, i) => <>
-                    <If when={i() > 0}><View class="w-px bg-border" /></If>
+                    <If when={i() > 0}><View class="w-px my-2.5 bg-divider" /></If>
                     <Provider id={provider().id} name={provider().name} shortcut={provider().shortcut}
                       usage={provider().usage} compact={card().span < 6} open={() => press(provider().id)} />
                   </>}</Each>
@@ -251,8 +344,8 @@ export function Widgets(p: {
             <If when={p.visible && card().id !== playerId && card().id !== limitsId && card().id !== powerId}>
               <ExtensionSurface command={`launcher:${card().id}`} activation={activations()[card().index] ?? 0} class="flex-1" />
             </If>
-          </View>
-        )}</Each>
+          </View>;
+        }}</Each>
       </View>
     )}</Each>
   </View>;

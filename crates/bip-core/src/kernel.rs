@@ -798,6 +798,27 @@ impl<P: Platform> Kernel<P> {
     pub fn login_status(&self) -> LoginStatus {
         self.platform.login_status()
     }
+
+    pub fn pointer_location(&self) -> Option<(f64, f64)> {
+        self.platform.pointer_location()
+    }
+}
+
+/// Return the index of the display (`[x, y, width, height]` in top-left display points)
+/// containing `point`, using half-open `[x, x + width) × [y, y + height)` bounds.
+pub fn display_containing_point(displays: &[[f64; 4]], point: (f64, f64)) -> Option<usize> {
+    let (px, py) = point;
+    if !px.is_finite() || !py.is_finite() {
+        return None;
+    }
+    displays.iter().position(|&[x, y, width, height]| {
+        width > 0.0
+            && height > 0.0
+            && px >= x
+            && px < x + width
+            && py >= y
+            && py < y + height
+    })
 }
 
 pub fn tones(symbol: &str) -> Vec<String> {
@@ -830,5 +851,23 @@ mod tests {
         assert!(!registration.pause_if_conflicted(|| panic!("paused tap polled again")));
         assert_eq!(registration.media_key_error.as_deref(), Some(reason));
         assert!(!registration.needs_accessibility);
+    }
+
+    #[test]
+    fn display_containing_point_selects_monitor_under_pointer() {
+        let displays = [
+            [0.0, 0.0, 1512.0, 982.0],      // primary built-in
+            [-2560.0, -200.0, 2560.0, 1440.0], // external to the left and slightly above
+            [1512.0, 0.0, 1920.0, 1080.0],  // external to the right
+        ];
+        assert_eq!(display_containing_point(&displays, (100.0, 100.0)), Some(0));
+        assert_eq!(display_containing_point(&displays, (0.0, 0.0)), Some(0));
+        assert_eq!(display_containing_point(&displays, (-1.0, 100.0)), Some(1));
+        assert_eq!(display_containing_point(&displays, (-2560.0, -200.0)), Some(1));
+        assert_eq!(display_containing_point(&displays, (1512.0, 0.0)), Some(2));
+        assert_eq!(display_containing_point(&displays, (3431.9, 1079.9)), Some(2));
+        assert_eq!(display_containing_point(&displays, (3432.0, 500.0)), None);
+        assert_eq!(display_containing_point(&displays, (f64::NAN, 10.0)), None);
+        assert_eq!(display_containing_point(&[], (10.0, 10.0)), None);
     }
 }

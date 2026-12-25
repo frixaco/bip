@@ -2,7 +2,9 @@ import { Text, View, cleanup, signal } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { message } from "../state/profile";
-import { Control, Option } from "../ui/Controls";
+import { Chip, Control } from "../ui/Controls";
+import { Icon } from "../ui/Icons";
+import { cardSurface } from "../ui/tokens";
 
 export function Accessibility(p: { id: string; onGrant?: () => Promise<void> }) {
   const win = currentWindow();
@@ -37,16 +39,33 @@ export function Accessibility(p: { id: string; onGrant?: () => Promise<void> }) 
   cleanup(win.on("focusChange", ({ focused }) => { if (focused) void check().catch(fail); }));
   cleanup(() => { disposed = true; clearTimeout(timer); });
   void check().catch(fail);
-  return <View>
-    <Option title="Accessibility" note={granted() ? "Bip can control the entire Mac." : "In System Settings, click + and search This Mac for Bip. Double-click the app icon, then choose Override System Protections."}>
-      <If when={granted()} else={<Control id={p.id} label="Open Settings" press={() => request().catch(fail)} />}>
-        <Text class="text-[13px] text-primary">Allowed</Text>
-      </If>
-    </Option>
-    <If when={!granted()}>
-      <View class="flex-row justify-end pt-1">
-        <Control id="reveal-bip" label="Show Bip in Finder" press={() => Bip.provider("reveal-bip").catch(fail)} />
+
+  return (
+    <View testID={`accessibility-card-${p.id}`} class={`${cardSurface} px-4 py-3 gap-2.5`}>
+      <View class="flex-row items-center gap-3">
+        <View class="size-8 rounded-[8px] bg-secondary border border-divider items-center justify-center">
+          <Icon name={granted() ? "unlock" : "lock"} size={15} tone={granted() ? "primary" : "secondary"} />
+        </View>
+        <View class="flex-1 gap-0.5">
+          <Text class="text-[13px] font-medium text-foreground">Accessibility</Text>
+          <Text class="text-[11px] text-muted-foreground">
+            {granted()
+              ? "Bip can control the entire Mac."
+              : "In System Settings, click + and search This Mac for Bip. Double-click the app icon, then choose Override System Protections."}
+          </Text>
+        </View>
+        <If
+          when={granted()}
+          else={<Control id={p.id} label="Open Settings" press={() => request().catch(fail)} />}
+        >
+          <Chip id={`${p.id}-allowed`} label="Allowed" icon="check" tone="primary" />
+        </If>
       </View>
-    </If>
-  </View>;
+      <If when={!granted()}>
+        <View class="flex-row justify-end">
+          <Control id="reveal-bip" label="Show Bip in Finder" press={() => Bip.provider("reveal-bip").catch(fail)} />
+        </View>
+      </If>
+    </View>
+  );
 }

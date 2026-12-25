@@ -7,11 +7,30 @@ use objc2_foundation::{
 };
 use std::{
     collections::HashSet,
+    ffi::c_void,
     fs,
     os::macos::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
 };
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgPoint {
+    x: f64,
+    y: f64,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventCreate(source: *const c_void) -> *const c_void;
+    fn CGEventGetLocation(event: *const c_void) -> CgPoint;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(value: *const c_void);
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Mac;
@@ -311,6 +330,22 @@ impl Desktop for Mac {
 
     fn reduce_transparency(&self) -> bool {
         NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+    }
+
+    fn pointer_location(&self) -> Option<(f64, f64)> {
+        // SAFETY: CGEventCreate(NULL) returns a newly created event populated with
+        // the current global cursor location in Quartz top-left display coordinates
+        // (matching `nsh/desktop`'s `displays()`), or NULL when no window server is
+        // reachable. Release the event immediately after reading its coordinates.
+        unsafe {
+            let event = CGEventCreate(std::ptr::null());
+            if event.is_null() {
+                return None;
+            }
+            let pt = CGEventGetLocation(event);
+            CFRelease(event);
+            (pt.x.is_finite() && pt.y.is_finite()).then_some((pt.x, pt.y))
+        }
     }
 }
 

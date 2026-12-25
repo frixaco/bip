@@ -12,11 +12,36 @@ export function limitStatus(error: unknown) {
   return "Unavailable";
 }
 
+export function remainingPercent(used: number) {
+  if (!Number.isFinite(used)) return 0;
+  return Math.max(0, Math.min(100, 100 - used));
+}
+
+// Never overstate remaining quota: 0.01% used is 99.9% remaining, not 100%;
+// 99.98% used is <0.1% remaining rather than 0% or 0.1%.
+export function remainingText(used: number) {
+  const left = remainingPercent(used);
+  if (left <= 0) return "0%";
+  if (left < 0.1) return "<0.1%";
+  return `${Math.floor(left * 10 + 1e-9) / 10}%`;
+}
+
+export function remainingRingText(used: number) {
+  const left = remainingPercent(used);
+  if (left <= 0) return "0%";
+  if (left < 1) return "<1%";
+  return `${Math.floor(left + 1e-9)}%`;
+}
+
+export function limitWindow(name: string) {
+  return name.match(/(?:^| )(\d+[mhd])$/)?.[1] ?? name;
+}
+
 // Codex can prefix the time window with a model name and report fractional usage.
-// Keep the exact reading in the tooltip. Don't round up to a warning or a full quota.
+// Keep the exact remaining reading in the tooltip. Never round up remaining quota.
 export function limitLabel(limit: Limit, compact: boolean) {
-  const window = limit.name.match(/(?:^| )(\d+[mhd])$/)?.[1] ?? limit.name;
-  const percent = limit.used > 0 && limit.used < 0.1 ? "<0.1%" : `${Math.floor(limit.used * 10) / 10}%`;
+  const window = limitWindow(limit.name);
+  const percent = remainingText(limit.used);
   return compact ? { label: window, detail: percent } : { label: `${window} ${percent}`, detail: resetTime(limit.reset) };
 }
 

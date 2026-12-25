@@ -2,13 +2,36 @@ import { ErrorBoundary, Text, View, cleanup, signal, type Bounds } from "nsh";
 import { Button } from "nsh/base";
 import { Window, displays } from "nsh/desktop";
 import { Bip } from "bip-native";
+import { Icon } from "../../ui";
 
 type Status = { active: boolean; progress: number; warning: string | null };
+
+const ESCAPE_STEPS = [0, 1, 2, 3, 4] as const;
 const windowId = (id: string) => `cleaning-${id}`;
 
 function sameFrame(a: Bounds, b: Bounds) {
   return a.origin.x === b.origin.x && a.origin.y === b.origin.y &&
     a.size.width === b.size.width && a.size.height === b.size.height;
+}
+
+function ProgressDots(p: { id: string; count: number; compact?: boolean }) {
+  const sizeClass = () => p.compact ? "size-1.5" : "size-2";
+  return (
+    <View
+      testID={`cleaning-progress-${p.id}`}
+      accessibilityLabel={`${p.count} of 5 Escape presses`}
+      class={`flex-row items-center ${p.compact ? "gap-1.5" : "gap-2"}`}
+    >
+      <Each of={ESCAPE_STEPS}>
+        {step => (
+          <View
+            testID={`cleaning-dot-${p.id}-${step()}`}
+            class={`${sizeClass()} rounded-full ${step() < p.count ? "bg-primary" : "bg-on-blackout/25"}`}
+          />
+        )}
+      </Each>
+    </View>
+  );
 }
 
 // Mount at the app root only in response to an explicit cleaning command.
@@ -47,7 +70,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
       if (disposed || finished) return;
       releasing = false;
       stopping.set(false);
-      problem.set(`${String(error)}. Press Escape five times or try Unlock again.`);
+      problem.set(String(error));
     }
   }
 
@@ -100,38 +123,120 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
     void release();
   });
 
-  return <ErrorBoundary fallback={error => {
-    queueMicrotask(() => void release(String(error)));
-    return null;
-  }}>
-    <Each of={screens} key={screen => screen.id}>{screen => (
-      <Window id={windowId(screen().id)} title="Cleaning Mode" kind="panel" frame="none"
-        display={screen().id} defaultSize={screen().bounds.size} defaultPosition={screen().bounds.origin}
-        level="screenSaver" workspaces="all" pointerEvents="auto" transparent shadow={false}
-        activate={false} focusable={false} movable={false} resizable={false} closable={false}
-        closeOnBlur={false} closeOnEscape={false} onOpenChange={() => void release("Cleaning window closed")}>
-        <View testID={`cleaning-display-${screen().id}`} onLayout={({ bounds }) => {
-          if (bounds.size.width > 0 && bounds.size.height > 0) laidOut.add(screen().id);
-          else laidOut.delete(screen().id);
-        }} class={visible() ? "flex-1 items-end pt-10 pr-6 bg-blackout/5" : "flex-1 items-center justify-center bg-blackout"}>
-          <View class={`items-center bg-blackout border border-on-blackout/30 ${visible() ? "p-3 gap-2" : "p-5 gap-3"}`}>
-            <Text role="header" class="text-base text-on-blackout">
-              {stopping() ? "Unlocking…" : progress() === null ? "Preparing to lock…" : "Keyboard locked"}
-            </Text>
-            <Text class="text-xs text-on-blackout/80">Press Escape five times to unlock.</Text>
-            <Text class="text-xs text-on-blackout" accessibilityLabel={`${progress() ?? 0} of 5 Escape presses`}>{`${progress() ?? 0} / 5`}</Text>
-            <If when={problem()}><Text class="max-w-80 text-center text-xs text-on-blackout">{problem()}</Text></If>
-            <Button testID={`cleaning-unlock-${screen().id}`} accessibilityLabel="Unlock" disabled={stopping()}
-              onPress={() => void release()} class="h-8 px-4 items-center justify-center bg-on-blackout">
-              <Text class="text-xs text-blackout">Unlock</Text>
-            </Button>
-            <Button testID={`cleaning-visibility-${screen().id}`} accessibilityLabel={visible() ? "Black out screens" : "Show screens"}
-              onPress={() => visible.update(v => !v)} class="h-7 px-3 justify-center border border-on-blackout/30">
-              <Text class="text-xs text-on-blackout">{visible() ? "Black out screens" : "Show screens"}</Text>
-            </Button>
-          </View>
-        </View>
-      </Window>
-    )}</Each>
-  </ErrorBoundary>;
+  const count = () => Math.max(0, Math.min(5, progress() ?? 0));
+
+  return (
+    <ErrorBoundary fallback={error => {
+      queueMicrotask(() => void release(String(error)));
+      return null;
+    }}>
+      <Each of={screens} key={screen => screen.id}>
+        {screen => (
+          <Window
+            id={windowId(screen().id)}
+            title="Cleaning Mode"
+            kind="panel"
+            frame="none"
+            display={screen().id}
+            defaultSize={screen().bounds.size}
+            defaultPosition={screen().bounds.origin}
+            level="screenSaver"
+            workspaces="all"
+            pointerEvents="auto"
+            transparent
+            shadow={false}
+            activate={false}
+            focusable={false}
+            movable={false}
+            resizable={false}
+            closable={false}
+            closeOnBlur={false}
+            closeOnEscape={false}
+            onOpenChange={() => void release("Cleaning window closed")}
+          >
+            <View
+              testID={`cleaning-display-${screen().id}`}
+              onLayout={({ bounds }) => {
+                if (bounds.size.width > 0 && bounds.size.height > 0) laidOut.add(screen().id);
+                else laidOut.delete(screen().id);
+              }}
+              class={visible()
+                ? "flex-1 items-end justify-end p-6 bg-blackout/5"
+                : "flex-1 items-center justify-center bg-blackout"}
+            >
+              <If
+                when={visible()}
+                else={
+                  <>
+                    <View testID={`cleaning-overlay-${screen().id}`} class="items-center gap-4">
+                      <Icon name="keyboard" size={28} tone="on-blackout" testID={`cleaning-icon-${screen().id}`} />
+                      <Text role="header" class="text-[20px] font-medium text-on-blackout">
+                        {stopping() ? "Unlocking…" : "Keyboard Locked"}
+                      </Text>
+                      <ProgressDots id={screen().id} count={count()} />
+                      <Text class="text-[12px] text-on-blackout/55">Esc × 5</Text>
+                      <If when={problem()}>
+                        <Text class="max-w-72 text-center text-[12px] text-destructive">{problem()}</Text>
+                      </If>
+                      <Button
+                        testID={`cleaning-unlock-${screen().id}`}
+                        accessibilityLabel="Unlock"
+                        disabled={stopping()}
+                        onPress={() => void release()}
+                        class="mt-1 h-9 px-6 rounded-full bg-on-blackout/12 border border-on-blackout/25 hover:bg-on-blackout/20 items-center justify-center disabled:opacity-50"
+                      >
+                        <Text class="text-[13px] font-medium text-on-blackout">Unlock</Text>
+                      </Button>
+                    </View>
+                    <Button
+                      testID={`cleaning-visibility-${screen().id}`}
+                      accessibilityLabel="Keep screen visible"
+                      onPress={() => visible.set(true)}
+                      class="absolute bottom-6 right-6 h-7 px-3 rounded-full border border-on-blackout/20 hover:bg-on-blackout/10 items-center justify-center"
+                    >
+                      <Text class="text-[11px] text-on-blackout/60">Keep screen visible</Text>
+                    </Button>
+                  </>
+                }
+              >
+                <View
+                  testID={`cleaning-compact-${screen().id}`}
+                  class="rounded-[16px] bg-blackout border border-on-blackout/20 px-4 py-3 gap-2.5"
+                >
+                  <View class="flex-row items-center justify-between gap-4">
+                    <Text class="text-[11px] text-on-blackout/60">Keep screen visible</Text>
+                    <Button
+                      testID={`cleaning-visibility-${screen().id}`}
+                      accessibilityLabel="Black out screens"
+                      onPress={() => visible.set(false)}
+                      class="h-6 px-2 rounded-full border border-on-blackout/20 hover:bg-on-blackout/10 items-center justify-center"
+                    >
+                      <Text class="text-[11px] text-on-blackout/80">Black out</Text>
+                    </Button>
+                  </View>
+                  <View class="flex-row items-center gap-3">
+                    <Icon name="keyboard" size={16} tone="on-blackout" testID={`cleaning-icon-${screen().id}`} />
+                    <ProgressDots id={screen().id} count={count()} compact />
+                    <Text class="text-[11px] text-on-blackout/55">Esc × 5</Text>
+                    <Button
+                      testID={`cleaning-unlock-${screen().id}`}
+                      accessibilityLabel="Unlock"
+                      disabled={stopping()}
+                      onPress={() => void release()}
+                      class="h-7 px-3.5 rounded-full bg-on-blackout/15 border border-on-blackout/25 hover:bg-on-blackout/25 items-center justify-center disabled:opacity-50"
+                    >
+                      <Text class="text-[12px] font-medium text-on-blackout">Unlock</Text>
+                    </Button>
+                  </View>
+                  <If when={problem()}>
+                    <Text class="max-w-72 text-[11px] text-destructive">{problem()}</Text>
+                  </If>
+                </View>
+              </If>
+            </View>
+          </Window>
+        )}
+      </Each>
+    </ErrorBoundary>
+  );
 }

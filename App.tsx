@@ -20,8 +20,28 @@ type KernelEvent =
   | { kind: "hotkey"; id: string }
   | { kind: "run"; id: string; args: string[] };
 
+function displayUnderPointer() {
+  const all = displays();
+  if (!all.length) return undefined;
+  let pt: { x: number; y: number } | null | undefined;
+  try {
+    pt = Bip.pointerLocation?.() as { x: number; y: number } | null | undefined;
+  } catch {
+    pt = null;
+  }
+  if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+    const hit = all.find(d => {
+      const { origin, size: bounds } = d.bounds;
+      return pt!.x >= origin.x && pt!.x < origin.x + bounds.width &&
+        pt!.y >= origin.y && pt!.y < origin.y + bounds.height;
+    });
+    if (hit) return hit;
+  }
+  return all.find(d => d.primary) ?? all[0];
+}
+
 function position() {
-  const area = displays()[0]?.visibleBounds;
+  const area = displayUnderPointer()?.visibleBounds;
   if (!area) return "center" as const;
   return {
     x: Math.round(area.origin.x + (area.size.width - size.width) / 2),

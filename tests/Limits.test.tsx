@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 
-test("both usage providers fit beside each other and ⌘2 opens Antigravity", async () => {
+test("both usage providers show remaining rings beside each other and ⌘2 opens Antigravity", async () => {
   const opened: string[] = [];
   let used = 4;
   const app = await open("../App.tsx", {
@@ -20,14 +20,17 @@ test("both usage providers fit beside each other and ⌘2 opens Antigravity", as
   });
   await app.waitFor("Suggestions");
   await app.waitFor("Not started");
-  expect(app.texts()).toContain("7d 4%");
-  for (const next of [5, 100]) {
-    const previous = used;
-    used = next;
+  expect(app.shows("id:widget-codex-ring")).toBe(true);
+  expect(app.shows("id:widget-antigravity-ring")).toBe(true);
+  expect(app.texts()).toContain("7d 20%");
+  expect(app.texts()).toContain("7d 96%");
+  expect(app.texts()).not.toContain("7d 4%");
+  for (const [nextUsed, expectedLeft, previousLeft] of [[5, 95, 96], [100, 0, 95]] as const) {
+    used = nextUsed;
     await app.clock!.fastForward(180000);
-    await app.waitFor(`7d ${next}%`);
-    expect(app.texts()).not.toContain(`7d ${previous}%`);
-    expect(app.texts()).toContain("7d 80%");
+    await app.waitFor(`7d ${expectedLeft}%`);
+    expect(app.texts()).not.toContain(`7d ${previousLeft}%`);
+    expect(app.texts()).toContain("7d 20%");
   }
   const weekly = app.layout("id:widget-codex-7d")!;
   const short = app.layout("id:widget-antigravity-5h")!;

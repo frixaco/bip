@@ -1,12 +1,57 @@
 import { List, Text, View, batch, cleanup, computed, effect, keymap, resource, signal, type InputRef, type ListRef } from "nsh";
 import { Button, Dialog, Input, type CommandItem } from "nsh/base";
 import { Bip } from "bip-native";
-import { ActionPanel, BackButton, ClearSearch, Footer } from "../../ui";
-import { Control } from "../../ui/Controls";
-import { searchBar, searchText } from "../../ui/tokens";
+import {
+  ActionPanel,
+  BackButton,
+  Chip,
+  ClearSearch,
+  Control,
+  Dropdown,
+  HelpButton,
+  Icon,
+  type DropdownOption,
+  type ShortcutHint,
+} from "../../ui";
+import { frosted } from "../../ui/glass";
+import { dialogSurface, inputBase, searchBar, searchText } from "../../ui/tokens";
 
 const columns = 10;
 const toneNames = ["Light", "Medium-light", "Medium", "Medium-dark", "Dark"];
+const toneModifiers = [0x1f3fb, 0x1f3fc, 0x1f3fd, 0x1f3fe, 0x1f3ff];
+
+const TONE_OPTIONS: DropdownOption[] = [
+  { value: "default", label: "Default" },
+  { value: "0", label: "Light" },
+  { value: "1", label: "Medium-light" },
+  { value: "2", label: "Medium" },
+  { value: "3", label: "Medium-dark" },
+  { value: "4", label: "Dark" },
+];
+
+const CATEGORIES = [
+  { id: "", label: "All" },
+  { id: "smileys", label: "Smileys" },
+  { id: "people", label: "People" },
+  { id: "animals", label: "Animals" },
+  { id: "food", label: "Food" },
+  { id: "travel", label: "Travel" },
+  { id: "activities", label: "Activities" },
+  { id: "objects", label: "Objects" },
+  { id: "symbols", label: "Symbols" },
+  { id: "flags", label: "Flags" },
+] as const;
+
+const EMOJI_SHORTCUTS: readonly ShortcutHint[] = [
+  { label: "Paste emoji", keys: "↵" },
+  { label: "Copy emoji", keys: "⌘↵" },
+  { label: "Paste and keep open", keys: "⇧⌘↵" },
+  { label: "Actions menu", keys: "⌘K" },
+  { label: "Pin / Unpin", keys: "⌘." },
+  { label: "Set keywords", keys: "⌘E" },
+  { label: "Skin tone paste", keys: "⌥⌘V" },
+  { label: "Back", keys: "Esc" },
+];
 
 function toneLabel(symbol: string, showGlyph: boolean) {
   const names = Array.from(symbol, c => toneNames[c.codePointAt(0)! - 0x1f3fb]).filter(Boolean);
@@ -17,6 +62,20 @@ function unicode(symbol: string) {
   return Array.from(symbol, c => `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`).join(" ");
 }
 
+function applyPreferredTone(symbol: string, preferredTone: string): string {
+  if (preferredTone === "default") return symbol;
+  const idx = Number(preferredTone);
+  const code = toneModifiers[idx];
+  if (!code) return symbol;
+  const variants = Bip.tones(symbol);
+  if (!Array.isArray(variants)) return symbol;
+  const match = variants.find(variant => {
+    const mods = Array.from(variant, ch => ch.codePointAt(0)!).filter(cp => cp >= 0x1f3fb && cp <= 0x1f3ff);
+    return mods.length > 0 && mods.every(cp => cp === code);
+  });
+  return match ?? symbol;
+}
+
 export function Emoji(p: { back: () => void; hide: () => void; settings: () => void }) {
   let field: InputRef | undefined;
   let grid: ListRef | undefined;
@@ -24,7 +83,9 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
   let fromActions = false;
   let busy = false, disposed = false;
   cleanup(() => { disposed = true; });
+
   const query = signal("");
+  const preferredTone = signal("default");
   const index = signal(0);
   const message = signal("");
   const panel = signal<"actions" | "paste-tone" | "copy-tone" | null>(null);
@@ -32,10 +93,12 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
   const editError = signal("");
   const keywords = signal("");
   const saving = signal(false);
+
   const results = resource(query, text => Bip.emoji(text));
   const rows = computed(() => results.state() === "ready" ? results()! : []);
   const selected = computed(() => rows()[index()]);
   const pinned = computed(() => selected()?.group === "Pinned");
+  const pinnedCount = computed(() => rows().filter(row => row.group === "Pinned").length);
   const tones = computed(() => selected() ? Bip.tones(selected().target) : []);
   const hasTones = computed(() => tones().length > 0);
   const toneAction = () => panel() === "copy-tone" ? "Copy" : panel() === "paste-tone" ? "Paste" : null;
@@ -45,10 +108,12 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
       { id: "copy", label: "Copy", shortcut: "mod+enter" },
       { id: "keep", label: "Paste and Keep Open", shortcut: "shift+mod+enter" },
     ];
-    if (hasTones()) items.push(
-      { id: "paste-tone", label: "Paste with Skin Tone…", shortcut: "alt+mod+v" },
-      { id: "copy-tone", label: "Copy with Skin Tone…", shortcut: "alt+mod+c" },
-    );
+    if (hasTones()) {
+      items.push(
+        { id: "paste-tone", label: "Paste with Skin Tone…", shortcut: "alt+mod+v" },
+        { id: "copy-tone", label: "Copy with Skin Tone…", shortcut: "alt+mod+c" },
+      );
+    }
     items.push(
       { id: "code", label: "Copy Unicode", shortcut: "alt+shift+mod+c" },
       { id: pinned() ? "unpin" : "pin", label: pinned() ? "Unpin" : "Pin", shortcut: "mod+." },
@@ -143,23 +208,25 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
     }
   }
 
-  async function run(action: string, symbol = selected()?.target) {
-    if (busy || !symbol || editing()) return;
+  async function run(action: string, symbol?: string) {
+    const base = symbol ?? selected()?.target;
+    if (busy || !base || editing()) return;
     if (action === "copy-tone" || action === "paste-tone") {
       fromActions = panel() === "actions";
       return panel.set(action);
     }
     close();
-    if (action === "pin" || action === "unpin") return customize(symbol, action);
+    if (action === "pin" || action === "unpin") return customize(base, action);
     if (action === "keywords") {
       message.set("");
       editError.set("");
       keywords.set(selected()?.keywords ?? "");
-      return editing.set(symbol);
+      return editing.set(base);
     }
+    const resolved = symbol ? symbol : applyPreferredTone(base, preferredTone());
     busy = true;
     try {
-      const result = await Bip.write(action === "code" ? unicode(symbol) : symbol, action === "paste" || action === "keep");
+      const result = await Bip.write(action === "code" ? unicode(resolved) : resolved, action === "paste" || action === "keep");
       if (disposed) return;
       message.set(result);
       if (!result && action !== "keep") p.hide();
@@ -183,61 +250,159 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
     }
   });
 
-  return <View class="flex-1">
-    <View class={searchBar}>
-      <BackButton id="emoji-back" back={p.back} />
-      <Input ref={ref => field = ref} testID="emoji" accessibilityLabel="Search emoji" autoFocus
-        value={query()} onChange={({ value }) => change(value)} placeholder="Search emoji…" class={searchText} />
-      <If when={query() && !panel()}><ClearSearch clear={clear} /></If>
-    </View>
-    <List ref={ref => grid = ref} testID="emoji-grid" accessibilityLabel="Emoji" class="flex-1 my-1" contentClass="px-2"
-      each={rows()} numColumns={columns} estimatedItemSize={44} keyExtractor={row => row.id}
-      viewabilityConfig={{ itemVisibleThreshold: 1 }} onViewableItemsChange={({ viewableItems }) => {
-        first = viewableItems[0]?.index ?? 0;
-        last = viewableItems.at(-1)?.index ?? 0;
-      }}
-      empty={<Text accessibilityLiveRegion="polite" class="pt-16 text-center text-[14px] text-muted-foreground">
-        {results.loading() ? "Searching…" : results.error() ? "Couldn’t load emoji" : "No results"}
-      </Text>}>
-      {(row, at) => <Button testID={row().id} accessibilityLabel={row().group === "Pinned" ? `${row().label}, pinned` : row().label} selected={index() === at()}
-        focusable={false} onMouseMove={() => { if (!panel() && !editing() && at() !== index()) select(at()); }}
-        onPress={() => run("paste", row().target)}
-        class="h-11 items-center justify-center selected:bg-accent">
-        <If when={row().kind === "Emoji name"} else={<Text class="text-[24px] text-foreground">{row().target}</Text>}>
-          <Text class="text-[10px] text-center text-muted-foreground line-clamp-3">{row().label}</Text>
+  const activeCategory = computed(() => query().trim().toLowerCase());
+  const statusLabel = computed(() =>
+    toneAction()
+      ? `${toneAction()} with Skin Tone · ${selected()?.label}`
+      : String(results.error() || message() || (pinned() ? `Pinned · ${selected().label}` : selected()?.label) || ""),
+  );
+
+  return (
+    <View class="flex-1">
+      <View class={searchBar}>
+        <BackButton id="emoji-back" back={p.back} />
+        <Icon name="search" size={15} tone="muted" />
+        <Input
+          ref={ref => { field = ref; }}
+          testID="emoji"
+          accessibilityLabel="Search emoji"
+          autoFocus
+          value={query()}
+          onChange={({ value }) => change(value)}
+          placeholder="Search emoji…"
+          class={searchText}
+        />
+        <If when={query() && !panel()}><ClearSearch clear={clear} /></If>
+        <Dropdown
+          id="emoji-tone-picker"
+          label="Skin tone"
+          value={preferredTone()}
+          set={preferredTone.set}
+          options={TONE_OPTIONS}
+          class="min-w-[104px]"
+        />
+      </View>
+
+      <View testID="emoji-sections" class="px-3 py-2 flex-row items-center gap-1.5 border-b border-divider">
+        <If when={pinnedCount() > 0}>
+          <Chip
+            id="emoji-pinned-badge"
+            label={`Pinned (${pinnedCount()})`}
+            icon="pin"
+            tone="primary"
+            press={() => { select(0); reveal(0); }}
+          />
         </If>
-        <If when={row().group === "Pinned"}><Text class="absolute top-0.5 right-1 text-[9px] text-muted-foreground">•</Text></If>
-      </Button>}
-    </List>
-    <Footer message={toneAction() ? `${toneAction()} with Skin Tone · ${selected()?.label}` :
-      String(results.error() || message() || (pinned() ? `Pinned · ${selected().label}` : selected()?.label) || "Emoji")}
-      primary={selected() ? toneAction() ?? "Paste" : undefined}
-      onRun={() => run(panel() === "copy-tone" ? "copy" : "paste")} onActions={toggle} />
-    <If when={panel() === "actions"}>
-      <ActionPanel items={choices()} close={close} run={id => run(id)} />
-    </If>
-    <If when={toneAction()}>
-      <ActionPanel items={tones().map(id => ({ id, label: toneLabel(id, selected()?.kind !== "Emoji name") }))}
-        close={() => fromActions ? panel.set("actions") : close()}
-        run={id => run(panel() === "paste-tone" ? "paste" : "copy", id)} />
-    </If>
-    <If when={editing()}>
-      <Dialog testID="emoji-editor" accessibilityLabel="Set emoji keywords"
-        class="m-auto w-[400px] gap-2 border border-border bg-popover p-4"
-        backdropClass="bg-transparent" closeOnBackdropPress={false} closeOnEscape={!saving()}
-        onOpenChange={e => { if (!e.open) editing.set(""); }}>
-        <Text class="text-[14px] text-foreground">{`Keywords for ${selected()?.kind === "Emoji name" ? selected()?.label : editing()}`}</Text>
-        <Text class="text-[12px] text-muted-foreground">Separate with commas. Leave blank to remove all keywords.</Text>
-        <Input testID="emoji-keywords" accessibilityLabel="Keywords" placeholder="Keywords" value={keywords()}
-          readonly={saving()} autoCorrect={false} submitBehavior="submit" onChange={e => keywords.set(e.value)}
-          onSubmit={() => customize(editing(), "keywords", keywords())}
-          class="h-7 bg-background px-2 text-[12px] text-foreground placeholder:text-muted-foreground border border-border" />
-        <If when={editError()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{editError()}</Text></If>
-        <View class="flex-row justify-end gap-2">
-          <Control id="emoji-cancel" label="Cancel" press={() => editing.set("")} disabled={saving()} />
-          <Control id="emoji-save" label="Save" press={() => customize(editing(), "keywords", keywords())} selected disabled={saving()} />
-        </View>
-      </Dialog>
-    </If>
-  </View>;
+        <Each of={CATEGORIES}>
+          {cat => (
+            <Chip
+              id={`emoji-cat-${cat().id || "all"}`}
+              label={cat().label}
+              selected={activeCategory() === cat().id}
+              press={() => { change(cat().id); field?.focus(); }}
+            />
+          )}
+        </Each>
+      </View>
+
+      <List
+        ref={ref => { grid = ref; }}
+        testID="emoji-grid"
+        accessibilityLabel="Emoji"
+        class="flex-1 py-2"
+        contentClass="px-3"
+        each={rows()}
+        numColumns={columns}
+        estimatedItemSize={46}
+        keyExtractor={row => row.id}
+        viewabilityConfig={{ itemVisibleThreshold: 1 }}
+        onViewableItemsChange={({ viewableItems }) => {
+          first = viewableItems[0]?.index ?? 0;
+          last = viewableItems.at(-1)?.index ?? 0;
+        }}
+        empty={
+          <Text accessibilityLiveRegion="polite" class="pt-16 text-center text-[13px] text-muted-foreground">
+            {results.loading() ? "Searching…" : results.error() ? "Couldn’t load emoji" : "No results"}
+          </Text>
+        }
+      >
+        {(row, at) => (
+          <Button
+            testID={row().id}
+            accessibilityLabel={row().group === "Pinned" ? `${row().label}, pinned` : row().label}
+            selected={index() === at()}
+            focusable={false}
+            onMouseMove={() => { if (!panel() && !editing() && at() !== index()) select(at()); }}
+            onPress={() => run("paste", applyPreferredTone(row().target, preferredTone()))}
+            class="h-11 m-0.5 rounded-[10px] border border-transparent items-center justify-center hover:bg-secondary selected:bg-primary-soft selected:border-primary-border"
+          >
+            <If when={row().kind === "Emoji name"} else={<Text class="text-[24px] text-foreground">{row().target}</Text>}>
+              <Text class="text-[10px] text-center text-muted-foreground line-clamp-3">{row().label}</Text>
+            </If>
+            <If when={row().group === "Pinned"}>
+              <View class="absolute top-1 right-1">
+                <Icon name="pin" size={9} tone="primary" />
+              </View>
+            </If>
+          </Button>
+        )}
+      </List>
+
+      <View class="px-4 pb-2.5 pt-1 flex-row items-center justify-between gap-2">
+        <Text testID="emoji-status" class="flex-1 line-clamp-1 text-[12px] text-muted-foreground">
+          {statusLabel()}
+        </Text>
+        <HelpButton id="emoji-help" shortcuts={EMOJI_SHORTCUTS} />
+      </View>
+
+      <If when={panel() === "actions"}>
+        <ActionPanel items={choices()} close={close} run={id => void run(id)} />
+      </If>
+      <If when={toneAction()}>
+        <ActionPanel
+          items={tones().map(id => ({ id, label: toneLabel(id, selected()?.kind !== "Emoji name") }))}
+          close={() => fromActions ? panel.set("actions") : close()}
+          run={id => void run(panel() === "paste-tone" ? "paste" : "copy", id)}
+        />
+      </If>
+      <If when={editing()}>
+        <Dialog
+          testID="emoji-editor"
+          accessibilityLabel="Set emoji keywords"
+          style={frosted()}
+          class={`m-auto w-[400px] ${dialogSurface} p-4 gap-3`}
+          backdropClass="bg-blackout/45"
+          closeOnBackdropPress={false}
+          closeOnEscape={!saving()}
+          onOpenChange={e => { if (!e.open) editing.set(""); }}
+        >
+          <Text class="text-[14px] font-medium text-popover-foreground">
+            {`Keywords for ${selected()?.kind === "Emoji name" ? selected()?.label : editing()}`}
+          </Text>
+          <Text class="text-[12px] text-secondary-foreground">
+            Separate with commas. Leave blank to remove custom keywords.
+          </Text>
+          <Input
+            testID="emoji-keywords"
+            accessibilityLabel="Keywords"
+            placeholder="Keywords"
+            value={keywords()}
+            readonly={saving()}
+            autoCorrect={false}
+            submitBehavior="submit"
+            onChange={e => keywords.set(e.value)}
+            onSubmit={() => customize(editing(), "keywords", keywords())}
+            class={inputBase}
+          />
+          <If when={editError()}>
+            <Text class="text-[12px] text-destructive" accessibilityLiveRegion="polite">{editError()}</Text>
+          </If>
+          <View class="flex-row justify-end gap-2 pt-1">
+            <Control id="emoji-cancel" label="Cancel" press={() => editing.set("")} disabled={saving()} />
+            <Control id="emoji-save" label="Save" press={() => customize(editing(), "keywords", keywords())} selected disabled={saving()} />
+          </View>
+        </Dialog>
+      </If>
+    </View>
+  );
 }

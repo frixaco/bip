@@ -461,4 +461,11 @@ impl Bip {
     pub async fn cleaning(action: String) -> Result<JsonValue, String> {
         worker(move || kernel()?.cleaning_action(&action)).await
     }
+
+    /// Global pointer coordinates in top-left display points, or null when unavailable.
+    pub fn pointer_location() -> Result<Option<JsonValue>, String> {
+        Ok(kernel()?
+            .pointer_location()
+            .map(|(x, y)| json!({ "x": x, "y": y })))
+    }
 }

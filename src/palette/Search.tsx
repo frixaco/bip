@@ -1,15 +1,35 @@
 import { Image, Text, View, computed, effect, keymap, resource, signal, untracked } from "nsh";
+import { Button } from "nsh/base";
 import { Bip, type ResultRow } from "bip-native";
 import { providerResults } from "../features/extensions";
 import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
 import { fileRevision, message, profile, save, widgets } from "../state/profile";
-import { ActionPanel, ClearSearch, Footer, Results, type CommandRef } from "../ui";
-import { Control } from "../ui/Controls";
-import { unfocusedRow } from "../ui/tokens";
+import {
+  ActionPanel,
+  BackButton,
+  Chip,
+  ClearSearch,
+  Control,
+  Dropdown,
+  HelpButton,
+  Icon,
+  LENSES,
+  LensStrip,
+  Results,
+  Toast,
+  type CommandRef,
+  type DropdownOption,
+  type LensId,
+} from "../ui";
+import { cardSurface, dividerLine, sectionHeader, unfocusedRow } from "../ui/tokens";
 import { Widgets } from "./Widgets";
 
 type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
+
+const PREVIEW_WIDTH = 270; // 36% of 748px (leaves 64% = 478px for wide results list)
+const SEARCH_HEIGHT = 54;
+const LENS_HEIGHT = 38;
 
 function fileSize(bytes?: number) {
   if (bytes == null) return;
@@ -20,45 +40,98 @@ function fileSize(bytes?: number) {
   return `${Number(size.toFixed(1))} ${units[unit]}`;
 }
 
-function Preview(p: { row: ResultRow; query: string; hidden: boolean }) {
+function scopeName(root: string) {
+  if (root === "~") return "Home";
+  const trimmed = root.replace(/\/+$/, "");
+  return trimmed.split("/").at(-1) || trimmed;
+}
+
+function matchesRoot(target: string, root: string) {
+  if (root === "all") return true;
+  if (root === "~") return true;
+  if (root.startsWith("~/")) {
+    const suffix = `/${root.slice(2).replace(/\/+$/, "")}`;
+    return target.includes(`${suffix}/`) || target.endsWith(suffix);
+  }
+  const normalized = root.replace(/\/+$/, "");
+  return target === normalized || target.startsWith(`${normalized}/`);
+}
+
+function rowLabel(row: ResultRow) {
+  const icon = row.icon?.trim();
+  if (icon && /[^\x00-\x7F]/.test(icon) && !icon.includes("/")) {
+    return `${icon} ${row.label}`;
+  }
+  return row.label;
+}
+
+function Preview(p: { row: ResultRow; query: string; hidden: boolean; top: number; quickLook: () => void }) {
   const info = resource(() => ({ id: p.row.id, query: p.query, hidden: p.hidden }),
     async key => await Bip.preview(key.id, key.query, key.hidden) as Details);
   const data = () => info.state() === "ready" ? info() : undefined;
-  const details = computed(() => {
+  const kindLabel = computed(() => {
     const file = data();
-    if (!file) return [];
-    const kind = !file.kind || file.kind === p.row.kind ? p.row.kind : `${file.kind.toUpperCase()} file`;
-    const exactSize = (file.size ?? 0) >= 1000 ? `${file.size} bytes` : undefined;
-    return [["Kind", kind], ["Size", fileSize(file.size), exactSize],
-      ["Created", file.created], ["Modified", file.modified]];
+    if (!file) return p.row.kind;
+    return !file.kind || file.kind === p.row.kind ? p.row.kind : `${file.kind.toUpperCase()} file`;
   });
-  return <View class="absolute top-12 right-0 bottom-0 w-[292px] p-4 border-l border-border gap-2">
-    <View class="h-12 items-center justify-center">
-      <If when={data()?.icon}>{src => <Image src={src()} class="size-10" />}</If>
-      <If when={info.loading()}><Text class="text-xs text-muted-foreground">Loading preview…</Text></If>
+  const parentDir = () => p.row.target.slice(0, p.row.target.lastIndexOf("/")) || "/";
+  return <View
+    testID="file-preview"
+    style={{ top: p.top, width: PREVIEW_WIDTH }}
+    class="absolute right-0 bottom-0 p-3.5 pb-12 border-l border-divider gap-2.5"
+  >
+    <View class={`flex-1 ${cardSurface} p-3 items-center justify-center gap-2`}>
+      <If when={data()?.icon} else={<Icon name={p.row.kind === "Folder" ? "folder" : "file"} size={28} tone="muted" />}>
+        {src => <Image src={src()} class="size-10" />}
+      </If>
+      <If when={info.loading()}><Text class="text-[11px] text-muted-foreground">Loading preview…</Text></If>
+      <Text style={{ numberOfLines: 2, textOverflow: "ellipsis-middle" }}
+        class="text-[13px] font-medium text-foreground text-center">{p.row.label}</Text>
+      <Text style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
+        class="text-[11px] text-muted-foreground text-center">{parentDir()}</Text>
+      <If when={fileSize(data()?.size)}>
+        {sz => <Text class="text-[11px] tabular-nums text-muted-foreground">{sz()}</Text>}
+      </If>
+      <If when={info.error()}>
+        <Text class="text-[11px] text-destructive line-clamp-2 text-center">Preview unavailable</Text>
+        <Control id="retry-preview" label="Try Again" press={() => info.refetch()} />
+      </If>
     </View>
-    <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }}
-      class="text-[14px] text-foreground">{p.row.label}</Text>
-    <Text style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
-      class="text-[12px] text-muted-foreground">{p.row.target.slice(0, p.row.target.lastIndexOf("/")) || "/"}</Text>
-    <If when={info.error()}>
-      <Text class="text-[12px] text-destructive line-clamp-2">Preview unavailable</Text>
-      <Control id="retry-preview" label="Try Again" press={() => info.refetch()} />
-    </If>
-    <Each of={details()}>{pair => <If when={pair()[1]}>
+    <View class="gap-1.5">
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-[12px] text-muted-foreground">{pair()[0]}</Text>
-        <Text class="max-w-[176px] text-[12px] text-foreground line-clamp-1" style={{ userSelect: "text" }}>
-          {pair()[1]}
+        <Text class="text-[12px] text-muted-foreground">Kind</Text>
+        <Text class="max-w-[168px] text-[12px] text-foreground line-clamp-1" style={{ userSelect: "text" }}>
+          {kindLabel()}
         </Text>
       </View>
-    </If>}</Each>
+      <If when={data()?.modified}>
+        {modified => <>
+          <View class={dividerLine} />
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-[12px] text-muted-foreground">Modified</Text>
+            <Text class="max-w-[168px] text-[12px] tabular-nums text-foreground line-clamp-1" style={{ userSelect: "text" }}>
+              {modified()}
+            </Text>
+          </View>
+        </>}
+      </If>
+    </View>
+    <Button
+      testID="file-quick-look"
+      accessibilityLabel="Quick Look"
+      onPress={p.quickLook}
+      class="h-8 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center justify-center gap-1.5"
+    >
+      <Icon name="eye" size={14} tone="foreground" />
+      <Text class="text-[12px] font-medium text-foreground">Quick Look</Text>
+    </Button>
   </View>;
 }
 
 export function Search(p: {
   page: string; query: string; revision: number; hidden: boolean; visible: boolean; error: string;
   toggleHidden: () => void;
+  selectLens: (lens: LensId) => void;
   set: (s: string) => void; fail: (s: string) => void; back: () => void; hide: () => void;
   settings: (section: string) => void; run: (item?: ResultRow, action?: string, args?: string[]) => void;
 }) {
@@ -66,15 +139,30 @@ export function Search(p: {
   const highlight = signal<string | null>(null);
   const panel = signal(false);
   const handlers = signal<{ row: ResultRow; apps: { id: string; label: string }[] }>();
+  const scope = signal("all");
   let opening: object | undefined;
   const card = signal(-1);
   const browse = () => p.page === "files.search";
   const history = () => p.page === "calc.history";
   const web = () => p.page === "web.search";
   const home = () => !p.page && !p.query;
+  const showLenses = () => home() || browse();
+  const activeLens = (): LensId => browse() ? "files" : "all";
   const hiddenCards = () => !!profile()?.values.launcher?.widgets_hidden;
   const cards = computed(() => home() && !hiddenCards() ? widgets() : []);
   const active = computed(() => p.visible && !panel() && cards().length > 0);
+
+  const scopeOptions = computed<DropdownOption[]>(() => {
+    const roots = profile()?.values.files?.roots ?? [];
+    if (roots.length <= 1) {
+      return [{ value: "all", label: `In: ${roots[0] ? scopeName(roots[0]) : "Home"}` }];
+    }
+    return [
+      { value: "all", label: "In: All folders" },
+      ...roots.map(root => ({ value: root, label: `In: ${scopeName(root)}` })),
+    ];
+  });
+
   const catalog = computed(() => {
     p.revision;
     if (!profile() || browse() || history()) return [];
@@ -108,6 +196,12 @@ export function Search(p: {
     return [{ id: "refresh", label: "Updating exchange rates…", kind: "", group: "Calculator", actions: [], target: "" }];
   });
   const rateError = () => rates.state() === "errored" && missingRate(matches()[0]) && rates.error();
+  const isCalcHero = computed(() => !p.page && (matches()[0]?.id === "calc" || matches()[0]?.id === "translate"));
+  const recentCalcs = resource(
+    () => (isCalcHero() && matches()[0]?.id === "calc" ? p.revision : null),
+    () => Bip.calculations(""),
+  );
+
   const request = computed(() => {
     const state = profile();
     if (!state) return null;
@@ -132,7 +226,10 @@ export function Search(p: {
   });
   const rows = computed(() => {
     const result = response();
-    const hits = result && result.key === request() ? result.hits : [];
+    let hits = result && result.key === request() ? result.hits : [];
+    if (browse() && scope() !== "all") {
+      hits = hits.filter(hit => matchesRoot(hit.target, scope()));
+    }
     return matches().concat(hits, suggestions());
   });
   const selected = computed(() => rows().find(r => r.id === highlight()) ?? rows()[0]);
@@ -196,19 +293,32 @@ export function Search(p: {
     if (panel()) close();
     else if (choices().length) panel.set(true);
   }
+  function cycleLens(step: 1 | -1) {
+    const idx = LENSES.findIndex(item => item.id === activeLens());
+    const next = LENSES[(idx + step + LENSES.length) % LENSES.length];
+    p.selectLens(next.id);
+  }
   effect(() => {
     p.page; p.revision;
     card.set(-1);
     highlight.set(null);
+    scope.set("all");
     untracked(() => {
       const first = rows()[0];
-      if (first) field?.highlight(first.id);
+      if (first && !isCalcHero()) field?.highlight(first.id);
       close();
     });
   });
   keymap.bind("mod+k", toggle, { when: "always" });
   effect(() => {
     if (handlers()) return;
+    if (isCalcHero() && !panel()) {
+      keymap.bind("enter", () => run(selected()), { when: "always", overFocused: true });
+    }
+    if (showLenses() && !panel() && card() < 0) {
+      keymap.bind("tab", () => cycleLens(1), { when: "always", overFocused: true });
+      keymap.bind("shift+tab", () => cycleLens(-1), { when: "always", overFocused: true });
+    }
     // A dotfile may be the only match, or sit below a selected app.
     if (request() && !history() && !panel() && !selected()?.actions.includes("hidden")) {
       keymap.bind("shift+mod+.", p.toggleHidden, { when: "always" });
@@ -225,33 +335,76 @@ export function Search(p: {
   });
   const loading = () => !!request() && response.loading();
   const emptyFiles = () => browse() && !profile()?.files;
-  const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : "Search or calculate…";
-  const cardHeight = () => cards().length * 64;
+  const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : "Search apps, files, or calculate…";
+  const lensHeight = () => showLenses() ? LENS_HEIGHT : 0;
+  const cardHeight = () => cards().length ? cards().length * 84 + 6 : 0;
+  const notice = computed(() => {
+    if (panel()) return "";
+    return String(
+      p.error ||
+      message() ||
+      (request() && response.error()) ||
+      rateError() ||
+      profile()?.shortcutError ||
+      "",
+    );
+  });
   // Submitting the search field and choosing a row both emit Command.onSelect.
   // Only a pointer over the list should take focus back from the cards.
   function pointAt(y: number) {
-    if (y >= 48 + cardHeight()) card.set(-1);
+    if (y >= SEARCH_HEIGHT + lensHeight() + cardHeight()) card.set(-1);
   }
   return <>
     <View class="flex-1" onTouchStartCapture={e => pointAt(e.pageY)}>
       <Results ref={ref => field = ref} query={p.query} placeholder={placeholder()} loadIcon={Bip.icon}
         onMouseMove={widget() ? e => pointAt(e.pagePosition.y) : undefined}
         itemClass={widget() ? unfocusedRow : undefined}
-        searchPrefix={p.page ? <Control id="back" label="‹ Back" press={p.back} /> : undefined}
+        searchPrefix={
+          browse() ? (
+            <View class="flex-row items-center gap-2">
+              <BackButton id="back" back={p.back} />
+              <Icon name="folder" size={16} tone="primary" />
+            </View>
+          ) : p.page ? (
+            <BackButton id="back" back={p.back} />
+          ) : (
+            <Icon name="search" size={16} tone={isCalcHero() ? "primary" : "muted"} />
+          )
+        }
         searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2">
           <If when={p.query}><ClearSearch clear={() => { change(""); field?.focus(); }} /></If>
           <If when={browse() && !emptyFiles()}>
-            <Control id="toggle-hidden" label={p.hidden ? "Hide hidden files" : "Show hidden files"}
-              press={() => { p.toggleHidden(); field?.focus(); }} />
+            <Dropdown
+              id="file-scope"
+              label="Search scope"
+              options={scopeOptions()}
+              value={scope()}
+              set={value => { scope.set(value); highlight.set(null); }}
+              class="max-w-[144px]"
+            />
+            <Chip
+              id="toggle-hidden"
+              icon="eye"
+              label={p.hidden ? "Hidden: On" : "Hidden"}
+              selected={p.hidden}
+              accessibilityLabel={p.hidden ? "Hide hidden files" : "Show hidden files"}
+              press={() => { p.toggleHidden(); field?.focus(); }}
+            />
           </If>
         </View></If>}
-        listStyle={{ marginTop: cardHeight(), marginRight: browse() && rows().length ? 292 : 0 }}
+        listStyle={isCalcHero()
+          ? { display: "none" }
+          : { marginTop: lensHeight() + cardHeight(), marginRight: browse() && rows().length ? PREVIEW_WIDTH : 0 }}
         loading={!profile() || (!matches().length && loading())}
-        items={rows().map(r => ({ id: r.id, label: r.label, group: r.group,
-          keywords: r.group === "Files" ? [r.kind, r.target.split("/").at(-2) || "/", r.target] :
-            r.actions.includes("quit-app") ? [r.kind, "Running"] : [r.kind],
-          checked: r.actions.includes("unfavorite"), disabled: !r.actions.length }))}
-        empty={browse() ? <View class="pt-16 items-center gap-2">
+        items={isCalcHero() ? [] : rows().map(r => ({
+          id: r.id,
+          label: rowLabel(r),
+          group: r.group,
+          keywords: r.group === "Files" ? [r.kind, r.target.split("/").at(-2) || "/", r.target] : [r.kind],
+          checked: r.actions.includes("unfavorite"),
+          disabled: !r.actions.length,
+        }))}
+        empty={isCalcHero() ? <View /> : browse() ? <View class="pt-16 items-center gap-2.5">
           <Text class="text-[14px] text-muted-foreground">{emptyFiles() ? "Choose which folders to search" :
             response.error() ? "Couldn’t search these folders" : "No matching files or folders"}</Text>
           <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
@@ -259,18 +412,84 @@ export function Search(p: {
         onQueryChange={e => change(e.query)}
         onHighlightChange={e => highlight.set(e.highlighted)} onCancel={p.back}
         onSelect={e => run(rows().find(r => r.id === e.id))} />
-      <If when={browse() ? selected() : undefined}>{row => <Preview row={row()} query={p.query} hidden={p.hidden} />}</If>
-      <View class="absolute inset-x-0 top-12">
-        <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()} connect={!!profile()?.values.launcher?.usage}
-          hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
-      </View>
+      <If when={showLenses()}>
+        <View class="absolute inset-x-0" style={{ top: SEARCH_HEIGHT }}>
+          <LensStrip active={activeLens()} select={p.selectLens} />
+        </View>
+      </If>
+      <If when={isCalcHero() ? matches()[0] : undefined}>
+        {answer => (
+          <View class="absolute inset-x-0 bottom-0 px-3 pt-3 pb-12 gap-3" style={{ top: SEARCH_HEIGHT }}>
+            <Button
+              testID="calc-card"
+              accessibilityLabel={`${p.query.trim()} equals ${answer().label}`}
+              onPress={() => run(answer())}
+              class={`${cardSurface} px-5 py-4 flex-row items-center gap-3 hover:bg-accent focus-visible:bg-accent`}
+            >
+              <View class="flex-1 min-w-0 gap-1">
+                <Text class="text-[18px] font-semibold text-foreground line-clamp-1">{p.query.trim()}</Text>
+                <If when={answer().id === "translate"}>
+                  <Text class="text-[11px] text-muted-foreground">{answer().kind}</Text>
+                </If>
+              </View>
+              <Text class="text-[14px] text-muted-foreground">→</Text>
+              <View class="items-end gap-1">
+                <Text testID="calc-answer" class="text-[20px] font-semibold tabular-nums text-primary line-clamp-1">
+                  {answer().label}
+                </Text>
+              </View>
+            </Button>
+            <If when={answer().id === "calc" && (recentCalcs()?.length ?? 0) > 0}>
+              <View testID="calc-recent" class="gap-1">
+                <Text class={sectionHeader}>Recent</Text>
+                <Each of={(recentCalcs() ?? []).slice(0, 5)} key={item => item.id}>
+                  {item => (
+                    <Button
+                      testID={`calc-recent-${item().id}`}
+                      accessibilityLabel={`${item().label} equals ${item().target}`}
+                      onPress={() => { change(item().target); field?.focus(); }}
+                      class="h-9 px-2.5 rounded-[8px] flex-row items-center justify-between gap-3 hover:bg-secondary focus-visible:bg-accent"
+                    >
+                      <Text class="flex-1 text-[13px] text-foreground line-clamp-1">{item().label}</Text>
+                      <Text class="text-[13px] tabular-nums text-muted-foreground line-clamp-1">{item().target}</Text>
+                    </Button>
+                  )}
+                </Each>
+              </View>
+            </If>
+          </View>
+        )}
+      </If>
+      <If when={browse() ? selected() : undefined}>
+        {row => (
+          <Preview
+            row={row()}
+            query={p.query}
+            hidden={p.hidden}
+            top={SEARCH_HEIGHT + lensHeight()}
+            quickLook={() => run(row(), "quick-look")}
+          />
+        )}
+      </If>
+      <If when={cards().length > 0}>
+        <View class="absolute inset-x-0" style={{ top: SEARCH_HEIGHT + lensHeight() }}>
+          <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()} connect={!!profile()?.values.launcher?.usage}
+            hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
+        </View>
+      </If>
+      <If when={notice()}>
+        {text => (
+          <View class="absolute left-3 right-12 bottom-3">
+            <Toast id="palette-toast" message={text()} icon="alert" tone="destructive" />
+          </View>
+        )}
+      </If>
+      <If when={!panel()}>
+        <View class="absolute right-3 bottom-3">
+          <HelpButton />
+        </View>
+      </If>
     </View>
-    <Footer primary={panel() ? undefined : choices()[0]?.label} onRun={() => run(selected())} onActions={toggle}
-      message={panel() ? widget() ? "Widget actions" : `${handlers() ? "Open With" : "Actions"} · ${selected()?.label}` :
-        String(p.error || message() || (request() && response.error()) || rateError() ||
-        (profile()?.shortcutError ? `${profile()?.shortcutError}` : !profile() ? "Loading apps…" : loading() ? "Searching…" :
-          p.hidden && request() && !history() ? "Hidden files included" : browse() && rows().length ?
-          `⌘↵ ${choices()[1]?.label}` : ""))} />
     <If when={panel() && !handlers()}><ActionPanel items={choices()} close={close} run={id => run(selected(), id)} /></If>
     <If when={handlers()}>{menu =>
       <ActionPanel apps items={menu().apps} close={() => handlers.set(undefined)} run={id => {

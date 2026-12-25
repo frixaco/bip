@@ -82,6 +82,8 @@ enum Request {
     ThemeGet {},
     #[serde(rename = "accessibility.status")]
     Access {},
+    #[serde(rename = "desktop.pointer")]
+    DesktopPointer {},
     #[serde(rename = "island.context")]
     IslandContext { bounds: [f64; 4] },
     #[serde(rename = "island.haptic")]
@@ -175,6 +177,12 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                     "granted": granted,
                     "settingsFront": granted && k.platform.frontmost_bundle_id().as_deref() == Some("com.apple.systempreferences"),
                 }));
+            }
+            Request::DesktopPointer {} => {
+                return Ok(match k.pointer_location() {
+                    Some((x, y)) => json!({ "x": x, "y": y }),
+                    None => Value::Null,
+                });
             }
             Request::IslandContext { bounds } => return island::context(k, bounds),
             Request::IslandHaptic { opening } => island::haptic(k, opening),
@@ -350,6 +358,7 @@ mod tests {
             json!({"method": "shelf.list"}),
             json!({"method": "cleaning", "action": "status"}),
             json!({"method": "calc.history", "query": ""}),
+            json!({"method": "desktop.pointer"}),
         ];
         for req in cases {
             let via_socket = ipc::call(&bip_platform::Mac, &data, &req).unwrap();

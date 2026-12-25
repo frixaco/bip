@@ -6,6 +6,9 @@ const span = (card: string) => Number(card.slice(card.lastIndexOf(":") + 1));
 export type CardAction = { id: string; label: string; shortcut?: string; run: () => void };
 
 export function fitCards(ids: string[]) {
+  if (ids.length === 2 && ids.includes("ai-usage/limits")) {
+    return ids.map(id => `${id}:${id === "ai-usage/limits" ? 8 : 4}`);
+  }
   const wide = ids.length === 3 && ids.includes("ai-usage/limits");
   return ids.map(id => `${id}:${wide ? (id === "ai-usage/limits" ? 6 : 3) : 12 / ids.length}`);
 }

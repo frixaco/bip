@@ -2,9 +2,22 @@ import { Text, View, computed, keymap, resource, signal } from "nsh";
 import { Bip } from "bip-native";
 import { message, profile, refresh, save, section } from "../state/profile";
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
+import { cardSurface } from "../ui/tokens";
+import { ToggleOnboarding } from "./Bindings";
 
-const source = (key: string) => profile()?.sources[key] ?? "Default";
-const values = () => profile()?.values;
+type ExtendedValues = NonNullable<ReturnType<typeof profile>>["values"] & {
+  mixer?: { allow_excluded?: string[] };
+};
+
+const values = () => profile()?.values as ExtendedValues | undefined;
+
+const overridePath = (key: string) => {
+  const src = profile()?.sources?.[key];
+  return src && src !== "config.toml" ? `~/.config/bip/${src}` : undefined;
+};
+
+const DISCORD_BUNDLES = ["com.hnc.Discord", "com.hnc.DiscordPTB", "com.hnc.DiscordCanary"] as const;
+const TEAMS_BUNDLES = ["com.microsoft.teams2", "com.microsoft.teams"] as const;
 
 export function General() {
   const currency = signal(values()?.calculator?.currency || profile()?.currency || "");
@@ -27,42 +40,132 @@ export function General() {
         )
       : "Not set";
   };
-  return <View>
-    <Option title="Open Bip" note="Global shortcut to toggle Bip">
-      <Control id="go-hotkeys" label={toggleKey()} press={() => section.set("hotkeys")} />
-    </Option>
-    <If when={login() && login() !== "Unavailable"}>
-      <Option title="Start at login" note={login() === "RequiresApproval" ? "Allow Bip in System Settings → Login Items." : "Restart after a crash. Turning this off may quit Bip."}>
-        <Toggle id="login" label="Start at login" checked={login() === "Enabled" || login() === "RequiresApproval"} set={toggleLogin} />
-      </Option>
-    </If>
-    <Option title="Resume last search" note={source("launcher.reopen_within")}>
-      <Choices id="resume" options={{ "0s": "Never", "30s": "30 sec", "1m": "1 min" }}
-        value={values()?.launcher?.reopen_within ?? "30s"} set={v => save("launcher", "reopen_within", v)} />
-    </Option>
-    <Option title="Web search" note={source("web_search.with")}>
-      <Choices id="web" options={{ google: "Google", claude: "Claude", chatgpt: "ChatGPT" }}
-        value={values()?.web_search?.with ?? "google"} set={v => save("web_search", "with", v)} />
-    </Option>
-    <Option title="Currency" note={source("calculator.currency")}>
-      <View class="w-[78px] flex-row"><Field id="currency" label="ISO code" value={currency()} set={currency.set} submit={apply} /></View>
-      <Control id="apply-currency" label="Set" press={apply} />
-    </Option>
-    <Option title="Pause on headphone disconnect" note="Mute speakers until playback stops. Quit Vorssaint first.">
-      <Toggle id="headphones" label="Pause on headphone disconnect" checked={!!profile()?.headphones?.enabled}
-        set={v => save("audio", "pause_on_disconnect", v)} />
-    </Option>
-    <If when={profile()?.headphones?.pending}>
-      <Option title="Restore speakers" note="Playback may still be active.">
-        <Control id="restore-speakers" label="Unmute" press={() => Bip.audio("restore-speakers", "", 0).catch(e => message.set(String(e)))} />
-      </Option>
-    </If>
-    <Each of={Object.keys(values()?.hidden ?? {}).filter(k => values()?.hidden?.[k])}>{id =>
-      <Option title={Bip.find(id())?.label || id()} note="Hidden from search">
-        <Control id={`restore-${id()}`} label="Restore" press={() => save("hidden", id(), null)} />
-      </Option>}
-    </Each>
-  </View>;
+
+  const allowExcluded = () => values()?.mixer?.allow_excluded ?? [];
+  const discordAllowed = () => DISCORD_BUNDLES.some(bundle => allowExcluded().includes(bundle));
+  const teamsAllowed = () => TEAMS_BUNDLES.some(bundle => allowExcluded().includes(bundle));
+  const setAppOptIn = (bundles: readonly string[], enabled: boolean) => {
+    const remaining = allowExcluded().filter(bundle => !bundles.includes(bundle));
+    const next = enabled ? [...remaining, ...bundles] : remaining;
+    return save("mixer", "allow_excluded", next);
+  };
+
+  const hiddenIds = () => Object.keys(values()?.hidden ?? {}).filter(k => values()?.hidden?.[k]);
+
+  return (
+    <View class="gap-3.5">
+      <ToggleOnboarding />
+
+      <View class={`${cardSurface} px-4 py-1`}>
+        <Option title="Open Bip" note="Global shortcut to toggle Bip" configPath={overridePath("hotkeys")}>
+          <Control id="go-hotkeys" label={toggleKey()} press={() => section.set("hotkeys")} />
+        </Option>
+        <If when={login() && login() !== "Unavailable"}>
+          <Option
+            title="Start at login"
+            note={login() === "RequiresApproval"
+              ? "Allow Bip in System Settings → Login Items."
+              : "Restart after a crash. Turning this off may quit Bip."}
+          >
+            <Toggle
+              id="login"
+              label="Start at login"
+              checked={login() === "Enabled" || login() === "RequiresApproval"}
+              set={toggleLogin}
+            />
+          </Option>
+        </If>
+        <Option title="Resume last search" configPath={overridePath("launcher.reopen_within")}>
+          <Choices
+            id="resume"
+            options={{ "0s": "Never", "30s": "30 sec", "1m": "1 min" }}
+            value={values()?.launcher?.reopen_within ?? "30s"}
+            set={v => save("launcher", "reopen_within", v)}
+          />
+        </Option>
+        <Option title="Web search" configPath={overridePath("web_search.with")}>
+          <Choices
+            id="web"
+            options={{ google: "Google", claude: "Claude", chatgpt: "ChatGPT" }}
+            value={values()?.web_search?.with ?? "google"}
+            set={v => save("web_search", "with", v)}
+          />
+        </Option>
+        <Option title="Currency" note="Default target for currency conversions." configPath={overridePath("calculator.currency")}>
+          <View class="w-[78px] flex-row">
+            <Field id="currency" label="ISO code" value={currency()} set={currency.set} submit={apply} />
+          </View>
+          <Control id="apply-currency" label="Set" press={apply} />
+        </Option>
+      </View>
+
+      <View class="gap-1.5">
+        <Text class="px-1 text-[11px] font-medium text-muted-foreground">Audio & Volume Mixer</Text>
+        <View class={`${cardSurface} px-4 py-1`}>
+          <Option
+            title="Pause on headphone disconnect"
+            note="Mute speakers until playback stops. Quit Vorssaint first."
+            configPath={overridePath("audio.pause_on_disconnect")}
+          >
+            <Toggle
+              id="headphones"
+              label="Pause on headphone disconnect"
+              checked={!!profile()?.headphones?.enabled}
+              set={v => save("audio", "pause_on_disconnect", v)}
+            />
+          </Option>
+          <If when={profile()?.headphones?.pending}>
+            <Option title="Restore speakers" note="Playback may still be active.">
+              <Control
+                id="restore-speakers"
+                label="Unmute"
+                press={() => Bip.audio("restore-speakers", "", 0).catch(e => message.set(String(e)))}
+              />
+            </Option>
+          </If>
+          <Option
+            title="Allow Discord in Volume Mixer"
+            note="Excluded by default so call audio stays out of screen shares. Opting in lets Bip adjust Discord’s volume, which may include call audio in screen recordings."
+            configPath={overridePath("mixer.allow_excluded")}
+          >
+            <Toggle
+              id="mixer-allow-discord"
+              label="Allow Discord in Volume Mixer"
+              checked={discordAllowed()}
+              set={v => setAppOptIn(DISCORD_BUNDLES, v)}
+            />
+          </Option>
+          <Option
+            title="Allow Microsoft Teams in Volume Mixer"
+            note="Excluded by default so call audio stays out of screen shares. Opting in lets Bip adjust Teams’s volume, which may include call audio in screen recordings."
+            configPath={overridePath("mixer.allow_excluded")}
+          >
+            <Toggle
+              id="mixer-allow-teams"
+              label="Allow Microsoft Teams in Volume Mixer"
+              checked={teamsAllowed()}
+              set={v => setAppOptIn(TEAMS_BUNDLES, v)}
+            />
+          </Option>
+        </View>
+      </View>
+
+      <If when={hiddenIds().length > 0}>
+        <View class="gap-1.5">
+          <Text class="px-1 text-[11px] font-medium text-muted-foreground">Hidden Results</Text>
+          <View class={`${cardSurface} px-4 py-1`}>
+            <Each of={hiddenIds()}>
+              {id => (
+                <Option title={Bip.find(id())?.label || id()} note="Hidden from search">
+                  <Control id={`restore-${id()}`} label="Restore" press={() => save("hidden", id(), null)} />
+                </Option>
+              )}
+            </Each>
+          </View>
+        </View>
+      </If>
+    </View>
+  );
 }
 
 // Compare equivalent separators and dot components without rewriting the user's paths.
@@ -85,27 +188,72 @@ export function Files() {
     await update([...roots(), root]);
     if (path().trim() === root && roots().includes(root)) path.set("");
   }
-  return <View>
-    <Option title="Search folders" note={roots().length ? source("files.roots") : "Choose where Bip should look for files."}>
-      <If when={!folders().has("~")}><Control id="home-root" label="Add Home" disabled={saving()} press={() => add("~")} /></If>
-    </Option>
-    <Each of={[...new Set(roots())]}>{root =>
-      <Option path title={folderKey(root()) === "~" ? "Home" : root()}>
-        <Control id={`remove-${root()}`} label="Remove" subject={root()} disabled={saving()} press={() => update(roots().filter(v => v !== root()))} />
-      </Option>}
-    </Each>
-    <View class="flex-row items-center gap-2 py-3">
-      <Field label="Folder path, e.g. ~/Projects" id="root" value={path()} set={path.set} invalid={duplicate()} submit={() => add(path().trim())} />
-      <Control id="add-root" label="Add" disabled={saving() || !path().trim() || duplicate()} press={() => add(path().trim())} />
+  return (
+    <View class="gap-3.5">
+      <View class={`${cardSurface} px-4 py-1`}>
+        <Option
+          title="Search folders"
+          note={roots().length ? "Indexed locally for instant fuzzy file search." : "Choose where Bip should look for files."}
+          configPath={overridePath("files.roots")}
+        >
+          <If when={!folders().has("~")}>
+            <Control id="home-root" label="Add Home" disabled={saving()} press={() => add("~")} />
+          </If>
+        </Option>
+        <Each of={[...new Set(roots())]}>
+          {root => (
+            <Option path title={folderKey(root()) === "~" ? "Home" : root()}>
+              <Control
+                id={`remove-${root()}`}
+                label="Remove"
+                subject={root()}
+                disabled={saving()}
+                press={() => update(roots().filter(v => v !== root()))}
+              />
+            </Option>
+          )}
+        </Each>
+        <View class="flex-row items-center gap-2 py-3">
+          <Field
+            label="Folder path, e.g. ~/Projects"
+            id="root"
+            value={path()}
+            set={path.set}
+            invalid={duplicate()}
+            submit={() => add(path().trim())}
+          />
+          <Control
+            id="add-root"
+            label="Add"
+            disabled={saving() || !path().trim() || duplicate()}
+            press={() => add(path().trim())}
+          />
+        </View>
+        <If when={duplicate()}>
+          <Text class="pb-2 text-[12px] text-muted-foreground">Already in search folders.</Text>
+        </If>
+      </View>
+
+      <View class={`${cardSurface} px-4 py-1`}>
+        <Option title="Return key" note="⌘Return does the other action." configPath={overridePath("files.enter")}>
+          <Choices
+            id="enter"
+            options={{ reveal: "Show in Finder", open: "Open" }}
+            value={values()?.files?.enter ?? "reveal"}
+            set={v => save("files", "enter", v)}
+          />
+        </Option>
+        <Option title="Include hidden files" configPath={overridePath("files.hidden")}>
+          <Toggle
+            id="hidden"
+            label="Include hidden files"
+            checked={!!values()?.files?.hidden}
+            set={v => save("files", "hidden", v)}
+          />
+        </Option>
+      </View>
     </View>
-    <If when={duplicate()}><Text class="text-[12px] text-muted-foreground">Already in search folders.</Text></If>
-    <Option title="Return key" note="⌘Return does the other action.">
-      <Choices id="enter" options={{ reveal: "Show in Finder", open: "Open" }} value={values()?.files?.enter ?? "reveal"} set={v => save("files", "enter", v)} />
-    </Option>
-    <Option title="Include hidden files" note={source("files.hidden")}>
-      <Toggle id="hidden" label="Include hidden files" checked={!!values()?.files?.hidden} set={v => save("files", "hidden", v)} />
-    </Option>
-  </View>;
+  );
 }
 
 export function ClipboardSettings() {
@@ -117,16 +265,40 @@ export function ClipboardSettings() {
     } catch (e) { message.set(String(e)); }
     status.refetch();
   };
-  return <View>
-    <Option title="Capture clipboard history" note={status()?.running ? "Stored locally. Concealed copies are skipped." : "Start capture only after allowing clipboard access."}>
-      <Toggle label="Capture clipboard history" id="capture" checked={!!status()?.running} set={toggle} />
-    </Option>
-    <Option title="Storage" note="History is unencrypted on this Mac."><Text class="text-[13px] text-foreground">{Math.ceil((status()?.bytes ?? 0) / 1024)} KB</Text></Option>
-    <Option title="Keep unpinned items" note="Shortening this period deletes older items immediately." />
-    <View class="gap-1 py-3">
-      <Each of={[["1d", "3d", "1w", "2w"], ["1mo", "3mo", "1y", "forever"]]}>{times =>
-        <Choices id="retention" options={Object.fromEntries(times().map(t => [t, t]))} value={values()?.clipboard?.keep ?? "forever"} set={v => save("clipboard", "keep", v)} />}
-      </Each>
+  return (
+    <View class="gap-3.5">
+      <View class={`${cardSurface} px-4 py-1`}>
+        <Option
+          title="Capture clipboard history"
+          note={status()?.running ? "Stored locally. Concealed copies are skipped." : "Start capture only after allowing clipboard access."}
+          configPath={overridePath("clipboard.enabled")}
+        >
+          <Toggle label="Capture clipboard history" id="capture" checked={!!status()?.running} set={toggle} />
+        </Option>
+        <Option title="Storage" note="History is unencrypted on this Mac.">
+          <Text class="text-[13px] tabular-nums text-foreground">{Math.ceil((status()?.bytes ?? 0) / 1024)} KB</Text>
+        </Option>
+      </View>
+
+      <View class={`${cardSurface} px-4 py-2 gap-2.5`}>
+        <Option
+          title="Keep unpinned items"
+          note="Shortening this period deletes older items immediately."
+          configPath={overridePath("clipboard.keep")}
+        />
+        <View class="gap-1.5 pb-1">
+          <Each of={[["1d", "3d", "1w", "2w"], ["1mo", "3mo", "1y", "forever"]]}>
+            {times => (
+              <Choices
+                id="retention"
+                options={Object.fromEntries(times().map(t => [t, t]))}
+                value={values()?.clipboard?.keep ?? "forever"}
+                set={v => save("clipboard", "keep", v)}
+              />
+            )}
+          </Each>
+        </View>
+      </View>
     </View>
-  </View>;
+  );
 }

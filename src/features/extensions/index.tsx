@@ -3,7 +3,8 @@ import { Button } from "nsh/base";
 import { Extensions, ExtensionSurface, type ExtensionCommand, type ExtensionInfo, type ResultRow } from "bip-native";
 import { commands } from "../../state/commands";
 import { guests, message, profile } from "../../state/profile";
-import { Control } from "../../ui/Controls";
+import { Chip, Control, Icon, Toggle, type IconName } from "../../ui";
+import { cardSurface } from "../../ui/tokens";
 
 // One timer per manifest entry, independent of the number of visible widgets.
 export function backgroundTasks() {
@@ -11,7 +12,7 @@ export function backgroundTasks() {
     route: `background:${g.name}/${i}`, seconds,
   }))), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   effect(() => {
-    const stop = jobs().map(({route, seconds}) => {
+    const stop = jobs().map(({ route, seconds }) => {
       let busy = false;
       const timer = setInterval(async () => {
         if (busy) return;
@@ -48,8 +49,16 @@ export function providerResults(query: () => string) {
       try {
         const hits = await Extensions.invoke(route, req.text) as Hit[];
         if (!current || !hits.length) return;
-        for (const hit of hits) rows.push({ id: `${route}/${hit.id}`, label: hit.title,
-          kind: g.title, group: "Extensions", target: hit.value, actions: ["insert"] });
+        for (const hit of hits) {
+          rows.push({
+            id: `${route}/${hit.id}`,
+            label: hit.title,
+            kind: g.title,
+            group: "Extensions",
+            target: hit.value,
+            actions: ["insert"],
+          });
+        }
         data.set({ req, hits: [...rows] });
       } catch (e) {
         if (current) console.warn(route, String(e));
@@ -65,13 +74,27 @@ export function providerResults(query: () => string) {
 
 function contributions(row: ExtensionInfo) {
   const count = row.commands.length;
-  return [count && `${count} command${count === 1 ? "" : "s"}`, row.launcher.length && "Launcher widget",
-    row.island.length && "Island widget", row.search && "Search provider", row.background.length && "Background task"]
-    .filter(Boolean).join(" · ");
+  return [
+    count && `${count} command${count === 1 ? "" : "s"}`,
+    row.launcher.length && "Launcher widget",
+    row.island.length && "Island widget",
+    row.search && "Search provider",
+    row.background.length && "Background task",
+  ].filter(Boolean).join(" · ");
 }
 
 function diagnostic(error: unknown) {
   return String(error).replace(/^(Error: )+/, "");
+}
+
+function capabilityIcon(permission: string): IconName {
+  const lower = permission.toLowerCase();
+  if (lower.startsWith("exec")) return "terminal";
+  if (lower.startsWith("net")) return "globe";
+  if (lower.startsWith("secret")) return "lock";
+  if (lower.startsWith("clipboard")) return "clipboard";
+  if (lower.startsWith("inherit")) return "alert";
+  return "sliders";
 }
 
 // The host accepts a reload request synchronously. Only the surface can report a build failure.
@@ -85,8 +108,15 @@ function Reload(p: { name: string; disabled?: boolean }) {
     clearTimeout(timer);
     timer = setTimeout(() => requested.set(""), 1500);
   }
-  return <Control id={`reload-${p.name}`} label={requested() === p.name ? "Reload requested" : "Reload"}
-    subject={p.name} press={reload} disabled={p.disabled || requested() === p.name} />;
+  return (
+    <Control
+      id={`reload-${p.name}`}
+      label={requested() === p.name ? "Reloading…" : "Reload"}
+      subject={p.name}
+      press={reload}
+      disabled={p.disabled || requested() === p.name}
+    />
+  );
 }
 
 /** The palette owns navigation; discovery never starts an extension. */
@@ -158,74 +188,172 @@ export function ManageExtensions(p: {
   }
 
   return (
-    <View class="flex-1">
-      <View class="flex-row items-center px-4 py-2 border-b border-border">
-        <Text class="flex-1 text-sm text-muted-foreground" accessibilityLiveRegion="polite">
-          {running() ? "Running action…" : busy() ? "Reading extensions…" : "Changes last until Bip quits"}
+    <View class="flex-1" testID="manage-extensions">
+      <View class="flex-row items-center px-4 py-2.5 gap-2 border-b border-divider">
+        <Text class="flex-1 text-[12px] text-muted-foreground" accessibilityLiveRegion="polite">
+          {running() ? "Running action…" : busy() ? "Reading extensions…" : "Changes apply immediately"}
         </Text>
-        <Control id="extensions-refresh" label="Refresh" subject="extensions" disabled={busy()} press={() => refresh()} />
+        <Control id="extensions-refresh" label="Refresh" subject="extensions" disabled={busy()} press={() => void refresh()} />
       </View>
+
       <If when={error()}>
-        <Text role="alert" class="px-4 py-2 text-sm text-destructive select-text">{error()}</Text>
+        <View class="mx-4 mt-3 px-3 py-2 rounded-[10px] bg-secondary border border-destructive flex-row items-center gap-2">
+          <Icon name="alert" size={14} tone="destructive" />
+          <Text role="alert" class="flex-1 text-[12px] text-destructive select-text">{error()}</Text>
+        </View>
       </If>
-      <List testID="extensions" accessibilityLabel="Extensions" each={catalog() ?? []} keyExtractor={row => row.name}
-        estimatedItemSize={84} class="flex-1" contentClass="pb-3"
-        empty={<If when={!error() && !busy()}>
-          <Text class="pt-20 text-center text-sm text-muted-foreground">
-            {profile() ? "No extensions found. Add an extension and refresh the list." : "Waiting for Bip to load your profile…"}
-          </Text>
-        </If>}>
+
+      <List
+        testID="extensions"
+        accessibilityLabel="Extensions"
+        each={catalog() ?? []}
+        keyExtractor={row => row.name}
+        estimatedItemSize={96}
+        class="flex-1"
+        contentClass="p-4 gap-3"
+        empty={
+          <If when={!error() && !busy()}>
+            <View class="pt-16 items-center gap-2">
+              <Icon name="puzzle" size={22} tone="muted" />
+              <Text class="text-center text-[13px] text-muted-foreground">
+                {profile() ? "No extensions found. Add an extension and refresh." : "Waiting for Bip to load your profile…"}
+              </Text>
+            </View>
+          </If>
+        }
+      >
         {row => {
           const details = computed(() => contributions(row()));
-          return <View class="px-3 py-2 gap-1 border-b border-border">
-            <View class="flex-row items-center gap-2">
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text role="header" class="line-clamp-1 text-[13px] text-foreground">{row().title}</Text>
-                <Text class="text-[11px] text-muted-foreground">
-                  {details()
-                    ? !row().approved
-                      ? `Needs approval · ${details()}`
-                      : `${row().enabled ? "Enabled" : "Disabled"} · ${details()}`
-                    : "Unavailable · Fix the issue below, then refresh"}
-                </Text>
-              </View>
-              <If when={details()}>
-                <If when={!row().approved} else={<>
-                  <If when={row().permissions.length}>
-                    <Control id={`revoke-${row().name}`} label="Revoke" subject={row().title}
-                      disabled={blocked()} press={() => changeAccess(row(), false)} />
-                  </If>
-                  <If when={row().enabled}><Reload name={row().name} disabled={blocked()} /></If>
-                  <Control id={`toggle-${row().name}`} label={row().enabled ? "Disable" : "Enable"} subject={row().title}
-                    disabled={blocked()} press={() => refresh(row())} />
-                </>}>
-                  <Control id={`approve-${row().name}`} label="Approve" subject={row().title}
-                    disabled={blocked()} press={() => changeAccess(row(), true)} />
+          const statusChip = computed(() => {
+            if (!details()) return { label: "Unavailable", icon: "alert" as IconName, tone: "destructive" as const };
+            if (!row().approved) return { label: "Needs Approval", icon: "lock" as IconName, tone: "primary" as const };
+            if (row().enabled) return { label: "Enabled", icon: "check" as IconName, tone: "primary" as const };
+            return { label: "Disabled", icon: undefined, tone: "muted" as const };
+          });
+
+          return (
+            <View testID={`extension-card-${row().name}`} class={`${cardSurface} p-3.5 gap-2.5`}>
+              <View class="flex-row items-center gap-3">
+                <View class="size-8 rounded-[9px] bg-secondary border border-divider items-center justify-center">
+                  <Icon
+                    name="puzzle"
+                    size={15}
+                    tone={!details() ? "destructive" : row().enabled && row().approved ? "primary" : "muted"}
+                  />
+                </View>
+
+                <View class="flex-1 min-w-0 gap-1">
+                  <View class="flex-row items-center gap-2">
+                    <Text role="header" class="line-clamp-1 text-[14px] font-medium text-foreground">
+                      {row().title}
+                    </Text>
+                    <Chip
+                      id={`status-${row().name}`}
+                      label={statusChip().label}
+                      icon={statusChip().icon}
+                      tone={statusChip().tone}
+                    />
+                  </View>
+                  <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                    {details() || "Fix the manifest error below, then refresh"}
+                  </Text>
+                </View>
+
+                <If when={details()}>
+                  <View class="flex-row items-center gap-2">
+                    <If
+                      when={!row().approved}
+                      else={
+                        <>
+                          <If when={row().permissions.length}>
+                            <Control
+                              id={`revoke-${row().name}`}
+                              label="Revoke"
+                              subject={row().title}
+                              disabled={blocked()}
+                              press={() => void changeAccess(row(), false)}
+                            />
+                          </If>
+                          <If when={row().enabled}>
+                            <Reload name={row().name} disabled={blocked()} />
+                          </If>
+                          <Toggle
+                            id={`toggle-${row().name}`}
+                            label={`${row().enabled ? "Disable" : "Enable"} ${row().title}`}
+                            checked={row().enabled}
+                            disabled={blocked()}
+                            set={() => void refresh(row())}
+                          />
+                        </>
+                      }
+                    >
+                      <Chip
+                        id={`approve-${row().name}`}
+                        label="Approve"
+                        icon="check"
+                        tone="primary"
+                        accessibilityLabel={`Approve ${row().title}`}
+                        disabled={blocked()}
+                        press={() => void changeAccess(row(), true)}
+                      />
+                    </If>
+                  </View>
                 </If>
+              </View>
+
+              <If when={row().permissions.length}>
+                <View testID={`permissions-${row().name}`} class="flex-row flex-wrap items-center gap-1.5">
+                  <Each of={row().permissions}>
+                    {(perm, idx) => (
+                      <Chip
+                        id={`cap-${row().name}-${idx()}`}
+                        label={perm()}
+                        icon={capabilityIcon(perm())}
+                        tone={row().approved ? "default" : "primary"}
+                      />
+                    )}
+                  </Each>
+                </View>
+              </If>
+
+              <If when={row().error}>
+                <View
+                  testID={`error-${row().name}`}
+                  class="px-2.5 py-2 rounded-[8px] bg-secondary border border-destructive flex-row items-start gap-2"
+                >
+                  <Icon name="alert" size={13} tone="destructive" />
+                  <Text class="flex-1 text-[12px] text-destructive select-text">
+                    {details() ? `Last error: ${diagnostic(row().error)}` : row().error}
+                  </Text>
+                </View>
+              </If>
+
+              <If when={row().enabled && row().commands.length > 0}>
+                <View class="gap-1.5 pt-2 border-t border-divider">
+                  <Each of={row().commands} key={command => command.id}>
+                    {command => {
+                      const verb = () => commands[command().action ? "extension" : "view"].label;
+                      return (
+                        <Button
+                          testID={command().id}
+                          accessibilityLabel={`${verb()}: ${command().title} (${row().name})`}
+                          disabled={blocked()}
+                          onPress={() => void open(command())}
+                          class="h-8 px-2.5 rounded-[8px] bg-secondary/60 border border-divider hover:bg-accent focus-visible:bg-accent flex-row items-center gap-2 disabled:opacity-50"
+                        >
+                          <Icon name={command().action ? "play" : "external-link"} size={13} tone="secondary" />
+                          <Text class="flex-1 line-clamp-1 text-[12px] text-foreground">{command().title}</Text>
+                          <Text class="text-[11px] text-muted-foreground">
+                            {running() === command().id ? "Running…" : verb()}
+                          </Text>
+                        </Button>
+                      );
+                    }}
+                  </Each>
+                </View>
               </If>
             </View>
-            <If when={row().permissions.length}>
-              <Text class="text-[11px] text-muted-foreground">
-                {`${row().approved ? "Granted" : "Requests"}: ${row().permissions.join(" · ")}`}
-              </Text>
-            </If>
-            <If when={row().error}>
-              <Text class="text-xs text-destructive select-text">{details() ? `Last error: ${diagnostic(row().error)}` : row().error}</Text>
-            </If>
-            <If when={row().enabled}>
-              <Each of={row().commands} key={command => command.id}>
-                {command => {
-                  const verb = () => commands[command().action ? "extension" : "view"].label;
-                  return <Button testID={command().id} accessibilityLabel={`${verb()}: ${command().title} (${row().name})`}
-                    disabled={blocked()} onPress={() => open(command())}
-                    class="flex-row items-center gap-2 px-2 py-1 border border-border focus-visible:bg-accent disabled:opacity-50">
-                    <Text class="flex-1 line-clamp-1 text-xs text-foreground">{command().title}</Text>
-                    <Text class="text-[11px] text-muted-foreground">{running() === command().id ? "Running…" : verb()}</Text>
-                  </Button>;
-                }}
-              </Each>
-            </If>
-          </View>;
+          );
         }}
       </List>
     </View>
@@ -235,11 +363,9 @@ export function ManageExtensions(p: {
 export function ExtensionView(p: { command: string }) {
   const name = () => p.command.slice(4).split("/")[0];
   return (
-    <View class="flex-1">
+    <View class="flex-1" testID="extension-view">
       <ExtensionSurface command={p.command} class="flex-1" />
-      <View class="flex-row items-center gap-3 px-4 py-2 border-t border-border">
-        <Text class="flex-1 line-clamp-1 text-sm text-muted-foreground">Extension: {name()}</Text>
-        <Text class="text-xs text-muted-foreground">Esc to go back</Text>
+      <View class="absolute right-3 bottom-3">
         <Reload name={name()} />
       </View>
     </View>

@@ -56,7 +56,7 @@ export const fileRevision = signal(0);
 export const message = signal("");
 export const assignment = signal<ResultRow>();
 export const section = signal("");
-export const defaultWidgets = [["ai-usage/limits:6", "keep-awake:3", "now-playing:3"]];
+export const defaultWidgets = [["ai-usage/limits:8", "keep-awake:4"]];
 export const widgets = () => profile()?.values.launcher?.widgets ?? defaultWidgets;
 
 export function quit() {

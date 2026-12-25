@@ -1,61 +1,161 @@
-import { Scroll, Text, View, effect, keymap, type ScrollRef } from "nsh";
+import { Scroll, Text, View, effect, keymap, signal, type ScrollRef } from "nsh";
+import { Button, Input } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { message, profile, refresh, section } from "../state/profile";
 import { Surface } from "../ui";
-import { Control } from "../ui/Controls";
+import { ConfigGear, Control } from "../ui/Controls";
+import { Icon, type IconName } from "../ui/Icons";
 import { settingsSize } from "../ui/tokens";
-import { Bindings } from "./Bindings";
+import { Bindings, recordingShortcut } from "./Bindings";
 import { ClipboardSettings, Files, General } from "./General";
 import { KeepAwake } from "./KeepAwake";
 import { IslandSettings, Switcher } from "./Surfaces";
 import { Cards } from "./Widgets";
 
-const sections: Record<string, string> = {
-  general: "General", widgets: "Widgets", files: "File Search", hotkeys: "Hotkeys & Aliases",
-  links: "Quicklinks", clipboard: "Clipboard", keep_awake: "Keep Awake", island: "Dynamic Island", switcher: "App Switcher",
+type SectionMeta = {
+  id: string;
+  label: string;
+  icon: IconName;
+  keywords: string;
 };
+
+const SECTIONS: readonly SectionMeta[] = [
+  { id: "general", label: "General", icon: "sliders", keywords: "general login currency web search audio mixer discord teams headphones" },
+  { id: "hotkeys", label: "Hotkeys", icon: "keyboard", keywords: "hotkeys shortcuts bindings aliases toggle spotlight" },
+  { id: "keep_awake", label: "Keep Awake", icon: "coffee", keywords: "keep awake power lid sleep battery thermal pointer" },
+  { id: "files", label: "Files", icon: "folder", keywords: "file search folders roots hidden finder" },
+  { id: "clipboard", label: "Clipboard", icon: "clipboard", keywords: "clipboard history retention storage" },
+  { id: "island", label: "Dynamic Island", icon: "sparkles", keywords: "dynamic island notch modules shelf servers ai limits media hud haptics" },
+  { id: "switcher", label: "App Switcher", icon: "grid", keywords: "app switcher cmd tab window previews accessibility" },
+  { id: "widgets", label: "Widgets", icon: "palette", keywords: "widgets launcher cards layout ai limits" },
+  { id: "links", label: "Quicklinks", icon: "link", keywords: "quicklinks site shortcuts urls" },
+] as const;
+
 const values = () => profile()?.values;
 const open = (id: string) => Bip.provider(id).catch(e => message.set(String(e)));
 
 export function Settings() {
   keymap.bind("mod+w", () => section.set(""), { when: "always" });
+  const filter = signal("");
   let pane: ScrollRef | undefined;
   effect(() => { if (section()) pane?.scrollTo({ y: 0, animated: false }); });
-  return <Surface opaque><View class="flex-1 flex-row" desktop={{ windowDrag: true }}>
-    <View class="w-[168px] p-2 border-r border-border gap-1">
-      <Text class="px-2 pb-2 text-[14px] text-foreground">Bip Settings</Text>
-      <Each of={Object.keys(sections)}>{id => <Control wide id={`settings-${id()}`} label={sections[id()]} selected={section() === id()} press={() => section.set(id())} />}</Each>
-      <View class="flex-1" />
-      <Control id="config-folder" label="Open config folder" press={() => open("settings")} />
-    </View>
-    <View class="flex-1 p-4 bg-background">
-      <View class="flex-row items-center justify-between pb-2 border-b border-border">
-        <Text class="text-[15px] text-foreground">{sections[section()]}</Text>
-        <Control id="settings-close" label="Done" press={() => section.set("")} />
+
+  const visibleSections = () => {
+    const q = filter().trim().toLowerCase();
+    if (!q) return SECTIONS;
+    return SECTIONS.filter(item => item.label.toLowerCase().includes(q) || item.keywords.includes(q));
+  };
+
+  const activeMeta = () => SECTIONS.find(item => item.id === section()) ?? SECTIONS[0];
+
+  return (
+    <Surface opaque>
+      <View class="flex-1 flex-row" desktop={{ windowDrag: true }}>
+        <View testID="settings-sidebar" class="w-[216px] bg-sidebar border-r border-sidebar-border px-3 py-4 gap-2.5">
+          <View class="h-8 px-2.5 rounded-[8px] bg-input border border-divider flex-row items-center gap-2" desktop={{ windowDrag: false }}>
+            <Icon name="search" size={13} tone="muted" />
+            <Input
+              testID="settings-search"
+              accessibilityLabel="Search settings"
+              placeholder="Search settings…"
+              value={filter()}
+              onChange={e => filter.set(e.value)}
+              class="flex-1 h-full text-[12px] text-foreground placeholder:text-muted-foreground"
+            />
+          </View>
+          <View class="flex-1 gap-0.5" desktop={{ windowDrag: false }}>
+            <Each of={visibleSections()}>
+              {item => {
+                const active = () => section() === item().id;
+                return (
+                  <Button
+                    testID={`settings-${item().id}`}
+                    accessibilityLabel={item().label}
+                    selected={active()}
+                    onPress={() => section.set(item().id)}
+                    class={`h-8 px-2.5 rounded-[8px] flex-row items-center gap-2.5 focus-visible:bg-sidebar-accent ${
+                      active() ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"
+                    }`}
+                  >
+                    <Icon name={item().icon} size={14} tone={active() ? "foreground" : "muted"} />
+                    <Text class={`flex-1 text-[13px] line-clamp-1 ${active() ? "text-sidebar-accent-foreground font-medium" : "text-secondary-foreground"}`}>
+                      {item().label}
+                    </Text>
+                  </Button>
+                );
+              }}
+            </Each>
+          </View>
+        </View>
+
+        <View class="flex-1 bg-background px-6 py-5 gap-4">
+          <View testID="settings-header" class="flex-row items-center justify-between gap-3">
+            <Text testID="settings-title" class="text-[18px] font-semibold text-foreground">
+              {activeMeta().label}
+            </Text>
+            <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
+              <ConfigGear
+                id="settings-config-gear"
+                path="~/.config/bip/config.toml"
+                press={() => open("settings")}
+              />
+              <Control id="settings-close" label="Done" press={() => section.set("")} />
+            </View>
+          </View>
+
+          <Scroll
+            ref={ref => { pane = ref; }}
+            class="flex-1"
+            contentClass="pr-2 pb-4"
+            testID="settings-pane"
+            accessibilityLabel={activeMeta().label}
+            keyboardShouldPersistTaps="always"
+            desktop={{ windowDrag: false }}
+          >
+            <If when={section() === "general"}><General /></If>
+            <If when={section() === "files"}><Files /></If>
+            <If when={section() === "widgets"}><Cards /></If>
+            <If when={section() === "hotkeys"}><Bindings links={false} /></If>
+            <If when={section() === "links"}><Bindings links /></If>
+            <If when={section() === "clipboard"}><ClipboardSettings /></If>
+            <If when={section() === "keep_awake"}><KeepAwake /></If>
+            <If when={section() === "island"}><IslandSettings /></If>
+            <If when={section() === "switcher"}><Switcher /></If>
+          </Scroll>
+
+          <If when={message()}>
+            <Text class="text-[12px] text-destructive line-clamp-3">{message()}</Text>
+          </If>
+        </View>
       </View>
-      <Scroll ref={ref => pane = ref} class="flex-1" contentClass="pr-2"
-        testID="settings-pane" accessibilityLabel={sections[section()]} keyboardShouldPersistTaps="always" desktop={{ windowDrag: false }}>
-        <If when={section() === "general"}><General /></If>
-        <If when={section() === "files"}><Files /></If>
-        <If when={section() === "widgets"}><Cards /></If>
-        <If when={section() === "hotkeys"}><Bindings links={false} /></If>
-        <If when={section() === "links"}><Bindings links /></If>
-        <If when={section() === "clipboard"}><ClipboardSettings /></If>
-        <If when={section() === "keep_awake"}><KeepAwake /></If>
-        <If when={section() === "island"}><IslandSettings /></If>
-        <If when={section() === "switcher"}><Switcher /></If>
-      </Scroll>
-      <If when={message()}><Text class="text-[12px] text-destructive line-clamp-3">{message()}</Text></If>
-    </View>
-  </View></Surface>;
+    </Surface>
+  );
 }
 
 export function SettingsWindow(p: { close: () => void }) {
-  return <Window id="settings" title="Bip Settings" kind="normal" open={!!section()} onOpenChange={e => { if (!e.open) p.close(); }}
-    onFocusChange={({ focused }) => { if (focused && (section() === "switcher" || (section() === "island" && values()?.island?.media_keys))) void refresh("accessibility"); }}
-    defaultSize={settingsSize} defaultPosition="center" restoreBounds closeOnEscape
-    resizable={false} maximizable={false} frame="none" transparent>
-    <Settings />
-  </Window>;
+  return (
+    <Window
+      id="settings"
+      title="Bip Settings"
+      kind="normal"
+      open={!!section()}
+      onOpenChange={e => { if (!e.open) p.close(); }}
+      onFocusChange={({ focused }) => {
+        if (focused && (section() === "switcher" || (section() === "island" && values()?.island?.media_keys))) {
+          void refresh("accessibility");
+        }
+      }}
+      defaultSize={settingsSize}
+      defaultPosition="center"
+      restoreBounds
+      closeOnEscape={!recordingShortcut()}
+      resizable={false}
+      maximizable={false}
+      frame="none"
+      transparent
+    >
+      <Settings />
+    </Window>
+  );
 }

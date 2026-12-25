@@ -110,6 +110,10 @@ pub trait Desktop {
     fn reduce_transparency(&self) -> bool {
         false
     }
+    /// Global pointer position in top-left display points (matching `displays()`).
+    fn pointer_location(&self) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 pub trait Region {

@@ -2,44 +2,194 @@ import { Image, Scroll, Text, View, cleanup, computed, effect, keymap, resource,
 import { AlertDialog, Button, Command, Dialog, Input, type CommandItem, type CommandRef } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
-import { ActionPanel, BackButton, Footer } from "../../ui";
-import { Control } from "../../ui/Controls";
-import { compactRow, searchBar, searchText } from "../../ui/tokens";
+import {
+  ActionPanel,
+  BackButton,
+  Control,
+  Dropdown,
+  HelpButton,
+  Icon,
+  Toast,
+  type DropdownOption,
+  type IconName,
+  type ShortcutHint,
+} from "../../ui";
+import { frosted } from "../../ui/glass";
+import {
+  cardSurface,
+  compactRow,
+  dialogSurface,
+  inputBase,
+  searchBar,
+  searchText,
+  sectionHeader,
+} from "../../ui/tokens";
 
 type Status = {
-  enabled: boolean; consented: boolean; always_allowed: boolean; running: boolean;
-  warning: string | null; bytes: number;
+  enabled: boolean;
+  consented: boolean;
+  always_allowed: boolean;
+  running: boolean;
+  warning: string | null;
+  bytes: number;
 };
+
 type Entry = {
-  id: number; kind: string; preview: string; image: string | null; files: string[];
-  name: string; has_png: boolean; missing: boolean; pinned: boolean; copied_at: number;
+  id: number;
+  kind: string;
+  preview: string;
+  image: string | null;
+  files: string[];
+  name: string;
+  has_png: boolean;
+  missing: boolean;
+  pinned: boolean;
+  copied_at: number;
+  source?: string | null;
 };
+
 type Draft = { id: number; action: "edit" | "rename"; value: string };
 
-const kinds: Record<string, string> = {
-  "": "All Types", text: "Text", link: "Links", email: "Emails", color: "Colors", image: "Images", files: "Files",
-};
-const ranges: Record<string, string> = {
-  "5m": "Last 5 Minutes", "15m": "Last 15 Minutes", "30m": "Last 30 Minutes", "1h": "Last Hour", "24h": "Last 24 Hours",
-};
-const filter = { id: "filter", label: "Filter by Type…", shortcut: "mod+p" };
-const refresh = { id: "refresh", label: "Check Again", shortcut: "mod+r" };
+const FILTER_OPTIONS: DropdownOption[] = [
+  { value: "all", label: "All Types" },
+  { value: "text", label: "Text" },
+  { value: "link", label: "Links" },
+  { value: "email", label: "Emails" },
+  { value: "image", label: "Images" },
+  { value: "color", label: "Colors" },
+  { value: "files", label: "Files" },
+];
 
-function label(entry: Entry) {
+const KINDS: Record<string, string> = {
+  "": "All Types",
+  text: "Text",
+  link: "Links",
+  email: "Emails",
+  image: "Images",
+  color: "Colors",
+  files: "Files",
+};
+
+const RANGES: Record<string, string> = {
+  "5m": "Last 5 Minutes",
+  "15m": "Last 15 Minutes",
+  "30m": "Last 30 Minutes",
+  "1h": "Last Hour",
+  "24h": "Last 24 Hours",
+};
+
+const CLIPBOARD_SHORTCUTS: readonly ShortcutHint[] = [
+  { label: "Paste entry", keys: "↵" },
+  { label: "Copy entry", keys: "⌘↵" },
+  { label: "Paste as plain text", keys: "⌃⌘↵" },
+  { label: "Paste and keep open", keys: "⌥↵" },
+  { label: "Actions menu", keys: "⌘K" },
+  { label: "Filter by type", keys: "⌘P" },
+  { label: "Pin / Unpin", keys: "⌘." },
+  { label: "Delete entry", keys: "⌃X" },
+  { label: "Back", keys: "Esc" },
+];
+
+const filterAction = { id: "filter", label: "Filter by Type…", shortcut: "mod+p" };
+const refreshAction = { id: "refresh", label: "Check Again", shortcut: "mod+r" };
+
+function kindIcon(kind: string): IconName {
+  switch (kind) {
+    case "files": return "file";
+    case "link": return "link";
+    case "email": return "mail";
+    case "image": return "image";
+    case "color": return "palette";
+    default: return "clipboard";
+  }
+}
+
+function entryLabel(entry: Entry): string {
   if (entry.name) return entry.name;
-  if (entry.kind === "files") return entry.files.length > 1 ? `${entry.files.length} files` : entry.files[0].split("/").at(-1)!;
-  if (entry.kind === "image") return `Image · ${new Date(entry.copied_at * 1000).toLocaleTimeString()}`;
+  if (entry.kind === "files") {
+    if (entry.files.length > 1) {
+      const first = entry.files[0]?.split("/").at(-1) ?? "";
+      return `${entry.files.length} Files · ${first}`;
+    }
+    return entry.files[0]?.split("/").at(-1) || "File";
+  }
+  if (entry.kind === "image") return `Image · ${formatTime(entry.copied_at)}`;
   return entry.preview.trim().replace(/\s+/g, " ") || "Whitespace";
+}
+
+function formatTime(unixSeconds: number): string {
+  const date = new Date(unixSeconds * 1000);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function formatCopied(unixSeconds: number): string {
+  const date = new Date(unixSeconds * 1000);
+  const now = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const time = formatTime(unixSeconds);
+  if (sameDay(date, now)) return `Today, ${time}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (sameDay(date, yesterday)) return `Yesterday, ${time}`;
+  return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
+}
+
+function relativeAge(unixSeconds: number): string {
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSeconds);
+  if (diff < 60) return "now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  if (diff < 604800) return `${Math.floor(diff / 86400)}d`;
+  return new Date(unixSeconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function entryGroup(entry: Entry): string {
+  if (entry.pinned) return "Pinned";
+  const date = new Date(entry.copied_at * 1000);
+  const now = new Date();
+  if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
+    return "Today";
+  }
+  return "Earlier";
+}
+
+function formatMeta(entry: Entry): string {
+  switch (entry.kind) {
+    case "files":
+      return `${entry.files.length} ${entry.files.length === 1 ? "File" : "Files"}`;
+    case "image":
+      return entry.has_png ? "Image · PNG" : "Image";
+    case "color":
+      return "Color";
+    case "link":
+      return `Link · ${entry.preview.trim().length} chars`;
+    case "email":
+      return "Email";
+    default: {
+      const len = entry.preview.length;
+      return `Plain Text · ${len} ${len === 1 ? "char" : "chars"}`;
+    }
+  }
+}
+
+function sourceMeta(entry: Entry): string {
+  if (entry.source) return entry.source;
+  if (entry.kind === "files") return "Finder";
+  return "Clipboard";
 }
 
 function Editor(p: { draft: Draft; close: (saved: boolean) => void }) {
   const multiline = p.draft.action === "edit";
-  const title = multiline ? "Edit Clipboard Text" : "Rename Clipboard Entry";
+  const title = multiline ? "Edit Clipboard Text" : "Rename Entry";
   const value = signal(p.draft.value);
   const error = signal("");
   const saving = signal(false);
   let disposed = false;
   cleanup(() => { disposed = true; });
+
   async function save() {
     if (saving() || (multiline && !value())) return;
     saving.set(true);
@@ -54,72 +204,157 @@ function Editor(p: { draft: Draft; close: (saved: boolean) => void }) {
       if (!disposed) saving.set(false);
     }
   }
+
   keymap.bind("mod+enter", save, { when: "always" });
-  return <Dialog testID="history-editor" accessibilityLabel={title}
-    class="m-auto w-[460px] gap-2 border border-border bg-popover p-4"
-    backdropClass="bg-transparent" closeOnBackdropPress={false} closeOnEscape={!saving()}
-    onOpenChange={e => { if (!e.open) p.close(false); }}>
-    <Text class="text-[14px] text-foreground">{title}</Text>
-    <Text class="text-[12px] text-muted-foreground">
-      {multiline ? "Saving changes replaces the original formats with plain text." : "Clear the name to use the original label."}
-    </Text>
-    <Input testID="history-draft" accessibilityLabel={multiline ? "Clipboard text" : "Entry name"}
-      value={value()} onChange={e => { value.set(e.value); error.set(""); }} multiline={multiline} readonly={saving()} autoCorrect={false}
-      accessibilityState={{ invalid: !!error() }} submitBehavior={multiline ? "newline" : "submit"}
-      onSubmit={() => save()} class={`${multiline ? "h-[120px] py-1" : "h-8"} bg-background px-2 text-[13px] text-foreground border border-border`} />
-    <If when={error()}>
-      <Scroll testID="history-edit-error" accessibilityLabel="Save error" class="max-h-10">
-        <Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{error()}</Text>
-      </Scroll>
-    </If>
-    <View class="flex-row justify-end gap-2">
-      <Control id="history-cancel" label="Cancel" press={() => p.close(false)} disabled={saving()} />
-      <Control id="history-save" label={multiline ? `Save  ${keymap.label("mod+enter")}` : "Rename"}
-        press={save} selected disabled={saving() || (multiline && !value())} />
-    </View>
-  </Dialog>;
+  return (
+    <Dialog
+      testID="history-editor"
+      accessibilityLabel={title}
+      style={frosted()}
+      class={`m-auto w-[440px] ${dialogSurface} p-4 gap-3`}
+      backdropClass="bg-blackout/45"
+      closeOnBackdropPress={false}
+      closeOnEscape={!saving()}
+      onOpenChange={e => { if (!e.open) p.close(false); }}
+    >
+      <Text class="text-[14px] font-medium text-popover-foreground">{title}</Text>
+      <Text class="text-[12px] text-secondary-foreground">
+        {multiline ? "Saving replaces original formats with plain text." : "Clear the name to restore the original label."}
+      </Text>
+      <Input
+        testID="history-draft"
+        accessibilityLabel={multiline ? "Clipboard text" : "Entry name"}
+        value={value()}
+        onChange={e => { value.set(e.value); error.set(""); }}
+        multiline={multiline}
+        readonly={saving()}
+        autoCorrect={false}
+        accessibilityState={{ invalid: !!error() }}
+        submitBehavior={multiline ? "newline" : "submit"}
+        onSubmit={() => save()}
+        class={`${inputBase} ${multiline ? "h-[120px] py-2" : "h-8"}`}
+      />
+      <If when={error()}>
+        <Scroll testID="history-edit-error" accessibilityLabel="Save error" class="max-h-10">
+          <Text class="text-[12px] text-destructive" accessibilityLiveRegion="polite">{error()}</Text>
+        </Scroll>
+      </If>
+      <View class="flex-row justify-end gap-2 pt-1">
+        <Control id="history-cancel" label="Cancel" press={() => p.close(false)} disabled={saving()} />
+        <Control
+          id="history-save"
+          label={multiline ? "Save" : "Rename"}
+          press={save}
+          selected
+          disabled={saving() || (multiline && !value())}
+        />
+      </View>
+    </Dialog>
+  );
 }
 
-function Preview(p: { entry: Entry; actions: () => void }) {
+function Preview(p: {
+  entry: Entry;
+  onRun: (action: string, id?: number) => void;
+  onActions: () => void;
+}) {
   const failed = signal<number | null>(null);
   function contents() {
     const { files, preview } = p.entry;
     if (files.length) return files.join("\n");
     if (preview.trim()) return preview;
-    return `Whitespace · ${preview.length} ${preview.length === 1 ? "character" : "characters"} in preview`;
+    return `Whitespace · ${preview.length} ${preview.length === 1 ? "character" : "characters"}`;
   }
-  return <View testID="history-preview" class="absolute right-0 top-12 bottom-0 w-1/2 border-l border-border p-3 gap-2">
-    <Text class="text-[11px] text-muted-foreground">
-      {`${p.entry.kind} · ${new Date(p.entry.copied_at * 1000).toLocaleString()}`}
-    </Text>
-    <If when={p.entry.missing}>
-      <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-[12px] text-destructive">File moved, deleted or unavailable</Text>
-        <Control id="history-missing-actions" label={`Actions ${keymap.label("mod+k")}`} press={p.actions} />
-      </View>
-    </If>
-    <If when={p.entry.kind === "image"} else={
-      <Scroll class="flex-1" testID="history-content" accessibilityLabel="Clipboard contents">
-        <If when={p.entry.kind === "color"}>
-          <View class="h-12 mb-2 border border-border" style={{ backgroundColor: p.entry.preview.trim() }} />
-        </If>
-        <Text class="text-[13px] text-foreground">{contents()}</Text>
-      </Scroll>
-    }>
-      <If when={p.entry.missing ? null : p.entry.image}>
-        {path => <Image src={path()} accessibilityLabel="Copied image" class="flex-1"
-          style={{ objectFit: "contain" }} onError={() => failed.set(p.entry.id)} />}
+
+  return (
+    <View testID="history-preview" class="flex-1 p-3.5 gap-3">
+      <If when={p.entry.missing}>
+        <View class="flex-row items-center gap-2 px-3 py-2 rounded-[10px] bg-secondary border border-destructive">
+          <Icon name="alert" size={14} tone="destructive" />
+          <Text class="flex-1 text-[12px] text-destructive">File moved, deleted or unavailable</Text>
+          <Control id="history-missing-actions" label="Actions" press={p.onActions} />
+        </View>
       </If>
-      <If when={failed() === p.entry.id}><Text class="text-[12px] text-muted-foreground">Preview unavailable</Text></If>
-    </If>
-  </View>;
+
+      <View class={`flex-1 ${cardSurface} p-3.5 overflow-hidden`}>
+        <If
+          when={p.entry.kind === "image"}
+          else={
+            <Scroll class="flex-1" testID="history-content" accessibilityLabel="Clipboard contents">
+              <If when={p.entry.kind === "color"}>
+                <View
+                  testID="history-color-swatch"
+                  class="h-16 mb-3 rounded-[10px] border border-border"
+                  style={{ backgroundColor: p.entry.preview.trim() }}
+                />
+              </If>
+              <Text class="text-[13px] text-foreground">{contents()}</Text>
+            </Scroll>
+          }
+        >
+          <If when={p.entry.missing ? null : p.entry.image}>
+            {path => (
+              <Image
+                src={path()}
+                accessibilityLabel="Copied image"
+                class="flex-1"
+                style={{ objectFit: "contain" }}
+                onError={() => failed.set(p.entry.id)}
+              />
+            )}
+          </If>
+          <If when={failed() === p.entry.id}>
+            <View class="flex-1 items-center justify-center">
+              <Text class="text-[12px] text-muted-foreground">Preview unavailable</Text>
+            </View>
+          </If>
+        </If>
+      </View>
+
+      <View testID="history-meta" class="gap-0">
+        <View class="flex-row items-center justify-between py-1.5 border-b border-divider">
+          <Text class="text-[12px] text-muted-foreground">Source</Text>
+          <Text testID="history-meta-source" class="text-[12px] text-foreground line-clamp-1">{sourceMeta(p.entry)}</Text>
+        </View>
+        <View class="flex-row items-center justify-between py-1.5 border-b border-divider">
+          <Text class="text-[12px] text-muted-foreground">Format</Text>
+          <Text testID="history-meta-format" class="text-[12px] text-foreground line-clamp-1">{formatMeta(p.entry)}</Text>
+        </View>
+        <View class="flex-row items-center justify-between py-1.5">
+          <Text class="text-[12px] text-muted-foreground">Copied</Text>
+          <Text testID="history-meta-copied" class="text-[12px] text-foreground tabular-nums">{formatCopied(p.entry.copied_at)}</Text>
+        </View>
+      </View>
+
+      <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-1.5">
+          <If when={!p.entry.missing}>
+            <Control id="history-paste" label="Paste" press={() => p.onRun("paste", p.entry.id)} />
+            <Control id="history-copy" label="Copy" press={() => p.onRun("copy", p.entry.id)} />
+          </If>
+          <If when={!p.entry.missing && p.entry.kind === "image" && p.entry.image}>
+            <Control id="history-ocr" label="Text" press={() => p.onRun("copy-image-text", p.entry.id)} />
+          </If>
+          <Control
+            id="history-pin-toggle"
+            label={p.entry.pinned ? "Unpin" : "Pin"}
+            selected={p.entry.pinned}
+            press={() => p.onRun(p.entry.pinned ? "unpin" : "pin", p.entry.id)}
+          />
+        </View>
+        <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
+      </View>
+    </View>
+  );
 }
 
 export function History(p: { back: () => void; hide: () => void; settings: () => void }) {
   let field: CommandRef | undefined;
   let fromActions = false;
-  let busy = false, disposed = false;
+  let busy = false;
+  let disposed = false;
   cleanup(() => { disposed = true; });
+
   const query = signal("");
   const kind = signal("");
   const highlight = signal<string | null>(null);
@@ -138,21 +373,29 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
     return { query: query(), kind: kind() };
   });
   const entries = resource(searchParams, async search => ({
-    search, rows: await Bip.clipboard("search", 0, search.query, search.kind) as Entry[],
+    search,
+    rows: await Bip.clipboard("search", 0, search.query, search.kind) as Entry[],
   }));
   const rows = computed(() => {
     const result = entries();
     return searchParams() && result && result.search.query === query() && result.search.kind === kind() && !entries.error()
       ? result.rows : [];
   });
+  const rowMap = computed(() => {
+    const map = new Map<string, Entry>();
+    for (const row of rows()) map.set(String(row.id), row);
+    return map;
+  });
   const selected = computed(() => rows().find(row => String(row.id) === highlight()) ?? rows()[0]);
   const primary = computed(() => {
-    if (status.error()) return refresh;
+    if (status.error()) return refreshAction;
     const s = status();
     if (!s) return;
-    if (!s.always_allowed) return prompted()
-      ? { id: "permissions", label: "Open System Settings" }
-      : { id: "request", label: "Allow One Clipboard Read" };
+    if (!s.always_allowed) {
+      return prompted()
+        ? { id: "permissions", label: "Open System Settings" }
+        : { id: "request", label: "Allow One Clipboard Read" };
+    }
     if (!searchParams()) return { id: "enable", label: "Enable History" };
     if (selected() && !selected().missing) return { id: "paste", label: "Paste" };
   });
@@ -162,32 +405,43 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
     if (first) items.push({ ...first, shortcut: "enter" });
     const row = selected();
     if (row) {
-      if (!row.missing) items.push(
-        { id: "copy", label: "Copy", shortcut: "mod+enter" },
-        { id: "keep", label: "Paste and Keep Open", shortcut: "alt+enter" },
-      );
-      if (row.kind !== "files" && row.kind !== "image") items.push(
-        { id: "paste-plain", label: "Paste as Plain Text", shortcut: "ctrl+mod+enter" },
-        { id: "edit", label: "Edit Text…" },
-      );
+      if (!row.missing) {
+        items.push(
+          { id: "copy", label: "Copy", shortcut: "mod+enter" },
+          { id: "keep", label: "Paste and Keep Open", shortcut: "alt+enter" },
+        );
+      }
+      if (row.kind !== "files" && row.kind !== "image") {
+        items.push(
+          { id: "paste-plain", label: "Paste as Plain Text", shortcut: "ctrl+mod+enter" },
+          { id: "edit", label: "Edit Text…" },
+        );
+      }
       if (!row.missing && row.has_png) items.push({ id: "paste-png", label: "Paste as PNG" });
-      if (!row.missing && row.kind === "image" && row.image) items.push({ id: "copy-image-text", label: "Copy Text from Image" });
+      if (!row.missing && row.kind === "image" && row.image) {
+        items.push({ id: "copy-image-text", label: "Copy Text from Image" });
+      }
       const file = row.kind === "image" || row.files.length === 1;
       if (!row.missing && (file || row.kind === "link")) items.push({ id: "open", label: "Open", shortcut: "mod+o" });
-      if (!row.missing && file) items.push(
-        { id: "reveal", label: "Show in Finder", shortcut: "shift+mod+o" },
-        { id: "quick-look", label: "Quick Look", shortcut: "mod+y" },
-        { id: "share", label: "Share…" },
-      );
+      if (!row.missing && file) {
+        items.push(
+          { id: "reveal", label: "Show in Finder", shortcut: "shift+mod+o" },
+          { id: "quick-look", label: "Quick Look", shortcut: "mod+y" },
+          { id: "share", label: "Share…" },
+        );
+      }
       items.push({ id: "rename", label: "Rename…", shortcut: "mod+e" });
       items.push({ id: row.pinned ? "unpin" : "pin", label: row.pinned ? "Unpin" : "Pin", shortcut: "mod+." });
       items.push({ id: "delete", label: "Delete", shortcut: "ctrl+x" });
     }
-    if (searchParams()) items.push(filter,
-      { id: "range", label: "Delete Entries…" },
-      { id: "delete-all", label: "Delete All Unpinned…", shortcut: "ctrl+shift+x" },
-    );
-    if (first !== refresh) items.push(refresh);
+    if (searchParams()) {
+      items.push(
+        filterAction,
+        { id: "range", label: "Delete Entries…" },
+        { id: "delete-all", label: "Delete All Unpinned…", shortcut: "ctrl+shift+x" },
+      );
+    }
+    if (first !== refreshAction) items.push(refreshAction);
     if (status()?.consented || status()?.enabled) items.push({ id: "disable", label: "Disable History" });
     items.push({ id: "settings", label: "Bip Settings…", shortcut: "mod+," });
     return items;
@@ -226,13 +480,17 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
     message.set(undefined);
     if (action === "settings") return p.settings();
     if (action === "refresh") return status.refetch();
-    const output = ["copy", "copy-image-text", "paste", "keep", "paste-plain", "paste-png", "open", "reveal", "quick-look", "share"].includes(action);
+    const output = [
+      "copy", "copy-image-text", "paste", "keep", "paste-plain", "paste-png", "open", "reveal", "quick-look", "share",
+    ].includes(action);
     const needsEntry = output || ["pin", "unpin", "delete", "edit", "rename"].includes(action);
     const row = rows().find(entry => entry.id === id);
     if (needsEntry && (!row || entries.loading() || (output && row.missing))) return;
+
     function report(text: string) {
       if (!needsEntry || selected()?.id === id) message.set({ text, id: needsEntry ? id : undefined });
     }
+
     busy = true;
     try {
       if (row && (action === "edit" || action === "rename")) {
@@ -243,13 +501,22 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       const bulk = action === "delete-all" || action === "delete-range";
       if (bulk || (action === "delete" && row?.pinned)) {
         const all = action === "delete-all";
-        if (!searchParams() || (bulk && !all && !Object.hasOwn(ranges, range))) return;
+        if (!searchParams() || (bulk && !all && !Object.hasOwn(RANGES, range))) return;
         confirming.set(true);
         const answer = await AlertDialog.show({
-          title: !bulk ? "Delete this pinned entry?" : all ? "Delete all unpinned entries?" : `Delete entries from the ${ranges[range].toLowerCase()}?`,
-          description: bulk ? "This permanently deletes unpinned entries across all types, regardless of the current search or filter. Pinned entries are kept." : "This can’t be undone.",
+          title: !bulk
+            ? "Delete this pinned entry?"
+            : all
+              ? "Delete all unpinned entries?"
+              : `Delete entries from the ${RANGES[range].toLowerCase()}?`,
+          description: bulk
+            ? "This permanently deletes unpinned entries across all types, regardless of the current search or filter. Pinned entries are kept."
+            : "This can’t be undone.",
           closeOnEscape: true,
-          actions: [{ id: "cancel", label: "Cancel", role: "cancel" }, { id: "delete", label: "Delete", role: "destructive" }],
+          actions: [
+            { id: "cancel", label: "Cancel", role: "cancel" },
+            { id: "delete", label: "Delete", role: "destructive" },
+          ],
         });
         if (disposed || answer.action !== "delete" || !searchParams()) return;
         if (all) range = "all";
@@ -286,105 +553,213 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       keymap.bind("enter", () => run(primary()?.id), { when: "always" });
     }
     for (const item of choices()) {
-      if (item.shortcut && item.shortcut !== "enter") keymap.bind(item.shortcut, () => run(item.id), { when: "always" });
+      if (item.shortcut && item.shortcut !== "enter") {
+        keymap.bind(item.shortcut, () => run(item.id), { when: "always" });
+      }
     }
   });
 
-  return <View class="flex-1">
+  const noticeText = computed(() =>
+    message()?.text || (status.error() ? String(status.error()) : "") || (entries.error() ? String(entries.error()) : "") || status()?.warning || "",
+  );
+
+  return (
     <View class="flex-1">
-      <If when={searchParams()} else={
-        <View class="flex-1" testID="history-setup">
-          <View class={searchBar}>
-            <BackButton id="history-back" back={p.back} />
-            <Text class="text-[19px] text-foreground">Clipboard History</Text>
-          </View>
-          <View class="flex-1 justify-center px-16 gap-3">
-            <Text class="text-lg text-center font-semibold text-foreground">
-              {status.error() ? "Couldn’t check clipboard access" : !status() ? "Checking access…" : "Clipboard history is off"}
-            </Text>
-            <If when={status() && !status.error()}>
-              <Text class="text-sm text-center text-muted-foreground">
-                Once enabled, Bip saves future copies on this Mac, even with the palette closed. History isn’t encrypted. Set a time limit or delete entries yourself.
-              </Text>
-              <If when={!status()?.always_allowed}>
-                <Text class="text-sm text-center text-foreground">
-                  {primary()?.id === "request"
-                    ? "Allow one clipboard read so macOS lists Bip in System Settings. This copy won’t be saved. Then set Paste from Other Apps to Always Allow."
-                    : "To avoid repeated prompts, set Paste from Other Apps to Always Allow for Bip in System Settings."}
+      <If
+        when={searchParams()}
+        else={
+          <View class="flex-1" testID="history-setup">
+            <View class={searchBar}>
+              <BackButton id="history-back" back={p.back} />
+              <Icon name="clipboard" size={16} tone="primary" />
+              <Text class="flex-1 text-[16px] font-medium text-foreground">Clipboard History</Text>
+            </View>
+            <View class="flex-1 items-center justify-center px-10">
+              <View class={`w-full max-w-[440px] ${cardSurface} p-6 items-center gap-3`}>
+                <Icon name="clipboard" size={24} tone="primary" />
+                <Text class="text-[16px] text-center font-medium text-foreground">
+                  {status.error() ? "Couldn’t check clipboard access" : !status() ? "Checking access…" : "Clipboard history is off"}
                 </Text>
-              </If>
+                <If when={status() && !status.error()}>
+                  <Text class="text-[12px] text-center text-secondary-foreground">
+                    Once enabled, Bip saves future copies locally, even when the palette is closed. History isn’t encrypted.
+                  </Text>
+                  <If when={!status()?.always_allowed}>
+                    <Text class="text-[12px] text-center text-foreground">
+                      {primary()?.id === "request"
+                        ? "Allow one clipboard read so System Settings lists Bip, then set Paste from Other Apps to Always Allow."
+                        : "Set Paste from Other Apps to Always Allow for Bip in System Settings."}
+                    </Text>
+                  </If>
+                </If>
+                <If when={primary()}>
+                  {action => (
+                    <View class="pt-1">
+                      <Control id="history-setup-action" label={action().label} selected press={() => run(action().id)} />
+                    </View>
+                  )}
+                </If>
+              </View>
+            </View>
+            <View class="px-4 pb-3 flex-row justify-end">
+              <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
+            </View>
+          </View>
+        }
+      >
+        <View class="flex-1">
+          <Command
+            ref={ref => { field = ref; }}
+            autoFocus
+            separator={false}
+            testID="history"
+            accessibilityLabel="Clipboard history"
+            searchAccessibilityLabel="Search clipboard"
+            placeholder="Search clipboard…"
+            class="flex-1"
+            filterable={false}
+            loading={entries.loading()}
+            query={query()}
+            onQueryChange={e => change(e.query)}
+            searchBarClass={searchBar}
+            searchClass={searchText}
+            itemClass={compactRow}
+            groupClass={sectionHeader}
+            listClass="flex-1 w-[44%] px-2 py-1.5 border-r border-divider"
+            searchPrefix={
+              <View class="flex-row items-center gap-2">
+                <BackButton id="history-back" back={p.back} />
+                <Icon name="search" size={15} tone="muted" />
+              </View>
+            }
+            searchSuffix={
+              <Dropdown
+                id="history-filter"
+                label="Filter by type"
+                value={kind() || "all"}
+                set={value => change(query(), value === "all" ? "" : value)}
+                options={FILTER_OPTIONS}
+                class="min-w-[104px]"
+              />
+            }
+            items={rows().map(row => ({
+              id: String(row.id),
+              label: entryLabel(row),
+              group: entryGroup(row),
+              checked: row.pinned,
+              keywords: row.missing ? [row.kind, "Unavailable"] : [row.kind],
+            }))}
+            onHighlightChange={e => select(e.highlighted)}
+            onSelect={e => run("paste", Number(e.id))}
+            onCancel={p.back}
+            empty={
+              <View class="pt-16 items-center gap-2">
+                <Text class="text-[13px] text-muted-foreground">
+                  {entries.error() ? "Couldn’t load history" : query() || kind() ? "No results" : "No copies yet"}
+                </Text>
+                <If when={entries.error()}>
+                  <Control id="history-retry" label={refreshAction.label} press={() => run(refreshAction.id)} />
+                </If>
+                <If when={!entries.error() && !query() && !kind()}>
+                  <Control id="history-manage" label="Manage" press={toggle} />
+                </If>
+              </View>
+            }
+            renderItem={entry => {
+              const row = () => rowMap().get(entry.id);
+              const kindName = () => row()?.kind ?? entry.keywords[0] ?? "text";
+              const missing = () => !!row()?.missing;
+              return (
+                <View testID={`history-${entry.id}`} class="flex-1 flex-row items-center gap-2">
+                  <Icon
+                    name={kindIcon(kindName())}
+                    size={14}
+                    tone={missing() ? "destructive" : entry.checked ? "primary" : "secondary"}
+                    testID={`history-kind-${entry.id}`}
+                  />
+                  <Text
+                    class="flex-1 line-clamp-1 text-[13px] text-foreground"
+                    style={{ textOverflow: kindName() === "files" ? "ellipsis-middle" : "ellipsis" }}
+                  >
+                    {entry.label}
+                  </Text>
+                  <If when={entry.checked}>
+                    <Icon name="pin" size={12} tone="primary" testID={`history-pin-${entry.id}`} />
+                  </If>
+                  <If
+                    when={missing()}
+                    else={
+                      <If when={row()}>
+                        {item => (
+                          <Text class="text-[11px] text-muted-foreground tabular-nums">
+                            {relativeAge(item().copied_at)}
+                          </Text>
+                        )}
+                      </If>
+                    }
+                  >
+                    <Text class="text-[11px] text-destructive">Missing</Text>
+                  </If>
+                </View>
+              );
+            }}
+          />
+
+          <View class="absolute right-0 top-[54px] bottom-0 w-[56%]">
+            <If
+              when={selected()}
+              else={
+                <View class="flex-1 p-3.5 justify-end items-end">
+                  <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
+                </View>
+              }
+            >
+              <Each of={selected() ? [selected()] : []} key={row => row.id}>
+                {entry => <Preview entry={entry()} onRun={(action, id) => void run(action, id)} onActions={toggle} />}
+              </Each>
             </If>
           </View>
         </View>
-      }>
-        <Command ref={ref => field = ref} autoFocus testID="history" accessibilityLabel="Clipboard history"
-          searchAccessibilityLabel="Search clipboard history" placeholder="Search clipboard history…" class="flex-1"
-          filterable={false} loading={entries.loading()} query={query()} onQueryChange={e => change(e.query)}
-          searchBarClass={searchBar} searchClass={searchText} itemClass={compactRow} listClass="flex-1 w-1/2 px-2 py-1"
-          searchPrefix={<BackButton id="history-back" back={p.back} />}
-          searchSuffix={<Button testID="history-filter" accessibilityLabel={`Filter by type: ${kinds[kind()]}`} onPress={() => run("filter")}
-            class="px-2 h-7 border border-border justify-center focus-visible:bg-accent" classList={{ "bg-accent": !!kind() }}>
-            <Text class="text-[12px] text-muted-foreground">{`${kinds[kind()]} ${keymap.label(filter.shortcut)}`}</Text>
-          </Button>}
-          items={rows().map(row => ({
-            id: String(row.id), label: label(row), checked: row.pinned,
-            keywords: row.missing ? [row.kind, "Unavailable"] : [row.kind],
+      </If>
+
+      <If when={noticeText()}>
+        {notice => (
+          <View testID="history-notice" class="absolute left-3 bottom-3 right-14">
+            <Toast
+              id="history-toast"
+              icon={status.error() || entries.error() ? "alert" : "info"}
+              tone={status.error() || entries.error() ? "destructive" : "default"}
+              message={notice()}
+              onDismiss={() => message.set(undefined)}
+            />
+          </View>
+        )}
+      </If>
+
+      <If when={panel() === "actions"}>
+        <ActionPanel items={choices()} close={close} run={id => void run(id)} />
+      </If>
+      <If when={panel() === "filter"}>
+        <ActionPanel
+          items={Object.entries(KINDS).map(([id, name]) => ({
+            id: id || "all",
+            label: name,
+            checked: id === kind(),
           }))}
-          onHighlightChange={e => select(e.highlighted)} onSelect={e => run("paste", Number(e.id))} onCancel={p.back}
-          empty={<View class="pt-16 items-center gap-2">
-            <Text class="text-[14px] text-muted-foreground">
-              {entries.error() ? "Couldn’t load history" : query() || kind() ? "No results" : "No copies yet"}
-            </Text>
-            <If when={entries.error()}>
-              <Control id="history-retry" label={refresh.label} press={() => run(refresh.id)} />
-            </If>
-            <If when={!entries.error() && !query() && !kind()}>
-              <Button testID="history-manage" accessibilityLabel="Manage history" onPress={toggle}
-                class="h-7 px-2 justify-center border border-border focus-visible:bg-accent">
-                <Text class="text-[12px] text-foreground">{`Manage History ${keymap.label("mod+k")}`}</Text>
-              </Button>
-            </If>
-          </View>}
-          renderItem={entry => <View testID={`history-${entry.id}`} class="flex-1 flex-row items-center gap-2">
-            <Text class="flex-1 line-clamp-1 text-[13px] text-foreground"
-              style={{ textOverflow: entry.keywords[0] === "files" ? "ellipsis-middle" : "ellipsis" }}>{entry.label}</Text>
-            <If when={entry.checked}><Text class="text-[11px] text-muted-foreground">Pinned</Text></If>
-            <If when={entry.keywords[1] || !entry.checked}>
-              <Text class={entry.keywords[1] ? "text-[11px] text-destructive" : "text-[11px] text-muted-foreground"}>{entry.keywords[1] || entry.keywords[0]}</Text>
-            </If>
-          </View>} />
-        {/* Keep scroll position on refresh, but not when moving to another entry. */}
-        <Each of={selected() ? [selected()] : []} key={row => row.id}>
-          {entry => <Preview entry={entry()} actions={toggle} />}
-        </Each>
+          close={() => fromActions ? panel.set("actions") : close()}
+          run={id => { change(query(), id === "all" ? "" : id); close(); }}
+        />
+      </If>
+      <If when={panel() === "range"}>
+        <ActionPanel
+          items={Object.entries(RANGES).map(([id, label]) => ({ id, label }))}
+          close={() => fromActions ? panel.set("actions") : close()}
+          run={id => void run("delete-range", 0, id)}
+        />
+      </If>
+      <If when={draft()}>
+        {entry => <Editor draft={entry()} close={saved => { draft.set(null); close(); if (saved) status.refetch(); }} />}
       </If>
     </View>
-    <If when={message()?.text || status.error() || entries.error() || status()?.warning}>
-      {notice => <View class="border-t border-border py-2.5">
-        <Scroll testID="history-notice" accessibilityLabel="History message" class="max-h-10" contentClass="px-5">
-          <Text class="text-sm text-foreground" accessibilityLiveRegion="polite">{String(notice())}</Text>
-        </Scroll>
-      </View>}
-    </If>
-    <Footer primary={primary()?.label} onRun={() => run(primary()?.id)} onActions={toggle}
-      message={searchParams() ? `Clipboard History · ${(status()!.bytes / 1048576).toFixed(1)} MB` : "Clipboard History"} />
-    <If when={panel() === "actions"}>
-      <ActionPanel items={choices()} close={close} run={id => run(id)} />
-    </If>
-    <If when={panel() === "filter"}>
-      <ActionPanel items={Object.entries(kinds).map(([id, name]) => ({
-        id: id || "all", label: id === kind() ? `${name}  ✓` : name, checked: id === kind(),
-      }))}
-        close={() => fromActions ? panel.set("actions") : close()}
-        run={id => { change(query(), id === "all" ? "" : id); close(); }} />
-    </If>
-    <If when={panel() === "range"}>
-      <ActionPanel items={Object.entries(ranges).map(([id, label]) => ({ id, label }))}
-        close={() => fromActions ? panel.set("actions") : close()}
-        run={id => run("delete-range", 0, id)} />
-    </If>
-    <If when={draft()}>
-      {entry => <Editor draft={entry()} close={saved => { draft.set(null); close(); if (saved) status.refetch(); }} />}
-    </If>
-  </View>;
+  );
 }

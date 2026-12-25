@@ -1,7 +1,9 @@
 import { Scroll, Text, View, keymap } from "nsh";
 import { Window } from "nsh/desktop";
 import { Bip, type ResultRow } from "bip-native";
-import { Control } from "../ui/Controls";
+import { Control, Icon } from "../ui";
+import { frosted } from "../ui/glass";
+import { cardSurface, dialogSurface, dividerLine } from "../ui/tokens";
 
 type Link = { kind: "search"; text: string } | { kind: "run"; row: ResultRow; args: string[] };
 type Question = { kind: "confirm"; token: string; message: string };
@@ -13,12 +15,16 @@ function QuestionBody(p: { message: string; choose: (choice: Choice) => void }) 
   const cancel = () => p.choose("cancel");
   keymap.bind("enter", cancel, { when: "always", forFocus: true });
   return <View role="alertdialog" accessibilityLabel="Open this Bip link?" testID="link-prompt"
-    class="flex-1 bg-popover border border-border p-4 gap-2">
-    <Text role="header" class="text-[14px] text-foreground">Open this Bip link?</Text>
-    <Scroll class="flex-1" testID="link-details" accessibilityLabel="Command and input">
+    style={frosted()} class={`flex-1 ${dialogSurface} p-4 gap-3`}>
+    <View class="flex-row items-center gap-2">
+      <Icon name="link" size={16} tone="primary" />
+      <Text role="header" class="flex-1 text-[14px] font-medium text-popover-foreground">Open this Bip link?</Text>
+    </View>
+    <View class={dividerLine} />
+    <Scroll class={`flex-1 ${cardSurface} p-3`} testID="link-details" accessibilityLabel="Command and input">
       <Text class="text-[13px] text-foreground">{p.message}</Text>
     </Scroll>
-    <Text class="text-xs text-muted-foreground">Always Allow applies only to this command and exact input.</Text>
+    <Text class="text-[11px] text-muted-foreground">Always Allow applies only to this command and exact input.</Text>
     <View class="flex-row items-center gap-2">
       <Control id="link-cancel" label="Cancel" press={cancel} selected />
       <View class="flex-1" />
@@ -36,8 +42,8 @@ function ask(message: string) {
       win.close();
     };
     const win = Window.open(() => <QuestionBody message={message} choose={choose} />, {
-      id: "link", title: "Open this Bip link?", kind: "popup", defaultPosition: "center",
-      defaultSize: { width: 420, height: 244 },
+      id: "link", title: "Open this Bip link?", kind: "popup", frame: "none", transparent: true,
+      defaultPosition: "center", defaultSize: { width: 420, height: 244 },
       closeOnBlur: true, closeOnEscape: true, closeOnPress: true,
     });
     win.on("close", () => resolve(answer ?? "cancel"));
