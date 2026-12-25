@@ -38,7 +38,7 @@ export function General() {
   };
   const loginStatus = () => login();
   const loginUnavailable = () =>
-    !loginStatus() || loginStatus() === "Unavailable" || loginStatus() === "NotFound";
+    !loginStatus() || loginStatus() === "Unavailable";
   const loginChecked = () =>
     loginStatus() === "Enabled" || loginStatus() === "RequiresApproval";
   const loginNote = () => {

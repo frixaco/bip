@@ -109,6 +109,7 @@ function OnboardingContent() {
   let disposed = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let pollRevision = 0;
+  let permTimer: ReturnType<typeof setTimeout> | undefined;
 
   const fail = (err: unknown) => {
     const text = String(err);
@@ -129,12 +130,13 @@ function OnboardingContent() {
   };
 
   const screenGranted = () => !!profile()?.screenAccess;
+  const audioGranted = () => !!profile()?.audioAccess;
   const clipRunning = () => !!clip()?.running;
   const clipAlwaysAllowed = () => !!clip()?.always_allowed;
 
   const loginStatus = () => login();
   const loginUnavailable = () =>
-    !loginStatus() || loginStatus() === "Unavailable" || loginStatus() === "NotFound";
+    !loginStatus() || loginStatus() === "Unavailable";
   const loginChecked = () =>
     loginStatus() === "Enabled" || loginStatus() === "RequiresApproval";
   const loginNote = () => {
@@ -176,11 +178,26 @@ function OnboardingContent() {
     }
   }
 
+  function scheduleMediaPermissionPoll() {
+    if (permTimer) clearTimeout(permTimer);
+    if (disposed || (screenGranted() && audioGranted())) return;
+    permTimer = setTimeout(async () => {
+      if (disposed) return;
+      try {
+        await refresh("config");
+      } catch {
+        // Keep polling resilient.
+      }
+      scheduleMediaPermissionPoll();
+    }, 1500);
+  }
+
   cleanup(
     win.on("focusChange", ({ focused }) => {
       if (!focused || disposed) return;
       void pollAccessibility(true);
       void refresh("config");
+      scheduleMediaPermissionPoll();
       clip.refetch();
       login.refetch();
     }),
@@ -189,9 +206,11 @@ function OnboardingContent() {
   cleanup(() => {
     disposed = true;
     if (pollTimer) clearTimeout(pollTimer);
+    if (permTimer) clearTimeout(permTimer);
   });
 
   void pollAccessibility(true);
+  scheduleMediaPermissionPoll();
 
   async function bindToggle(chord: string) {
     const normalized = chord.trim();
@@ -412,15 +431,30 @@ function OnboardingContent() {
           <SetupCard
             id="onboarding-card-audio"
             icon="volume"
+            iconTone={audioGranted() ? "primary" : "secondary"}
             title="System Audio Recording"
-            note="Optional — enables per-app volume sliders and boost in Volume Mixer."
-            badge={<Chip id="onboarding-audio-status" label="Optional" tone="muted" />}
+            note={audioGranted()
+              ? "Enabled — Volume Mixer can adjust per-app audio levels and boost."
+              : "Optional — scroll down to “System Audio Recording Only” in that pane and enable Bip."}
+            badge={
+              <If
+                when={audioGranted()}
+                else={<Chip id="onboarding-audio-status" label="Optional" tone="muted" />}
+              >
+                <Chip id="onboarding-audio-status" label="Allowed" icon="check" tone="primary" />
+              </If>
+            }
             trailing={
-              <Control
-                id="onboarding-grant-audio"
-                label="Open Settings"
-                press={() => void openProvider("audio")}
-              />
+              <If when={!audioGranted()}>
+                <Control
+                  id="onboarding-grant-audio"
+                  label="Open Settings"
+                  press={() => {
+                    void openProvider("audio");
+                    scheduleMediaPermissionPoll();
+                  }}
+                />
+              </If>
             }
           />
 
@@ -429,7 +463,9 @@ function OnboardingContent() {
             icon="clipboard"
             iconTone={clipRunning() ? "primary" : "secondary"}
             title="Clipboard History"
-            note="Opt-in local history. Request Pasteboard Access to allow Always Allow in macOS."
+            note={clipAlwaysAllowed()
+              ? "Opt-in local history is active with Always Allow pasteboard access."
+              : "Opt-in local history. Request Pasteboard Access to allow Always Allow in macOS."}
             badge={
               <If
                 when={clipAlwaysAllowed()}
@@ -447,11 +483,13 @@ function OnboardingContent() {
               />
             }
           >
-            <Control
-              id="onboarding-clipboard-request"
-              label="Request Pasteboard Access"
-              press={() => void requestPasteboard()}
-            />
+            <If when={!clipAlwaysAllowed()}>
+              <Control
+                id="onboarding-clipboard-request"
+                label="Request Pasteboard Access"
+                press={() => void requestPasteboard()}
+              />
+            </If>
           </SetupCard>
 
           <SetupCard

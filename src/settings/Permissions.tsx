@@ -203,8 +203,16 @@ export function Permissions() {
 
         <Option
           title="System Audio Recording"
-          note="Optional — lets Volume Mixer adjust per-app audio levels and boost."
+          note={profile()?.audioAccess
+            ? "Enabled — Volume Mixer can adjust per-app audio levels and boost."
+            : "Optional — scroll down to “System Audio Recording Only” in that pane and enable Bip."}
         >
+          <If
+            when={profile()?.audioAccess}
+            else={<Chip id="permissions-audio-status" label="Not granted" tone="muted" />}
+          >
+            <Chip id="permissions-audio-status" label="Allowed" icon="check" tone="primary" />
+          </If>
           <Control
             id="permissions-audio-open"
             label="Open Settings"

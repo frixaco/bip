@@ -330,17 +330,16 @@ impl Login for Mac {
         let service = service().ok_or("Use the signed Bip package to change login settings")?;
         let mut waiting = WAITING.lock().unwrap();
         let before = status(&service);
-        if before == LoginStatus::NotFound {
-            return Err("Login agent not found".into());
-        }
         let ordinary = matches!(LAUNCH.get(), Some(Ok((Launch::Ordinary, Some(_)))));
         if ordinary && enabled {
             watch(&mut waiting, true)?;
         }
         // SAFETY: both SMAppService methods return BOOL with an NSError** out parameter.
+        // SMAppServiceStatusNotFound is the normal pre-registration status on macOS before
+        // the first registerAndReturnError: call.
         let result: Result<(), Retained<NSError>> = unsafe {
             match (before, enabled) {
-                (LoginStatus::NotRegistered, true) => {
+                (LoginStatus::NotRegistered | LoginStatus::NotFound, true) => {
                     msg_send![&*service, registerAndReturnError: _]
                 }
                 (LoginStatus::Enabled | LoginStatus::RequiresApproval, false) => {

@@ -412,6 +412,7 @@ impl<P: Platform> Kernel<P> {
             "mediaKeyError": registration.media_key_error,
             "switcherError": registration.switcher_error,
             "screenAccess": self.platform.screen_access(),
+            "audioAccess": self.platform.recording_allowed().is_ok(),
             "reduceTransparency": self.platform.reduce_transparency(),
             "themeOverrides": &*theme_overrides,
             "headphones": self.headphones.status().ok(),

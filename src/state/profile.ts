@@ -13,6 +13,7 @@ type Profile = {
   mediaKeyError?: string;
   switcherError?: string;
   screenAccess?: boolean;
+  audioAccess?: boolean;
   reduceTransparency?: boolean;
   warning?: string;
   headphones?: { enabled: boolean; pending: boolean; warning?: string };

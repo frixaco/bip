@@ -366,18 +366,29 @@ test("Settings window restores and persists bip.settings.position and General ex
   expect(parseSettingsPosition(stored)).not.toBeNull();
 });
 
-test("first-run onboarding opens when Bip.login returns NotFound and stays closed on Unavailable", async () => {
+test("first-run onboarding opens when Bip.login returns NotFound (with Start at Login enabled) and shows live audioAccess status", async () => {
+  const loginCalls: Array<boolean | undefined> = [];
   const appNotFound = await open("../App.tsx", {
     platform: "macos",
     modules: {
       "bip-native": {
-        "Bip.start": { values: {}, bindings: [], sources: {} },
-        "Bip.login": () => "NotFound",
+        "Bip.start": { values: {}, bindings: [], sources: {}, audioAccess: true },
+        "Bip.login": (enabled?: boolean) => {
+          loginCalls.push(enabled);
+          return enabled ? "Enabled" : "NotFound";
+        },
       },
     },
   });
   await appNotFound.waitFor("Welcome to Bip");
   expect(appNotFound.shows("id:onboarding-finish")).toBe(true);
+  // Start at Login is enabled (registerable) on macOS NotFound pre-registration state
+  expect(appNotFound.shows("Launch Bip automatically at login and recover after crashes.")).toBe(true);
+  await appNotFound.press("id:onboarding-login");
+  await appNotFound.waitUntil(() => loginCalls.includes(true));
+  // System Audio Recording reflects live audioAccess: true -> Allowed chip and hides Open Settings
+  expect(appNotFound.shows("id:onboarding-audio-status")).toBe(true);
+  expect(appNotFound.shows("id:onboarding-grant-audio")).toBe(false);
 
   const appUnavailable = await open("../App.tsx", {
     platform: "macos",
