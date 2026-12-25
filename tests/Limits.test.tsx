@@ -77,3 +77,45 @@ test("AI limits rings floor 0.4% used to 99%, never round up, and have zero deco
   expect(codexRing.clipped || agyRing.clipped).toBe(false);
   expect(codexRing.x + codexRing.width < agyRing.x).toBe(true);
 });
+
+test("AI limits hydrate immediately from Storage cache without Checking flash and persist across reveals", async () => {
+  let resolveSlow!: (rows: { name: string; used: number; reset: number | null }[]) => void;
+  const slowCodex = new Promise<{ name: string; used: number; reset: number | null }[]>(r => {
+    resolveSlow = r;
+  });
+
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    storage: {
+      "bip.limits.cache.codex": JSON.stringify({
+        value: [{ name: "5h", used: 35, reset: 1893456000 }],
+        fetchedAt: Date.now() - 120_000,
+      }),
+      "bip.limits.cache.antigravity": JSON.stringify({
+        value: [{ name: "5h", used: 10, reset: 1893542400 }],
+        fetchedAt: Date.now() - 10_000,
+      }),
+    },
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: { launcher: { usage: true } }, bindings: [] },
+        "Bip.widget": (source: string) => {
+          if (source === "codex") return slowCodex;
+          if (source === "antigravity") return [{ name: "5h", used: 10, reset: 1893542400 }];
+          throw new Error("No current player");
+        },
+      },
+    },
+  });
+
+  // Hydrated values render immediately even before slowCodex resolves
+  await app.waitFor("5h 65%");
+  expect(app.texts()).toContain("5h 90%");
+  expect(app.texts()).not.toContain("Checking…");
+
+  // Once the background refresh completes, the UI updates seamlessly and persists to Storage
+  resolveSlow([{ name: "5h", used: 42, reset: 1893456000 }]);
+  await app.waitFor("5h 58%");
+  const saved = JSON.parse(app.storage()["bip.limits.cache.codex"] ?? "{}");
+  expect(saved.value?.[0]?.used).toBe(42);
+});

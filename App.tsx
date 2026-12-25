@@ -1,11 +1,13 @@
 import { UrlScheme, cleanup, computed, effect, mount, signal } from "nsh";
 import { Application, Tray, Window, displays } from "nsh/desktop";
 import { Bip, Extensions, type ResultRow } from "bip-native";
+import trayAwakeIcon from "./assets/icon/tray-awake.svg";
 import { backgroundTasks } from "./src/features/extensions";
 import { OnboardingWindow, initOnboarding, onboardingOpen } from "./src/onboarding/Onboarding";
 import { openLink } from "./src/palette/Links";
 import { Palette } from "./src/palette/Palette";
 import { ScriptHud, hud } from "./src/palette/Prompt";
+import { warmLimits } from "./src/state/media";
 import { power, runPower } from "./src/state/power";
 import {
   assignment,
@@ -53,6 +55,7 @@ function App(p: { interactive: boolean }) {
   Application.setQuitMode("explicit");
   cleanup(Application.on("quitRequest", quit));
   backgroundTasks();
+  warmLimits(() => !!profile()?.values.launcher?.usage);
   let disposed = false;
   cleanup(() => { disposed = true; });
   const visible = signal(true);
@@ -125,20 +128,23 @@ function App(p: { interactive: boolean }) {
       if (!disposed) message.set(String(e));
     }
   }
-  const countdown = computed(() => power().active ? power().label : "");
+  const awakeActive = computed(() => power().active);
+  const timedCountdown = computed(() => power().active && power().remaining !== null ? power().label : "");
   cleanup(() => Tray.set(null));
   effect(() => {
-    const label = countdown();
+    const awake = awakeActive();
+    const label = timedCountdown();
     const pendingUpdate = readyUpdate();
-    if (!label && !adjusted() && !pendingUpdate) return Tray.set(null);
+    if (!awake && !adjusted() && !pendingUpdate) return Tray.set(null);
     const updateLabel = pendingUpdate
       ? (pendingUpdate.kind === "package"
         ? `Apply Patch (${pendingUpdate.version} · #${pendingUpdate.build})`
         : `Restart to Update (${pendingUpdate.version})`)
       : "";
     Tray.set({
+      icon: awake ? trayAwakeIcon : undefined,
       title: label ? [{ text: label }] : undefined,
-      tooltip: label ? `Keep Awake · ${label}` : pendingUpdate ? `Bip · ${updateLabel}` : "Bip · Volume Mixer",
+      tooltip: awake ? `Keep Awake · ${power().label}` : pendingUpdate ? `Bip · ${updateLabel}` : "Bip · Volume Mixer",
       menu: [
         ...(pendingUpdate ? [{ label: updateLabel, onSelect: () => { void restartToUpdate(); } }] : []),
         { label: "Settings…", onSelect: () => settings() },
