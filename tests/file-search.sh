@@ -34,7 +34,7 @@ await app.waitUntil(() => !app.texts().includes('.safari.txt'));
 await app.clear('id:palette');
 await app.type('id:palette', 'search files');
 await app.keyboard.press('enter');
-await app.waitFor('id:back');
+await app.waitFor('id:files-search-icon');
 await app.type('id:palette', 'aurra');
 await app.waitFor('Aurora notes.md');
 await app.waitFor('Aurora palette.txt');

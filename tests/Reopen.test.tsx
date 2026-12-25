@@ -134,7 +134,7 @@ test("5-lens Tab/Shift+Tab cycling traverses all 5 lenses, clipboard hotkey togg
   await app.keyboard.press("tab");
   await app.waitFor("id:mixer");
   await app.keyboard.press("tab");
-  await app.waitFor("id:back");
+  await app.waitFor("id:files-search-icon");
   await app.keyboard.press("tab");
   await app.waitFor("id:servers-view");
 
@@ -177,7 +177,7 @@ test("5-lens Tab/Shift+Tab cycling traverses all 5 lenses, clipboard hotkey togg
   await app.keyboard.press("shift+tab");
   await app.waitFor("id:servers-view");
   await app.keyboard.press("shift+tab");
-  await app.waitFor("id:back");
+  await app.waitFor("id:files-search-icon");
   await app.keyboard.press("shift+tab");
   await app.waitFor("id:mixer");
   await app.keyboard.press("shift+tab");

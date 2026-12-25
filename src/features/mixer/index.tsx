@@ -11,11 +11,13 @@ import {
   HelpButton,
   Icon,
   IconButton,
+  LensStrip,
   Toast,
   VolumeSlider,
   type DropdownOption,
   type IconName,
   type IconTone,
+  type LensId,
   type ShortcutHint,
 } from "../../ui";
 import { cardSurface, searchBar } from "../../ui/tokens";
@@ -138,7 +140,7 @@ function LevelRow(p: {
   );
 }
 
-export function Mixer(p: { back: () => void }) {
+export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void }) {
   const win = currentWindow();
   const visible = computed(() => win.state()?.visible !== false);
   const snapshot = signal<MixerSnapshot>();
@@ -278,12 +280,14 @@ export function Mixer(p: { back: () => void }) {
 
   return (
     <View class="flex-1" testID="mixer">
-      <View class={searchBar} desktop={{ windowDrag: true }}>
-        <View desktop={{ windowDrag: false }}>
-          <BackButton id="mixer-back" back={p.back} />
-        </View>
-        <Icon name="volume" size={16} tone="primary" />
-        <Text role="header" class="flex-1 text-[16px] font-medium text-foreground">Volume Mixer</Text>
+      <View testID="mixer-bar" class={searchBar} desktop={{ windowDrag: true }}>
+        <If when={!p.selectLens}>
+          <View desktop={{ windowDrag: false }}>
+            <BackButton id="mixer-back" back={p.back} />
+          </View>
+        </If>
+        <Icon testID="mixer-header-icon" name="volume" size={16} tone="primary" />
+        <Text testID="mixer-header-title" role="header" class="flex-1 text-[16px] font-medium text-foreground">Volume Mixer</Text>
         <View desktop={{ windowDrag: false }}>
           <Dropdown
             id="mixer-output"
@@ -297,6 +301,13 @@ export function Mixer(p: { back: () => void }) {
           />
         </View>
       </View>
+      <If when={p.selectLens}>
+        {select => (
+          <View testID="mixer-lens-container" desktop={{ windowDrag: true }}>
+            <LensStrip active="mixer" select={select()} />
+          </View>
+        )}
+      </If>
 
       <If when={message()}>
         <View class="px-4 pt-3">

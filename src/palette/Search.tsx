@@ -25,14 +25,12 @@ import {
   type IconName,
   type LensId,
 } from "../ui";
-import { cardSurface, compactRow, dividerLine, row as resultRow, searchBar, searchText, sectionHeader, unfocusedRow } from "../ui/tokens";
+import { LENS_HEIGHT, SEARCH_HEIGHT, cardSurface, compactRow, dividerLine, row as resultRow, searchBar, searchText, sectionHeader, unfocusedRow } from "../ui/tokens";
 import { Widgets } from "./Widgets";
 
 type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
 
 const PREVIEW_WIDTH = 270; // 36% of 748px (leaves 64% = 478px for wide results list)
-const SEARCH_HEIGHT = 54;
-const LENS_HEIGHT = 38;
 const UPDATE_BANNER_HEIGHT = 44;
 
 function matchesUpdateQuery(raw: string): boolean {
@@ -580,18 +578,13 @@ export function Search(p: {
         itemClass={widget() ? unfocusedRow : !p.query ? compactRow : resultRow}
         searchPrefix={
           browse() ? (
-            <View class="flex-row items-center gap-2">
-              <View desktop={{ windowDrag: false }}>
-                <BackButton id="back" back={p.back} />
-              </View>
-              <Icon name="folder" size={16} tone="primary" />
-            </View>
+            <Icon testID="files-search-icon" name="folder" size={16} tone="primary" />
           ) : p.page ? (
             <View desktop={{ windowDrag: false }}>
               <BackButton id="back" back={p.back} />
             </View>
           ) : (
-            <Icon name="search" size={16} tone={isCalcHero() ? "primary" : "muted"} />
+            <Icon testID="all-search-icon" name="search" size={16} tone={isCalcHero() ? "primary" : "muted"} />
           )
         }
         searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>

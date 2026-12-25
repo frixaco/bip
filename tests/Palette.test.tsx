@@ -161,10 +161,10 @@ test("Search Files has its own field and Escape restores the main query", async 
   await app.type("id:palette", "search files");
   await app.waitFor("Search Files");
   await app.keyboard.press("enter");
-  await app.waitFor("id:back");
+  await app.waitFor("id:files-search-icon");
   await app.type("id:palette", "blue");
   await app.keyboard.press("escape");
-  await app.waitFor("id:back");
+  await app.waitFor("id:files-search-icon");
   await app.keyboard.press("escape");
   await app.waitFor("Search Files");
   expect(app.texts()).not.toContain("Suggestions");
@@ -805,4 +805,189 @@ test("Restart to Update row appears for ready OTA patches and app updates and in
     "rpc:updates.restart:force=true",
     "installAndRestart",
   ]);
+});
+
+test("search bar, leading icon, and lens strip keep exact pixel coordinates across all 5 lens tabs", async () => {
+  const clipEntries = [
+    {
+      id: 1,
+      kind: "text",
+      preview: "hello world",
+      image: null,
+      files: [],
+      name: "",
+      has_png: false,
+      missing: false,
+      pinned: false,
+      source: "Rex",
+      copied_at: Date.now() - 60_000,
+      bytes: 11,
+      chars: 11,
+    },
+  ];
+  const fileRows = [
+    {
+      id: "file:/Users/demo/notes.md",
+      label: "notes.md",
+      kind: "File",
+      group: "Files",
+      actions: ["open", "quick-look"],
+      target: "/Users/demo/notes.md",
+    },
+  ];
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: { files: { roots: ["~/Documents"] } }, bindings: [], sources: {}, files: true },
+        "Bip.clipboard": (action: string) => {
+          if (action === "status") {
+            return { enabled: true, consented: true, always_allowed: true, running: true, warning: null, bytes: 11 };
+          }
+          if (action === "search") return clipEntries;
+          if (action === "content") return "hello world";
+          return "";
+        },
+        "Bip.audio": () => ({
+          outputs: [{ id: 1, name: "Speakers", bluetooth: false }],
+          selected: 1,
+          volume: 50,
+          can_set_volume: true,
+          muted: false,
+          can_mute: true,
+          warning: null,
+          apps: [],
+        }),
+        "Bip.files": () => fileRows,
+        "Bip.preview": () => ({ kind: "md", size: 42, modified: "Today" }),
+        "Bip.request": ({ method }: { method: string }) => {
+          if (method === "servers.list") {
+            return [{ id: "srv-1", name: "vite", pid: 1001, port: 5173, url: "http://localhost:5173" }];
+          }
+          return null;
+        },
+      },
+    },
+  });
+
+  // 1. Baseline: All tab
+  await app.waitFor("Suggestions");
+  const allIcon = app.layout("id:all-search-icon")!;
+  const allInput = app.layout("label:Search apps, files, or calculate…")!;
+  const allLens = app.layout("id:lens-strip")!;
+  expect(allIcon).toBeDefined();
+  expect(allInput).toBeDefined();
+  expect(allLens).toBeDefined();
+  expect(allIcon.x).toBe(17); // 1px Surface border + 16px px-4
+  expect(allInput.x).toBe(43); // 1px border + 16px px-4 + 16px icon + 10px gap-2.5
+  expect(allInput.y).toBe(1);
+  expect(allInput.height).toBe(53); // 54px bar - 1px border-b
+  expect(allLens.y).toBe(55);
+  expect(allLens.height).toBe(38);
+  expect(allInput.y + allInput.height).toBeLessThanOrEqual(allLens.y);
+
+  // 2. Clipboard tab (enabled)
+  await app.press("id:lens-clipboard");
+  await app.waitFor("id:history-preview");
+  expect(app.shows("id:history-back")).toBe(false);
+  const clipIcon = app.layout("id:history-search-icon")!;
+  const clipInput = app.layout("label:Search clipboard")!;
+  const clipLens = app.layout("id:lens-strip")!;
+  const clipPreview = app.layout("id:history-preview")!;
+  const clipRow = app.layout("id:history-1")!;
+  expect(clipIcon.x).toBe(allIcon.x);
+  expect(clipIcon.y).toBe(allIcon.y);
+  expect(clipInput.x).toBe(allInput.x);
+  expect(clipInput.y).toBe(allInput.y);
+  expect(clipInput.height).toBe(allInput.height);
+  expect(clipLens.x).toBe(allLens.x);
+  expect(clipLens.y).toBe(allLens.y);
+  expect(clipLens.height).toBe(allLens.height);
+  expect(clipPreview.y).toBeGreaterThanOrEqual(clipLens.y + clipLens.height);
+  expect(clipRow.y).toBeGreaterThanOrEqual(clipLens.y + clipLens.height);
+
+  // 3. Mixer tab
+  await app.press("id:lens-mixer");
+  await app.waitFor("id:mixer-master");
+  expect(app.shows("id:mixer-back")).toBe(false);
+  const mixerBar = app.layout("id:mixer-bar")!;
+  const mixerIcon = app.layout("id:mixer-header-icon")!;
+  const mixerTitle = app.layout("id:mixer-header-title")!;
+  const mixerLens = app.layout("id:lens-strip")!;
+  const mixerMaster = app.layout("id:mixer-master")!;
+  expect(mixerBar.y).toBe(1);
+  expect(mixerBar.height).toBe(54);
+  expect(mixerIcon.x).toBe(allIcon.x);
+  expect(mixerIcon.y).toBe(allIcon.y);
+  expect(mixerTitle.x).toBe(allInput.x);
+  expect(mixerLens.x).toBe(allLens.x);
+  expect(mixerLens.y).toBe(allLens.y);
+  expect(mixerLens.height).toBe(allLens.height);
+  expect(mixerMaster.y).toBeGreaterThanOrEqual(mixerLens.y + mixerLens.height);
+
+  // 4. Files tab
+  await app.press("id:lens-files");
+  await app.waitFor("id:files-search-icon");
+  await app.waitFor("id:file-preview");
+  expect(app.shows("id:back")).toBe(false);
+  const filesIcon = app.layout("id:files-search-icon")!;
+  const filesInput = app.layout("label:Search files and folders…")!;
+  const filesLens = app.layout("id:lens-strip")!;
+  const filePreview = app.layout("id:file-preview")!;
+  expect(filesIcon.x).toBe(allIcon.x);
+  expect(filesIcon.y).toBe(allIcon.y);
+  expect(filesInput.x).toBe(allInput.x);
+  expect(filesInput.y).toBe(allInput.y);
+  expect(filesInput.height).toBe(allInput.height);
+  expect(filesLens.x).toBe(allLens.x);
+  expect(filesLens.y).toBe(allLens.y);
+  expect(filesLens.height).toBe(allLens.height);
+  expect(filePreview.y).toBeGreaterThanOrEqual(filesLens.y + filesLens.height);
+
+  // 5. Servers tab
+  await app.press("id:lens-servers");
+  await app.waitFor("id:servers-view");
+  const srvBar = app.layout("id:servers-bar")!;
+  const srvIcon = app.layout("id:servers-search-icon")!;
+  const srvInput = app.layout("id:servers-search")!;
+  const srvLens = app.layout("id:lens-strip")!;
+  expect(srvBar.y).toBe(1);
+  expect(srvBar.height).toBe(54);
+  expect(srvIcon.x).toBe(allIcon.x);
+  expect(srvIcon.y).toBe(allIcon.y);
+  expect(srvInput.x).toBe(allInput.x);
+  expect(srvInput.y).toBe(allInput.y);
+  expect(srvInput.height).toBe(allInput.height);
+  expect(srvLens.x).toBe(allLens.x);
+  expect(srvLens.y).toBe(allLens.y);
+  expect(srvLens.height).toBe(allLens.height);
+
+  // 6. Clipboard tab (setup / disabled state)
+  const setupApp = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.clipboard": (action: string) =>
+          action === "status"
+            ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
+            : [],
+      },
+    },
+  });
+  await setupApp.waitFor("Suggestions");
+  await setupApp.press("id:lens-clipboard");
+  await setupApp.waitFor("id:history-setup");
+  expect(setupApp.shows("id:history-back")).toBe(false);
+  const setupBar = setupApp.layout("id:history-setup-bar")!;
+  const setupIcon = setupApp.layout("id:history-setup-icon")!;
+  const setupTitle = setupApp.layout("id:history-setup-title")!;
+  const setupLens = setupApp.layout("id:lens-strip")!;
+  expect(setupBar.y).toBe(1);
+  expect(setupBar.height).toBe(54);
+  expect(setupIcon.x).toBe(allIcon.x);
+  expect(setupIcon.y).toBe(allIcon.y);
+  expect(setupTitle.x).toBe(allInput.x);
+  expect(setupLens.x).toBe(allLens.x);
+  expect(setupLens.y).toBe(allLens.y);
+  expect(setupLens.height).toBe(allLens.height);
 });

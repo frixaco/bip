@@ -9,13 +9,17 @@ import {
   Dropdown,
   HelpButton,
   Icon,
+  LensStrip,
   Toast,
   type DropdownOption,
   type IconName,
+  type LensId,
   type ShortcutHint,
 } from "../../ui";
 import { frosted } from "../../ui/glass";
 import {
+  LENS_HEIGHT,
+  SEARCH_HEIGHT,
   cardSurface,
   compactRow,
   dialogSurface,
@@ -365,7 +369,7 @@ function Preview(p: {
   );
 }
 
-export function History(p: { back: () => void; hide: () => void; settings: () => void }) {
+export function History(p: { back: () => void; hide: () => void; settings: () => void; selectLens?: (lens: LensId) => void }) {
   let field: CommandRef | undefined;
   let fromActions = false;
   let busy = false;
@@ -591,13 +595,22 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
         when={searchParams()}
         else={
           <View class="flex-1" testID="history-setup">
-            <View class={searchBar} desktop={{ windowDrag: true }}>
-              <View desktop={{ windowDrag: false }}>
-                <BackButton id="history-back" back={p.back} />
-              </View>
-              <Icon name="clipboard" size={16} tone="primary" />
-              <Text class="flex-1 text-[16px] font-medium text-foreground">Clipboard History</Text>
+            <View testID="history-setup-bar" class={searchBar} desktop={{ windowDrag: true }}>
+              <If when={!p.selectLens}>
+                <View desktop={{ windowDrag: false }}>
+                  <BackButton id="history-back" back={p.back} />
+                </View>
+              </If>
+              <Icon testID="history-setup-icon" name="clipboard" size={16} tone="primary" />
+              <Text testID="history-setup-title" class="flex-1 text-[16px] font-medium text-foreground">Clipboard History</Text>
             </View>
+            <If when={p.selectLens}>
+              {select => (
+                <View testID="history-lens-container" desktop={{ windowDrag: true }}>
+                  <LensStrip active="clipboard" select={select()} />
+                </View>
+              )}
+            </If>
             <View class="flex-1 items-center justify-center px-10">
               <View class={`w-full max-w-[440px] ${cardSurface} p-6 items-center gap-3`}>
                 <Icon name="clipboard" size={24} tone="primary" />
@@ -651,13 +664,18 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             itemClass={compactRow}
             groupClass={sectionHeader}
             listClass="flex-1 w-[44%] px-2 py-1.5 border-r border-divider"
+            listStyle={p.selectLens ? { marginTop: LENS_HEIGHT } : undefined}
             searchPrefix={
-              <View class="flex-row items-center gap-2">
-                <View desktop={{ windowDrag: false }}>
-                  <BackButton id="history-back" back={p.back} />
+              p.selectLens ? (
+                <Icon testID="history-search-icon" name="search" size={16} tone="muted" />
+              ) : (
+                <View class="flex-row items-center gap-2">
+                  <View desktop={{ windowDrag: false }}>
+                    <BackButton id="history-back" back={p.back} />
+                  </View>
+                  <Icon testID="history-search-icon" name="search" size={16} tone="muted" />
                 </View>
-                <Icon name="search" size={15} tone="muted" />
-              </View>
+              )
             }
             searchSuffix={
               <View desktop={{ windowDrag: false }}>
@@ -765,7 +783,23 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             }}
           />
 
-          <View class="absolute right-0 top-[54px] bottom-0 w-[56%]">
+          <If when={p.selectLens}>
+            {select => (
+              <View
+                testID="history-lens-container"
+                class="absolute inset-x-0"
+                style={{ top: SEARCH_HEIGHT }}
+                desktop={{ windowDrag: true }}
+              >
+                <LensStrip active="clipboard" select={select()} />
+              </View>
+            )}
+          </If>
+
+          <View
+            class="absolute right-0 bottom-0 w-[56%]"
+            style={{ top: p.selectLens ? SEARCH_HEIGHT + LENS_HEIGHT : SEARCH_HEIGHT }}
+          >
             <If
               when={selected()}
               else={

@@ -215,8 +215,8 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
   const displayAddress = (row: ServerRow) => row.url ? row.url.replace(/^https?:\/\//, "") : row.name;
 
   return <View testID="servers-view" class="flex-1">
-    <View class={searchBar} desktop={{ windowDrag: true }}>
-      <Icon name="server" size={16} tone="primary" />
+    <View testID="servers-bar" class={searchBar} desktop={{ windowDrag: true }}>
+      <Icon testID="servers-search-icon" name="server" size={16} tone="primary" />
       <Input
         testID="servers-search"
         accessibilityLabel="Filter dev servers"
@@ -523,21 +523,11 @@ export function Palette(p: Props) {
           settings={p.settings} run={run} error={error()} fail={error.set} />
       }</Each>
       <If when={page() === "clipboard.history"}>
-        <View class="flex-1">
-          <View desktop={{ windowDrag: true }}>
-            <LensStrip active="clipboard" select={selectLens} />
-          </View>
-          <History back={back} hide={hide} settings={() => p.settings("clipboard")} />
-        </View>
+        <History back={back} hide={hide} settings={() => p.settings("clipboard")} selectLens={selectLens} />
       </If>
       <If when={page() === "emoji"}><Emoji back={back} hide={hide} settings={() => p.settings()} /></If>
       <If when={page() === "mixer"}>
-        <View class="flex-1">
-          <View desktop={{ windowDrag: true }}>
-            <LensStrip active="mixer" select={selectLens} />
-          </View>
-          <Mixer back={back} />
-        </View>
+        <Mixer back={back} selectLens={selectLens} />
       </If>
       <If when={page() === "servers"}>
         <ServersView selectLens={selectLens} back={back} hide={hide} />
