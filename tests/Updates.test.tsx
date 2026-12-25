@@ -3,6 +3,7 @@ import {
   checkForUpdates,
   configureUpdaterForTest,
   installReadyUpdate,
+  isLoopbackFeedUrl,
   readyUpdate,
   runningVersionLabel,
   updateStatus,
@@ -246,6 +247,34 @@ test("runningVersionLabel formats OTA patch build, packaged shell build, and dev
     shellInfo: () => ({ version: null, build: null, nshVersion: "0.11.0", packages: false }),
   });
   expect(runningVersionLabel()).toBe("0.1.0 (dev)");
+
+  configureUpdaterForTest(null);
+});
+
+test("isLoopbackFeedUrl detects local loopback feeds and forwards custom url to NSH 0.11 updater", async () => {
+  expect(isLoopbackFeedUrl("http://127.0.0.1:4199/latest.json")).toBe(true);
+  expect(isLoopbackFeedUrl("http://localhost:4199/latest.json")).toBe(true);
+  expect(isLoopbackFeedUrl("http://[::1]:4199/latest.json")).toBe(true);
+  expect(isLoopbackFeedUrl("https://github.com/frixaco/bip/releases/latest/download/latest.json")).toBe(false);
+  expect(isLoopbackFeedUrl("http://example.com/latest.json")).toBe(false);
+
+  const seenUrls: Array<string | null | undefined> = [];
+  configureUpdaterForTest({
+    checkForPackage: async (opts) => {
+      seenUrls.push(opts?.url);
+      return null;
+    },
+    checkForUpdate: async (opts) => {
+      seenUrls.push(opts?.url);
+      return null;
+    },
+  });
+
+  await checkForUpdates({ url: "http://127.0.0.1:4199/latest.json" });
+  expect(seenUrls).toEqual([
+    "http://127.0.0.1:4199/latest.json",
+    "http://127.0.0.1:4199/latest.json",
+  ]);
 
   configureUpdaterForTest(null);
 });

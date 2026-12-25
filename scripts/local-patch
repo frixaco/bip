@@ -1,0 +1,161 @@
+#!/bin/sh
+set -eu
+
+# Build a signed local NSH 0.11 OTA patch (.nshpkg + zstd delta patch + latest.json),
+# serve it on loopback http://127.0.0.1:<port>/latest.json, and nudge a running Bip.app
+# to pick it up immediately (or the next time Bip opens).
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/local-patch [OPTIONS]
+
+Build and serve a signed local NSH 0.11 OTA patch for the installed Bip.app.
+
+Options:
+  --build N         Override build number (default: auto-increment in target/local-updates/.build, starting at 2)
+  --port PORT       Loopback HTTP port (default: 4199)
+  --out DIR         Output/serve directory (default: target/local-updates)
+  --key-dir DIR     Signing key directory (default: ${BIP_SIGNING_DIR:-$HOME/.config/bip-signing})
+  --stop            Stop the background local patch HTTP server
+  -h, --help        Show this help
+
+To point your installed Bip.app at the local feed, add to ~/.config/bip/config.toml:
+  [updates]
+  mode = "ask" # or "install" for automatic quiet restart
+  feed_url = "http://127.0.0.1:4199/latest.json"
+EOF
+}
+
+port=4199
+out="target/local-updates"
+key_dir="${BIP_SIGNING_DIR:-$HOME/.config/bip-signing}"
+build=""
+stop_only=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --build)
+      [ "$#" -ge 2 ] || { echo "Missing value for --build" >&2; exit 2; }
+      build="$2"
+      shift 2
+      ;;
+    --port)
+      [ "$#" -ge 2 ] || { echo "Missing value for --port" >&2; exit 2; }
+      port="$2"
+      shift 2
+      ;;
+    --out)
+      [ "$#" -ge 2 ] || { echo "Missing value for --out" >&2; exit 2; }
+      out="$2"
+      shift 2
+      ;;
+    --key-dir)
+      [ "$#" -ge 2 ] || { echo "Missing value for --key-dir" >&2; exit 2; }
+      key_dir="$2"
+      shift 2
+      ;;
+    --stop)
+      stop_only=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+pidfile="$out/.server.pid"
+
+if [ "$stop_only" -eq 1 ]; then
+  if [ -f "$pidfile" ]; then
+    pid=$(cat "$pidfile" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+      echo "Stopped local patch server (PID $pid)."
+    fi
+    rm -f "$pidfile"
+  else
+    echo "No local patch server running."
+  fi
+  exit 0
+fi
+
+mkdir -p "$out"
+
+if [ -z "$build" ]; then
+  if [ -f "$out/.build" ]; then
+    prev_build=$(cat "$out/.build")
+    build=$((prev_build + 1))
+  else
+    base_build=$(plutil -extract build raw -o - nsh.json 2>/dev/null || echo 1)
+    build=$((base_build + 1))
+  fi
+fi
+
+# Collect existing .nshpkg files as --previous-package inputs for zstd delta patches.
+prev_args=""
+set --
+for pkg in "$out"/*.nshpkg; do
+  [ -f "$pkg" ] || continue
+  set -- "$@" --previous-package "$pkg"
+done
+
+base_url="http://127.0.0.1:$port"
+./scripts/release-patch \
+  --build "$build" \
+  --base-url "$base_url" \
+  --key-dir "$key_dir" \
+  -o "$out" \
+  "$@"
+
+printf '%s\n' "$build" > "$out/.build"
+
+# Start or reuse loopback HTTP server on 127.0.0.1:$port.
+need_server=1
+if [ -f "$pidfile" ]; then
+  pid=$(cat "$pidfile" 2>/dev/null || true)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    need_server=0
+  else
+    rm -f "$pidfile"
+  fi
+fi
+
+if [ "$need_server" -eq 1 ]; then
+  python3 -m http.server "$port" --bind 127.0.0.1 --directory "$out" >/dev/null 2>&1 &
+  srv_pid=$!
+  printf '%s\n' "$srv_pid" > "$pidfile"
+  sleep 0.3
+  echo "Started local patch server (PID $srv_pid) at $base_url/latest.json"
+else
+  echo "Local patch server running at $base_url/latest.json"
+fi
+
+# Nudge a running Bip.app over its private Unix socket so it checks immediately.
+python3 - <<'PY' 2>/dev/null || true
+import json, os, socket
+sock_path = os.path.join(
+    os.environ.get("BIP_DATA_DIR", os.path.expanduser("~/Library/Application Support/com.frixaco.bip")),
+    "run", "bip.sock",
+)
+if os.path.exists(sock_path):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    s.connect(sock_path)
+    f = s.makefile("rwb", buffering=0)
+    f.write(b'{"version":1}\n')
+    f.readline()
+    f.write(b'{"method":"updates.check","force":true}\n')
+    reply = f.readline().decode().strip()
+    print("Nudged running Bip:", reply)
+PY
+
+echo ""
+echo "Published local patch build #$build in $out:"
+ls -lh "$out"/*.nshpkg "$out"/*.patch "$out"/latest.json "$out"/latest.json.sig 2>/dev/null || true

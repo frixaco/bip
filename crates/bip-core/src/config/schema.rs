@@ -21,6 +21,7 @@ enum Rule {
     Currency,
     HttpsUrl,
     HttpsUrlTemplate,
+    UpdateFeedUrl,
     Provider,
     Widgets,
     IslandModules,
@@ -144,7 +145,7 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
         "updates",
         &[
             ("mode", Choice(&["install", "ask", "off"])),
-            ("feed_url", HttpsUrl),
+            ("feed_url", UpdateFeedUrl),
             ("check_interval_hours", IntRange(1, 168)),
         ],
     ),
@@ -187,6 +188,11 @@ impl Rule {
             Currency => json!({"type": "string", "pattern": "^[a-zA-Z]{3}$"}),
             HttpsUrl => json!({"type": "string", "format": "uri", "pattern": "^https://\\S+$"}),
             HttpsUrlTemplate => json!({"type": "string", "pattern": "^https://\\S+$"}),
+            UpdateFeedUrl => json!({
+                "type": "string",
+                "format": "uri",
+                "pattern": "^(https://\\S+|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?(/\\S*)?)$"
+            }),
             Provider => json!({"type": "string", "anyOf": [
                 {"enum": ["google", "claude", "chatgpt"]}, {"pattern": "^https?://.+\\{query\\}"}
             ]}),
@@ -216,6 +222,7 @@ impl Rule {
             Currency => "a three-letter currency code",
             HttpsUrl => "an https:// URL",
             HttpsUrlTemplate => "an https:// URL (optionally containing {date})",
+            UpdateFeedUrl => "an https:// URL or local http://127.0.0.1 / http://localhost feed URL",
             Provider => "google, claude, chatgpt or a web address containing {query}",
             Widgets => "up to two rows of widget:width strings, each row totaling 12",
             IslandModules => "a list of unique island modules (ai_limits, servers, shelf)",
@@ -259,6 +266,7 @@ impl Rule {
                     !probe.contains(['{', '}']) && valid_https_url(&probe)
                 }
             }
+            UpdateFeedUrl => valid_https_url(text) || valid_loopback_http_url(text),
             Provider => {
                 matches!(text, "google" | "claude" | "chatgpt")
                     || (text.contains("{query}")
@@ -304,6 +312,17 @@ fn valid_https_url(text: &str) -> bool {
         && url::Url::parse(text).is_ok_and(|u| {
             u.scheme() == "https"
                 && u.host_str().is_some()
+                && u.username().is_empty()
+                && u.password().is_none()
+        })
+}
+
+fn valid_loopback_http_url(text: &str) -> bool {
+    !text.is_empty()
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(text).is_ok_and(|u| {
+            u.scheme() == "http"
+                && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
                 && u.username().is_empty()
                 && u.password().is_none()
         })

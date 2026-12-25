@@ -437,11 +437,13 @@ check_interval_hours = 12
     );
     assert_eq!(json["updates"]["check_interval_hours"], 12);
 
-    // All valid modes & boundary intervals
+    // All valid modes, loopback local feeds & boundary intervals
     for valid in [
         "updates.mode = 'install'",
         "updates.mode = 'ask'",
         "updates.mode = 'off'",
+        "updates.feed_url = 'http://127.0.0.1:4199/latest.json'",
+        "updates.feed_url = 'http://localhost:4199/latest.json'",
         "updates.check_interval_hours = 1",
         "updates.check_interval_hours = 168",
     ] {

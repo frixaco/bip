@@ -19,7 +19,7 @@ import {
   refresh,
   section,
 } from "./src/state/profile";
-import { checkForUpdates, installReadyUpdate, readyUpdate } from "./src/state/updates";
+import { checkForUpdates, installReadyUpdate, isLoopbackFeedUrl, readyUpdate } from "./src/state/updates";
 import { SettingsWindow } from "./src/settings/Settings";
 import { Cleaning } from "./src/features/cleaning";
 import { Island, announce } from "./src/island";
@@ -27,7 +27,7 @@ import { size } from "./src/ui/tokens";
 import { windowBackdrop } from "./src/ui/glass";
 
 type KernelEvent =
-  | { kind: "apps" | "config" | "headphones" | "media-keys" | "power" | "island" | "files" | "audio" | "copied" }
+  | { kind: "apps" | "config" | "headphones" | "media-keys" | "power" | "island" | "files" | "audio" | "copied" | "updates" }
   | { kind: "level"; channel: string; percent: number; muted: boolean }
   | { kind: "reload"; name: string }
   | { kind: "hotkey"; id: string }
@@ -82,6 +82,15 @@ function App(p: { interactive: boolean }) {
     visible.set(true);
     win?.show();
     win?.focus();
+    const localFeed = profile()?.values.updates?.feed_url;
+    if (isLoopbackFeedUrl(localFeed) && !readyUpdate()) {
+      void checkForUpdates({
+        quiet: true,
+        force: true,
+        mode: profile()?.values.updates?.mode ?? "ask",
+        url: localFeed,
+      });
+    }
   }
 
   function settings(name = "general", row?: ResultRow) {
@@ -152,6 +161,14 @@ function App(p: { interactive: boolean }) {
         return fileRevision.update(n => n + 1);
       case "audio":
         return checkMixer();
+      case "updates": {
+        const mode = profile()?.values.updates?.mode ?? "ask";
+        await checkForUpdates({ quiet: true, force: true, mode });
+        if (!disposed && mode === "install" && readyUpdate()?.canInstall && !visible() && !cleaning()) {
+          await installReadyUpdate({ force: false, paletteVisible: visible(), activeScriptCount: 0 });
+        }
+        return;
+      }
       case "reload":
         if (!(await Extensions.list()).some(e => e.name === ev.name && e.enabled)) return message.set("Extension unavailable");
         if (disposed) return;

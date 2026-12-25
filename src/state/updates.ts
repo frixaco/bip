@@ -11,6 +11,7 @@ import {
   type UpdateProgress,
 } from "nsh/updater";
 import { Bip } from "bip-native";
+import { profile } from "./profile";
 
 export type ReadyUpdate = {
   kind: "package" | "app";
@@ -120,12 +121,25 @@ export function runningVersionLabel(): string {
   return `${fallbackVersion} (dev)`;
 }
 
+export function isLoopbackFeedUrl(url?: string | null): boolean {
+  const trimmed = url?.trim();
+  if (!trimmed) return false;
+  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(trimmed);
+}
+
+function configuredFeedUrl(override?: string | null): string | undefined {
+  const raw = (override ?? profile()?.values.updates?.feed_url)?.trim();
+  return raw ? raw : undefined;
+}
+
 export async function checkForUpdates(
-  options?: { quiet?: boolean; mode?: string; force?: boolean },
+  options?: { quiet?: boolean; mode?: string; force?: boolean; url?: string },
 ): Promise<ReadyUpdate | null> {
   const quiet = options?.quiet ?? false;
   const mode = options?.mode;
   const force = options?.force ?? false;
+  const feedUrl = configuredFeedUrl(options?.url);
+  const checkOpts = feedUrl ? { url: feedUrl } : undefined;
 
   if (quiet && mode === "off") {
     return null;
@@ -161,7 +175,7 @@ export async function checkForUpdates(
 
     try {
       // Check OTA signed code package (.nshpkg) first.
-      const pkg = await runtime.checkForPackage();
+      const pkg = await runtime.checkForPackage(checkOpts);
       if (pkg) {
         const label = `Bip ${pkg.version} (patch build ${pkg.build})`;
         statusSignal.set({
@@ -195,7 +209,7 @@ export async function checkForUpdates(
       }
 
       // Fall back to zstd delta-patched whole-app update.
-      const app = await runtime.checkForUpdate();
+      const app = await runtime.checkForUpdate(checkOpts);
       if (app) {
         if (app.canInstall) {
           statusSignal.set({

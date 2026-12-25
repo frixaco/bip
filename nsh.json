@@ -24,6 +24,8 @@
   "theme": "theme.json",
   "updater": {
     "github": "frixaco/bip",
+    "source": "runtime",
+    "allowHttp": true,
     "publicKey": "qp2jzXdm+xOWeFYfkyvZc891JpgwKF4hHHqAz64IMg0=",
     "packages": {
       "roots": ["u0aaKTPLSQiwwXFQEI/pqumDcEES7HMGrL8P5kGVEuk="]
