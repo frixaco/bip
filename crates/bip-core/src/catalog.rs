@@ -315,6 +315,40 @@ impl Catalog {
         self.refresh_commands();
     }
 
+    pub fn replace_scripts(&mut self, scripts: Vec<Row>) {
+        self.commands = scripts;
+        self.refresh_commands();
+    }
+
+    pub fn bindable_targets(&self) -> Vec<Value> {
+        let mut out = vec![json!({
+            "id": "bip.toggle",
+            "label": "Toggle Bip Launcher",
+            "kind": "Command",
+        })];
+        let mut seen = HashSet::from(["bip.toggle".to_owned()]);
+        for entry in &self.entries {
+            if entry.id.starts_with("link:") || entry.kind == "System Settings" {
+                continue;
+            }
+            let target_id = if entry.kind == "Application" {
+                format!("app:{}", entry.id)
+            } else {
+                entry.id.clone()
+            };
+            if !seen.insert(target_id.clone()) {
+                continue;
+            }
+            out.push(json!({
+                "id": target_id,
+                "label": entry.label,
+                "kind": entry.kind,
+                "icon": entry.icon,
+            }));
+        }
+        out
+    }
+
     pub fn config(&self) -> Result<Config, String> {
         Config::load(&self.config, &self.host)
     }

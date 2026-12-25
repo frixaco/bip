@@ -7,7 +7,7 @@ import { Surface } from "../ui";
 import { ConfigGear, Control } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
 import { settingsSize } from "../ui/tokens";
-import { Bindings, clearRecording, recordingShortcut } from "./Bindings";
+import { Bindings, HotkeysHeaderActions, clearRecording, recordingShortcut, resetHotkeysView } from "./Bindings";
 import {
   ExtensionsHeaderActions,
   ExtensionsSettings,
@@ -98,6 +98,7 @@ const open = (id: string) => Bip.provider(id).catch(e => message.set(String(e)))
 
 function selectSection(id: string) {
   clearRecording();
+  resetHotkeysView();
   section.set(id);
 }
 
@@ -189,10 +190,13 @@ export function Settings() {
                 <WidgetsHeaderAction />
                 <View class="w-px h-4 bg-divider" />
               </If>
+              <If when={section() === "hotkeys"}>
+                <HotkeysHeaderActions />
+              </If>
               <If when={section() === "extensions"}>
                 <ExtensionsHeaderActions />
               </If>
-              <If when={section() !== "widgets" && section() !== "extensions"}>
+              <If when={section() !== "widgets" && section() !== "extensions" && section() !== "hotkeys"}>
                 <ConfigGear
                   id="settings-config-gear"
                   path="~/.config/bip/config.toml"

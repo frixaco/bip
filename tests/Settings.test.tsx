@@ -195,12 +195,24 @@ test("V5 Settings shell shows monochrome sidebar, gear tooltips without inline T
   expect(app.texts()).toContain("Session active");
 });
 
-test("interactive chord recorder captures shortcuts, cancels on Escape without closing Settings, and displays backend conflicts", async () => {
+test("interactive chord recorder captures shortcuts, cancels on Escape without closing Settings, creates custom commands, and displays backend conflicts", async () => {
   const hotkeys: Record<string, string> = {
     "cmd+space": "bip.toggle",
   };
+  const aliases: Record<string, string> = {};
+  let scripts: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    icon: string | null;
+    command: string;
+    mode: string;
+    cwd: string | null;
+    arguments: string[];
+    showInSearch: boolean;
+  }> = [];
   const state = () => ({
-    values: { hotkeys: { ...hotkeys } },
+    values: { hotkeys: { ...hotkeys }, aliases: { ...aliases } },
     sources: {},
     bindings: ["Could not register cmd+shift+c: already in use by another app"],
   });
@@ -210,10 +222,51 @@ test("interactive chord recorder captures shortcuts, cancels on Escape without c
     modules: {
       "bip-native": {
         "Bip.start": state(),
+        "Bip.refresh": () => state(),
+        "Bip.request": (req: Record<string, unknown>) => {
+          if (req.method === "commands.list") return scripts;
+          if (req.method === "commands.targets") {
+            return [
+              { id: "bip.toggle", label: "Toggle Bip Launcher", kind: "Command" },
+              { id: "clipboard.history", label: "Clipboard History", kind: "Command" },
+              ...scripts.map(s => ({ id: s.id, label: s.title, kind: "Script", icon: s.icon })),
+            ];
+          }
+          if (req.method === "commands.save") {
+            const title = String(req.title ?? "");
+            const slug = String(req.slug || title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""));
+            const next = {
+              id: `cmd:${slug}`,
+              slug,
+              title,
+              icon: (req.icon as string | null) ?? "terminal",
+              command: String(req.command ?? ""),
+              mode: String(req.mode ?? "silent"),
+              cwd: (req.cwd as string | null) ?? null,
+              arguments: Array.isArray(req.arguments) ? (req.arguments as string[]) : [],
+              showInSearch: req.showInSearch !== false,
+            };
+            scripts = [...scripts.filter(s => s.slug !== slug), next];
+            return next;
+          }
+          if (req.method === "commands.delete") {
+            const slug = String(req.slug ?? "");
+            scripts = scripts.filter(s => s.slug !== slug);
+            for (const [k, v] of Object.entries(hotkeys)) {
+              if (v === `cmd:${slug}`) delete hotkeys[k];
+            }
+            return null;
+          }
+          return null;
+        },
         "Bip.edit": (group: string, key: string, value: string | null) => {
           if (group === "hotkeys") {
             if (value === null) delete hotkeys[key];
             else hotkeys[key] = value;
+          }
+          if (group === "aliases") {
+            if (value === null) delete aliases[key];
+            else aliases[key] = value;
           }
           return state();
         },
@@ -227,23 +280,14 @@ test("interactive chord recorder captures shortcuts, cancels on Escape without c
   await app.waitFor("id:hotkey-conflicts");
   expect(app.texts()).toContain("Could not register cmd+shift+c: already in use by another app");
 
-  // Start recording and cancel with Escape: Settings window must stay open.
+  // Open + Shortcut picker, start recording and cancel with Escape: Settings window must stay open.
+  await app.press("id:hotkeys-new-shortcut");
+  await app.waitFor("id:record-shortcut");
   await app.press("id:record-shortcut");
   await app.waitFor("id:record-shortcut-capture");
   await app.keyboard.press("escape");
   await app.waitFor("id:record-shortcut");
   expect(app.windowIds()).toContain("settings");
-
-  // Record a chord via hardware key events and save it.
-  await app.press("id:record-shortcut");
-  await app.waitFor("id:record-shortcut-capture");
-  await app.keyboard.press("mod+shift+k");
-  await app.waitFor("id:record-shortcut-clear");
-  await app.clear("id:binding-target");
-  await app.type("id:binding-target", "clipboard.history");
-  await app.press("id:add-binding");
-  await app.waitFor("shift+cmd+k");
-  expect(hotkeys["shift+cmd+k"]).toBe("clipboard.history");
 
   // Clear button resets an unsaved recorded chord cleanly.
   await app.press("id:record-shortcut");
@@ -252,6 +296,30 @@ test("interactive chord recorder captures shortcuts, cancels on Escape without c
   await app.waitFor("id:record-shortcut-clear");
   await app.press("id:record-shortcut-clear");
   await app.waitUntil(() => !app.shows("id:record-shortcut-clear"));
+  await app.press("id:shortcut-picker-close");
+
+  // Create a custom shell command with hotkey + alias in one seamless flow via + Command.
+  await app.press("id:hotkeys-new-command");
+  await app.waitFor("id:command-editor");
+  await app.type("id:command-name", "Helium (MCP)");
+  await app.type("id:command-body", 'open -a "Helium" --args --remote-debugging-port=9222');
+  await app.press("id:command-hotkey");
+  await app.waitFor("id:command-hotkey-capture");
+  await app.keyboard.press("alt+2");
+  await app.type("id:command-alias", "hmcp");
+  await app.press("id:command-save");
+
+  await app.waitFor("id:hotkey-row-cmd:helium-mcp");
+  expect(hotkeys["alt+2"]).toBe("cmd:helium-mcp");
+  expect(aliases["cmd:helium-mcp"]).toBe("hmcp");
+  expect(app.texts()).toContain("Helium (MCP)");
+
+  // Delete the custom command cleanly with confirmation.
+  await app.press("id:delete-command-helium-mcp");
+  await app.waitFor("id:delete-command-confirm");
+  await app.press("id:delete-command-confirm");
+  await app.waitUntil(() => !app.shows("id:hotkey-row-cmd:helium-mcp"));
+  expect(hotkeys["alt+2"]).toBeUndefined();
 });
 
 test("first-run toggle-hotkey onboarding opens Keyboard Shortcuts and binds ⌘Space or custom chord", async () => {
@@ -694,7 +762,7 @@ test("Settings search filters and navigates panes, persists updates.mode, resets
     ["lid", "id:power-session-heading"],
     ["island", "id:enable-island"],
     ["switcher", "id:switcher-enabled"],
-    ["hotkey", "id:record-shortcut"],
+    ["hotkey", "id:hotkeys-pane"],
     ["update", "id:updates-mode-install"],
     ["discord", "id:mixer-allow-discord"],
   ] as const) {
@@ -734,6 +802,8 @@ test("Settings search filters and navigates panes, persists updates.mode, resets
   // Switching directly between two ChordRecorders keeps recording active, and switching tabs resets it so Esc closes Settings.
   await app.press("id:settings-hotkeys");
   await app.waitFor("id:onboarding-record");
+  await app.press("id:hotkeys-new-shortcut");
+  await app.waitFor("id:record-shortcut");
   await app.press("id:onboarding-record");
   await app.waitFor("id:onboarding-record-capture");
   await app.press("id:record-shortcut");

@@ -8,6 +8,7 @@
   "capabilities": {
     "application": true,
     "notifications": true,
+    "picker": true,
     "statusBar": true,
     "windows": { "levels": ["normal", "floating", "aboveDock", "screenSaver"], "overlay": true }
   },

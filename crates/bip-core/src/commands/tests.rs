@@ -145,6 +145,7 @@ fn passes_configuration_as_environment_data_and_rechecks_approved_bytes() {
         path: Path::new(&path),
         args: &[],
         env: &Value::Null,
+        cwd: None,
         approved: Some(b"different version"),
         timeout: Duration::from_secs(1),
     };
@@ -580,4 +581,72 @@ fn parses_valid_script_icons_and_rejects_unsafe_or_malformed_values() {
         Some("🚀")
     );
     assert_eq!(catalog.find("cmd:plain-script").unwrap().icon, None);
+}
+
+#[test]
+fn script_crud_saves_lists_runs_with_cwd_and_deletes_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let work = root.join("workspace");
+    fs::create_dir(&work).unwrap();
+    let canon_work = fs::canonicalize(&work).unwrap();
+
+    let saved = save_script(
+        root,
+        SaveScriptSpec {
+            slug: None,
+            title: "Helium (MCP)".into(),
+            icon: Some("globe".into()),
+            command: "pwd".into(),
+            mode: Some("output".into()),
+            cwd: Some(work.to_str().unwrap().into()),
+            arguments: vec![],
+            show_in_search: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(saved.slug, "helium-mcp");
+    assert_eq!(saved.id, "cmd:helium-mcp");
+    assert_eq!(saved.icon.as_deref(), Some("globe"));
+    assert_eq!(saved.mode, "output");
+
+    let listed = list_scripts(&Mac, root, &Settings::default());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].title, "Helium (MCP)");
+    assert_eq!(listed[0].command, "pwd");
+    assert_eq!(listed[0].cwd.as_deref(), work.to_str());
+
+    // Executing the saved script runs in the declared `# bip.cwd` directory.
+    let db = StateDb::open(&root.join("state.sqlite")).unwrap();
+    let settings = Settings::default();
+    let confirmations = Confirmations::default();
+    let ctx = context(root, &db, &settings, &confirmations);
+    let script_path = root.join("commands").join("helium-mcp");
+    let result = run(
+        &Mac,
+        ctx,
+        script_path.to_str().unwrap(),
+        &[],
+        None,
+        &mut |_| {},
+    )
+    .unwrap();
+    match result {
+        Outcome::Done { mode, output } => {
+            assert_eq!(mode, "output");
+            assert_eq!(
+                fs::canonicalize(output.trim()).unwrap(),
+                canon_work
+            );
+        }
+        other => panic!("expected Done, got {other:?}"),
+    }
+
+    // Invalid slugs and traversal attempts are rejected.
+    assert!(delete_script(root, "../escape").is_err());
+    assert!(delete_script(root, ".hidden").is_err());
+
+    // Valid delete removes the command cleanly.
+    delete_script(root, "helium-mcp").unwrap();
+    assert!(list_scripts(&Mac, root, &Settings::default()).is_empty());
 }

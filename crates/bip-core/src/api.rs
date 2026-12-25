@@ -133,6 +133,17 @@ enum Request {
         #[serde(default)]
         paste: bool,
     },
+    #[serde(rename = "commands.list")]
+    CommandsList {},
+    #[serde(rename = "commands.targets")]
+    CommandsTargets {},
+    #[serde(rename = "commands.save")]
+    CommandsSave {
+        #[serde(flatten)]
+        spec: crate::commands::SaveScriptSpec,
+    },
+    #[serde(rename = "commands.delete")]
+    CommandsDelete { slug: String },
     #[serde(rename = "updates.status")]
     UpdatesStatus {},
     #[serde(rename = "updates.check")]
@@ -271,6 +282,70 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
             Request::CalcRates { force } => k.refresh_rates(force)?,
             Request::ClipboardWrite { text, paste } => {
                 return Ok(json!(k.write_text(text, paste)?));
+            }
+            Request::CommandsList {} => {
+                let settings = k.current_settings();
+                let list = crate::commands::list_scripts(&k.platform, &k.config, &settings);
+                return Ok(json!(list));
+            }
+            Request::CommandsTargets {} => {
+                let targets = k
+                    .catalog
+                    .read()
+                    .map_err(|_| "Catalog unavailable")?
+                    .bindable_targets();
+                return Ok(json!(targets));
+            }
+            Request::CommandsSave { spec } => {
+                let show_in_search = spec.show_in_search;
+                let saved = crate::commands::save_script(&k.config, spec)?;
+                let scripts = crate::commands::rows(&k.platform, &k.config);
+                {
+                    let mut catalog = k.catalog.write().map_err(|_| "Catalog unavailable")?;
+                    let hidden_val = if show_in_search {
+                        Value::Null
+                    } else {
+                        Value::Bool(true)
+                    };
+                    if let Ok(cfg) = catalog.write_setting("hidden", &saved.id, hidden_val) {
+                        let _ = catalog.apply(&cfg, scripts);
+                    } else {
+                        catalog.replace_scripts(scripts);
+                    }
+                }
+                k.emit(Event::Config);
+                return Ok(json!(saved));
+            }
+            Request::CommandsDelete { slug } => {
+                crate::commands::delete_script(&k.config, &slug)?;
+                let cmd_id = format!("cmd:{slug}");
+                let scripts = crate::commands::rows(&k.platform, &k.config);
+                {
+                    let mut catalog = k.catalog.write().map_err(|_| "Catalog unavailable")?;
+                    let stale_hotkeys: Vec<String> = catalog
+                        .settings
+                        .hotkeys
+                        .iter()
+                        .filter(|(_, target)| target.as_str() == cmd_id)
+                        .map(|(chord, _)| chord.clone())
+                        .collect();
+                    for chord in stale_hotkeys {
+                        let _ = catalog.write_setting("hotkeys", &chord, Value::Null);
+                    }
+                    if catalog.settings.aliases.contains_key(&cmd_id) {
+                        let _ = catalog.write_setting("aliases", &cmd_id, Value::Null);
+                    }
+                    if catalog.settings.hidden.contains_key(&cmd_id) {
+                        let _ = catalog.write_setting("hidden", &cmd_id, Value::Null);
+                    }
+                    if let Ok(cfg) = catalog.config() {
+                        let _ = catalog.apply(&cfg, scripts);
+                    } else {
+                        catalog.replace_scripts(scripts);
+                    }
+                }
+                k.emit(Event::Config);
+                return Ok(Value::Null);
             }
             Request::UpdatesStatus {} => {
                 let manager = crate::updater::for_data(&k.data);

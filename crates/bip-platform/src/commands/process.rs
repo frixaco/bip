@@ -16,6 +16,7 @@ use std::{
 };
 
 type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, i32) -> i32;
+type AddChdir = unsafe extern "C" fn(*mut libc::posix_spawn_file_actions_t, *const c_char) -> i32;
 
 pub(super) fn disclaim() -> Option<Disclaim> {
     // SAFETY: the private libSystem function takes the address of the spawn
@@ -24,6 +25,15 @@ pub(super) fn disclaim() -> Option<Disclaim> {
         let name = c"responsibility_spawnattrs_setdisclaim";
         let symbol = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
         (!symbol.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, Disclaim>(symbol))
+    }
+}
+
+fn add_chdir() -> Option<AddChdir> {
+    // SAFETY: macOS 10.15+ libSystem exports posix_spawn_file_actions_addchdir_np.
+    unsafe {
+        let name = c"posix_spawn_file_actions_addchdir_np";
+        let symbol = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
+        (!symbol.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, AddChdir>(symbol))
     }
 }
 
@@ -92,6 +102,10 @@ fn spawn(script: &Script<'_>, stdout: i32, stderr: i32) -> io::Result<Child> {
         .map(CString::new)
         .collect::<Result<Vec<_>, _>>()?;
     let env = environment(script.env)?;
+    let cwd_cstr = script
+        .cwd
+        .map(|dir| CString::new(dir.as_os_str().as_encoded_bytes()))
+        .transpose()?;
     let argv = pointers(&args);
     let envp = pointers(&env);
     // A file can change during approval persistence. Recheck after that I/O,
@@ -138,6 +152,11 @@ fn spawn(script: &Script<'_>, stdout: i32, stderr: i32) -> io::Result<Child> {
             checked(libc::posix_spawn_file_actions_adddup2(
                 &mut files, stderr, 2,
             ))?;
+            if let Some(ref dir) = cwd_cstr
+                && let Some(chdir) = add_chdir()
+            {
+                checked(chdir(&mut files, dir.as_ptr()))?;
+            }
             checked(libc::posix_spawn(
                 &mut pid,
                 argv[0],

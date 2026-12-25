@@ -37,6 +37,7 @@ pub struct Script<'a> {
     pub path: &'a Path,
     pub args: &'a [String],
     pub env: &'a serde_json::Value,
+    pub cwd: Option<&'a Path>,
     /// Only this exact file content is cleared to use the launcher's permissions.
     pub approved: Option<&'a [u8]>,
     pub timeout: Duration,

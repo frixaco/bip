@@ -440,12 +440,15 @@ A script command is an executable in `commands/` with a comment header. Your cur
 ```sh
 #!/bin/sh
 # bip.title = Helium (MCP)
-# bip.icon  = network
+# bip.icon  = globe
 # bip.mode  = silent          # silent | hud | output
+# bip.cwd   = ~               # optional working folder; defaults to home folder
 open -a Helium --args --remote-debugging-port=9222
 ```
 
-Up to three `# bip.argument = Label` lines ask for nonempty positional arguments, in order. Bip passes each answer as one argument, without shell interpolation. `# bip.timeout = 30s` is the default, in whole seconds from 1 to 3600. `silent` closes the palette, `hud` shows the final line for two seconds without taking focus, and `output` streams stdout into a dismissible view. Dismissing the view lets the command finish in the background. A failure shows the exit status and stderr.
+Up to three `# bip.argument = Label` lines ask for nonempty positional arguments, in order. Bip passes each answer as one argument, without shell interpolation. `# bip.cwd = <path>` sets the command's starting folder (expanding `~`, defaulting to your home folder when omitted). `# bip.timeout = 30s` is the default, in whole seconds from 1 to 3600. `silent` closes the palette, `hud` shows the final line for two seconds without taking focus, and `output` streams stdout into a dismissible view. Dismissing the view lets the command finish in the background. A failure shows the exit status and stderr.
+
+You never have to create scripts or touch `config.toml` by hand: **Settings → Hotkeys** provides **+ Command** (a dedicated Command Editor with name & icon picker, multiline command, inline shortcut recorder, optional alias, `Run In` folder picker, output mode, up to three arguments, and `Show in root search`) and **+ Shortcut** (a searchable picker across installed apps, custom commands, built-in tools, and extensions). Both write the underlying executable script (`0755`) in `commands/` and `[hotkeys]`/`[aliases]`/`[hidden]` entries via the unified `commands.*` kernel API (`commands.list`, `commands.save`, `commands.delete`, `commands.targets`), rescanning the catalog immediately.
 
 On macOS a script runs without bip's own permissions, such as Full Disk Access. A script that needs them adds the header `# bip.inherit_permissions = true`. Bip asks once before the first such run and again when the file changes.
 
@@ -590,7 +593,7 @@ The third spike measures fff on your real home folder: index time, resident memo
 
 Every global binding is one line in `[hotkeys]`. The right-hand side names what runs: `bip.toggle`, `app:<bundle id>`, `cmd:<script>`, `ext:<extension>/<command>`, or the id of any palette command, such as `clipboard.history` or `cleaning.start`. The example in the configuration section is your four current Tinycast bindings, read from its preferences on this Mac: ⌘Space for the palette, ⇧⌘C for clipboard history, ⌥1 for Rex and ⌥2 for your Helium command.
 
-Bip ships with no keys of its own, as Tinycast does. The first run asks for the one that opens the palette. Any other row gets a key from ⌘K, which records it, warns when another binding has it, and writes the line into this table.
+Bip ships with no keys of its own, as Tinycast does. The first run asks for the one that opens the palette. Any other row gets a key either from ⌘K or directly in **Settings → Hotkeys** (inline click-to-record hotkey pills, inline aliases, searchable **+ Shortcut** target picker, and **+ Command** editor), which records the chord, warns when another binding has it, and writes the line into this table.
 
 An app hotkey does what Tinycast's does. Its source states the rule in one comment: "Focus the app if it isn't frontmost, hide it if it is, launch it if it isn't running." Bringing the app forward goes through the same call as a Dock click, so a hidden app unhides and an app with no windows opens one. It does not cycle windows. `bip.toggle` opens the palette on the display under the pointer, which is Tinycast's default. Wayland does not tell a program where the pointer is, so on Linux it opens on the display the compositor reports as focused. Quickshell has that for Hyprland as `Hyprland.focusedMonitor`; M6 settles the other compositors.
 

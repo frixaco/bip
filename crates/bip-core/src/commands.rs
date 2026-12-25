@@ -5,9 +5,9 @@ use bip_platform::commands::{Commands, OpenWith, SYSTEM_ACTIONS, Script};
 use rusqlite::OptionalExtension;
 use serde_json::json;
 use std::{
-    fs,
+    env, fs,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -22,6 +22,7 @@ struct Header {
     title: String,
     icon: Option<String>,
     mode: &'static str,
+    cwd: Option<String>,
     arguments: Vec<String>,
     inherit: bool,
     timeout: Duration,
@@ -105,6 +106,7 @@ fn header(bytes: &[u8], script_dir: Option<&Path>) -> Option<Header> {
         title: String::new(),
         icon: None,
         mode: "silent",
+        cwd: None,
         arguments: vec![],
         inherit: false,
         timeout: Duration::from_secs(30),
@@ -141,6 +143,13 @@ fn header(bytes: &[u8], script_dir: Option<&Path>) -> Option<Header> {
         match name {
             "title" => h.title = value.trim().into(),
             "icon" => h.icon = Some(validate_icon(scalar, script_dir)?),
+            "cwd" => {
+                let raw = value.trim();
+                if raw.contains('\0') || raw.contains('\n') || raw.contains('\r') {
+                    return None;
+                }
+                h.cwd = Some(raw.into());
+            }
             "argument" if h.arguments.len() < 3 => h.arguments.push(value.trim().into()),
             "argument" => return None,
             "mode" => {
@@ -439,10 +448,12 @@ pub fn run(
         return Err("Script changed; try again".into());
     }
     let env = json!(context.settings.env);
+    let resolved_cwd = resolve_cwd(h.cwd.as_deref());
     let script = Script {
         path,
         args,
         env: &env,
+        cwd: resolved_cwd.as_deref(),
         approved: (h.inherit || fallback).then_some(&bytes),
         timeout: h.timeout,
     };
@@ -532,4 +543,283 @@ pub fn open_with(
         }
         _ => Err("Choose one application".into()),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptRecord {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub icon: Option<String>,
+    pub command: String,
+    pub mode: String,
+    pub cwd: Option<String>,
+    pub arguments: Vec<String>,
+    pub show_in_search: bool,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveScriptSpec {
+    #[serde(default)]
+    pub slug: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<String>,
+    #[serde(default = "default_show_in_search")]
+    pub show_in_search: bool,
+}
+
+fn default_show_in_search() -> bool {
+    true
+}
+
+fn resolve_cwd(raw: Option<&str>) -> Option<PathBuf> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
+    let candidate = match trimmed {
+        None => env::home_dir()?,
+        Some("~") => env::home_dir()?,
+        Some(rest) if rest.starts_with("~/") => env::home_dir()?.join(&rest[2..]),
+        Some(path) => PathBuf::from(path),
+    };
+    candidate.is_dir().then_some(candidate)
+}
+
+fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && !slug.starts_with('.')
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+fn slugify(title: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        "command".into()
+    } else {
+        trimmed
+    }
+}
+
+fn extract_body(bytes: &[u8]) -> String {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return String::new();
+    };
+    let mut lines = text.lines().peekable();
+    // Skip leading shebang, blank lines, and `# bip.*` metadata lines.
+    while let Some(&raw) = lines.peek() {
+        let trimmed = raw.trim_start();
+        if trimmed.is_empty()
+            || trimmed.starts_with("#!")
+            || trimmed
+                .strip_prefix('#')
+                .is_some_and(|c| c.trim_start().starts_with("bip."))
+        {
+            lines.next();
+        } else {
+            break;
+        }
+    }
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+pub fn list_scripts(
+    platform: &impl Commands,
+    config_dir: &Path,
+    settings: &Settings,
+) -> Vec<ScriptRecord> {
+    let Ok(directory) = std::path::absolute(config_dir.join("commands")) else {
+        return vec![];
+    };
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return vec![];
+    };
+    let mut out: Vec<ScriptRecord> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let slug = path.file_name()?.to_str()?.to_owned();
+            if slug.starts_with('.') {
+                return None;
+            }
+            let mut bytes = vec![];
+            platform
+                .executable(&path)
+                .ok()?
+                .take(65536)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            let parsed = header(&bytes, Some(&directory))?;
+            let id = format!("cmd:{slug}");
+            let show_in_search = !settings.hidden.get(&id).copied().unwrap_or(false);
+            Some(ScriptRecord {
+                id,
+                slug,
+                title: parsed.title,
+                icon: parsed.icon,
+                command: extract_body(&bytes),
+                mode: parsed.mode.to_owned(),
+                cwd: parsed.cwd,
+                arguments: parsed.arguments,
+                show_in_search,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    out
+}
+
+pub fn save_script(config_dir: &Path, spec: SaveScriptSpec) -> Result<ScriptRecord, String> {
+    let title = spec.title.trim();
+    if title.is_empty() || title.contains('\n') || title.contains('\r') {
+        return Err("Enter a single-line command name".into());
+    }
+    let command = spec.command.trim();
+    if command.is_empty() || command.contains('\0') {
+        return Err("Enter a shell command to run".into());
+    }
+    let mode = match spec.mode.as_deref().unwrap_or("silent").trim() {
+        "silent" | "" => "silent",
+        "hud" => "hud",
+        "output" => "output",
+        other => return Err(format!("Unsupported output mode: {other}")),
+    };
+    let cwd = spec
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if cwd
+        .as_deref()
+        .is_some_and(|c| c.contains('\0') || c.contains('\n') || c.contains('\r'))
+    {
+        return Err("Invalid working directory".into());
+    }
+    let arguments: Vec<String> = spec
+        .arguments
+        .into_iter()
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty())
+        .collect();
+    if arguments.len() > 3 {
+        return Err("Commands support at most three arguments".into());
+    }
+    if arguments.iter().any(|a| a.contains('\n') || a.contains('\r')) {
+        return Err("Argument names must be single-line".into());
+    }
+
+    let directory =
+        std::path::absolute(config_dir.join("commands")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+
+    let icon = match spec.icon.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(validate_icon(raw, Some(&directory)).ok_or("Invalid icon name")?),
+        None => None,
+    };
+
+    let slug = match spec.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(existing) => {
+            if !valid_slug(existing) {
+                return Err("Invalid command identifier".into());
+            }
+            existing.to_owned()
+        }
+        None => {
+            let base = slugify(title);
+            let mut candidate = base.clone();
+            let mut suffix = 2usize;
+            while directory.join(&candidate).exists() {
+                candidate = format!("{base}-{suffix}");
+                suffix += 1;
+            }
+            candidate
+        }
+    };
+
+    let target = directory.join(&slug);
+    if let Ok(meta) = fs::symlink_metadata(&target)
+        && meta.file_type().is_symlink()
+    {
+        return Err("Refusing to overwrite symlinked command file".into());
+    }
+
+    let mut content = String::from("#!/bin/sh\n");
+    content.push_str(&format!("# bip.title = {title}\n"));
+    content.push_str(&format!("# bip.mode = {mode}\n"));
+    if let Some(ref ic) = icon {
+        content.push_str(&format!("# bip.icon = {ic}\n"));
+    }
+    if let Some(ref dir) = cwd {
+        content.push_str(&format!("# bip.cwd = {dir}\n"));
+    }
+    for arg in &arguments {
+        content.push_str(&format!("# bip.argument = {arg}\n"));
+    }
+    content.push('\n');
+    content.push_str(command);
+    content.push('\n');
+
+    let tmp = directory.join(format!(".{slug}.tmp"));
+    fs::write(&tmp, content.as_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp, &target).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+
+    Ok(ScriptRecord {
+        id: format!("cmd:{slug}"),
+        slug,
+        title: title.to_owned(),
+        icon,
+        command: command.to_owned(),
+        mode: mode.to_owned(),
+        cwd,
+        arguments,
+        show_in_search: spec.show_in_search,
+    })
+}
+
+pub fn delete_script(config_dir: &Path, slug: &str) -> Result<(), String> {
+    if !valid_slug(slug) {
+        return Err("Invalid command identifier".into());
+    }
+    let directory =
+        std::path::absolute(config_dir.join("commands")).map_err(|e| e.to_string())?;
+    let target = directory.join(slug);
+    let meta = fs::symlink_metadata(&target).map_err(|_| "Command not found".to_owned())?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("Refusing to delete non-regular command file".into());
+    }
+    fs::remove_file(&target).map_err(|e| e.to_string())
 }
