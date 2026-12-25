@@ -1,6 +1,8 @@
 import { Image, Text, View, keymap, resource, signal, type JSX } from "nsh";
 import { Button, Command, type CommandProps, type CommandRef } from "nsh/base";
-import { actionRow, compactRow, row, searchBar, searchText } from "./tokens";
+import { profile } from "../state/profile";
+import { frosted, windowMaterial } from "./glass";
+import { actionRow, compactRow, row, searchBar, searchText, sectionHeader } from "./tokens";
 
 export type { CommandRef };
 
@@ -23,8 +25,12 @@ function ItemIcon(p: { id: string; kind: string; loadIcon?: (id: string) => Prom
   </If>;
 }
 
-export function Surface(p: { children: JSX.Element }) {
-  return <View class="flex-1 overflow-hidden bg-background border border-border">{p.children}</View>;
+export function Surface(p: { focused?: boolean; opaque?: boolean; children: JSX.Element }) {
+  if (p.opaque) {
+    return <View class="flex-1 overflow-hidden bg-background border border-border rounded-[18px]">{p.children}</View>;
+  }
+  return <View style={windowMaterial(p.focused ?? true, !!profile()?.reduceTransparency)}
+    class="flex-1 overflow-hidden border border-border rounded-[22px]">{p.children}</View>;
 }
 
 export function Results(p: CommandProps & { loadIcon?: (id: string) => Promise<string | null> }) {
@@ -32,7 +38,7 @@ export function Results(p: CommandProps & { loadIcon?: (id: string) => Promise<s
     testID="palette" accessibilityLabel="Bip results" searchAccessibilityLabel={p.placeholder} class="flex-1"
     searchBarClass={searchBar} searchClass={searchText}
     listClass="flex-1 px-2 py-1" itemClass={p.itemClass ?? (!p.query ? compactRow : row)}
-    groupClass="h-6 justify-center px-2 text-[11px] text-muted-foreground"
+    groupClass={sectionHeader}
     empty={p.empty ?? <View class="pt-16 items-center">
       <Text class="text-[14px] text-muted-foreground">No results</Text>
     </View>}
@@ -97,7 +103,8 @@ export function ActionPanel(p: { items: CommandProps["items"]; close: () => void
       ref={ref => field = ref} query={query()} onQueryChange={e => query.set(e.query)}
       accessibilityLabel={p.apps ? "Open With" : "Actions"} searchAccessibilityLabel={search}
       onSelect={({ id }) => p.run(id)} onCancel={p.close}
-      class="absolute right-2 bottom-11 w-[280px] border border-border bg-popover"
+      style={frosted()}
+      class="absolute right-3 bottom-12 w-[248px] rounded-[14px] border border-border overflow-hidden"
       searchBarClass="flex-row h-9 px-2 gap-2 items-center border-b border-border"
       searchPrefix={p.apps ? <Button testID="back-to-actions" accessibilityLabel="Back to actions" onPress={p.close}
         class="px-1.5 h-6 items-center justify-center border border-border"><Text class="text-[12px] text-foreground">←</Text></Button> : undefined}

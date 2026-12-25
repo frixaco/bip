@@ -2,10 +2,12 @@
 //! consumers; an empty profile must not index `~` unexpectedly.
 mod schema;
 mod settings;
+pub mod theme;
 mod watch;
 
 pub use schema::{parse_bytes, parse_duration_ms, schema};
 pub use settings::*;
+pub use theme::{ThemeOverrides, load_theme, merge_theme};
 
 use std::{
     collections::HashMap,

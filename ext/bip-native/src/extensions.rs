@@ -218,9 +218,10 @@ async fn watch(
         let (snapshot, change) = blocking(move || {
             let source = manifest::root()
                 .and_then(|root| manifest::source(&root, &scope, &action, &surface));
-            let snapshot = (current.revision, source);
+            let theme = runtime::merged_theme_json();
+            let snapshot = (current.revision, theme, source);
             let change = (previous.as_ref() != Some(&snapshot)).then(|| {
-                let (modules, access) = snapshot.1.as_ref().map_err(Clone::clone)?;
+                let (modules, access) = snapshot.2.as_ref().map_err(Clone::clone)?;
                 let mut js = runtime::compile(modules, access)?;
                 js["name"] = scope.into();
                 js["revision"] = current.revision.into();

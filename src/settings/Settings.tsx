@@ -4,6 +4,7 @@ import { Bip } from "bip-native";
 import { message, profile, refresh, section } from "../state/profile";
 import { Surface } from "../ui";
 import { Control } from "../ui/Controls";
+import { settingsSize } from "../ui/tokens";
 import { Bindings } from "./Bindings";
 import { ClipboardSettings, Files, General } from "./General";
 import { KeepAwake } from "./KeepAwake";
@@ -21,7 +22,7 @@ export function Settings() {
   keymap.bind("mod+w", () => section.set(""), { when: "always" });
   let pane: ScrollRef | undefined;
   effect(() => { if (section()) pane?.scrollTo({ y: 0, animated: false }); });
-  return <Surface><View class="flex-1 flex-row" desktop={{ windowDrag: true }}>
+  return <Surface opaque><View class="flex-1 flex-row" desktop={{ windowDrag: true }}>
     <View class="w-[168px] p-2 border-r border-border gap-1">
       <Text class="px-2 pb-2 text-[14px] text-foreground">Bip Settings</Text>
       <Each of={Object.keys(sections)}>{id => <Control wide id={`settings-${id()}`} label={sections[id()]} selected={section() === id()} press={() => section.set(id())} />}</Each>
@@ -53,8 +54,8 @@ export function Settings() {
 export function SettingsWindow(p: { close: () => void }) {
   return <Window id="settings" title="Bip Settings" kind="normal" open={!!section()} onOpenChange={e => { if (!e.open) p.close(); }}
     onFocusChange={({ focused }) => { if (focused && (section() === "switcher" || (section() === "island" && values()?.island?.media_keys))) void refresh("accessibility"); }}
-    defaultSize={{ width: 672, height: 418 }} defaultPosition="center" restoreBounds closeOnEscape
-    resizable={false} maximizable={false} frame="none">
+    defaultSize={settingsSize} defaultPosition="center" restoreBounds closeOnEscape
+    resizable={false} maximizable={false} frame="none" transparent>
     <Settings />
   </Window>;
 }

@@ -421,7 +421,7 @@ Bip reloads configuration when a file changes. It parses the whole set, validate
 
 Machine state never enters this folder. Clipboard history, usage ranking, the file index, extension storage and logs live in the OS data directory (`~/Library/Application Support/com.frixaco.bip`, `%LOCALAPPDATA%\bip`, `$XDG_STATE_HOME/bip`), and secrets live in the OS keychain. Each store carries a schema version and migrates forward at launch. Setting up a new machine is cloning your dotfiles and launching bip. `bip config check` validates the files from a terminal or CI, and `bip config schema` prints a JSON Schema for editor completion.
 
-Bip reads `~/.config/bip` and leaves the launcher shortcut customizable in `[hotkeys]` (for example, `"cmd+space" = "bip.toggle"`). `[aliases]` maps row ids to strings, `[hidden]` and `[favorites]` map them to booleans, and `[quicklinks]` maps site shortcuts to URL templates. These tables default to empty overrides. `clipboard.enabled` and `island.enabled` are booleans, both off until you opt in, so starting Bip alongside your existing utilities starts neither a clipboard recorder nor a second notch panel. `files.roots` starts empty until you choose Home or add a folder. The default widget row splits its twelve columns between AI limits and playback. A provider without access shows its connection state, never a made-up value.
+Bip reads `~/.config/bip` and leaves the launcher shortcut customizable in `[hotkeys]` (for example, `"cmd+space" = "bip.toggle"`). `[aliases]` maps row ids to strings, `[hidden]` and `[favorites]` map them to booleans, and `[quicklinks]` maps site shortcuts to URL templates. These tables default to empty overrides. `clipboard.enabled` and `island.enabled` are booleans, both off until you opt in, so starting Bip alongside your existing utilities starts neither a clipboard recorder nor a second notch panel. `files.roots` starts empty until you choose Home or add a folder. The default widget row pairs AI limits (remaining rings) with an interactive Keep Awake card. A provider without access shows its connection state, never a made-up value.
 
 `launcher.favorite_order` is an array of row ids. It defaults to empty, which leaves favorites in file order. Moving a favorite writes the order without moving settings between files. `launcher.usage` is a boolean, off until you enable the AI limits card's local provider connections. An empty URL disables a built-in quicklink.
 
@@ -431,7 +431,7 @@ Bip reads `~/.config/bip` and leaves the launcher shortcut customizable in `[hot
 
 ## The palette is a full window, and ⌘K lists what you can do with a row
 
-The palette opens at its full size, with your cards, favorites and suggestions under the search field. It is centered, with its top edge 18% of the way down the usable part of the display, where Tinycast puts it, and it does not move or resize while you type.
+The palette opens at its fixed full size (`748×476`) centered horizontally with its top edge 18% of the way down the usable part of the display, and it does not move or resize while you type. Under the search bar sits a 5-tab **lens strip** (`All`, `Clipboard`, `Mixer`, `Files`, `Servers`, switched with `Tab`/`⇧Tab` or click), followed by the central content area (widgets, generic Pinned items, and Recent items on `All`, or the active lens view). There is no bulky bottom footer bar; a single subtle **`?`** button at bottom-right opens the keyboard shortcuts reference so central content expands vertically.
 
 | Moment | What happens |
 | --- | --- |
@@ -444,9 +444,9 @@ Web search is therefore something you ask for. A site shortcut is a short word f
 
 The **Search the Web** command takes any text and opens Google in your browser. `with` under `[web_search]` changes that. You can pick Claude or ChatGPT independently of the AI limits card. The command opens a new chat with your text filled in. Claude documents its link, `claude://claude.ai/new?q=`, which fills in the prompt and does not send it. The ChatGPT link, `https://chatgpt.com/?q=`, is not documented and may stop working.
 
-### ⌘K shows every action, with Raycast's keys
+### ⌘K shows every action cleanly, with icons for common ones
 
-⌘K opens a panel at the palette's bottom right corner with every action for the selected row. It has its own search field, shows each action's key, and opens submenus such as Open With in place. ⌘K again closes it, and Esc leaves a submenu before it closes the panel. The keys also work while the panel is closed.
+⌘K opens a compact popover at the palette's bottom right corner with every action for the selected row. It has its own search field, opens submenus such as Open With in place, and keeps rows clean by **omitting inline shortcut badges** inside the menu (keyboard shortcuts still work while the panel is closed and are listed under `?`). Common and important actions carry semantic icons, and destructive actions (such as `Uninstall`, `Clear History`, or `Delete`) sit at the bottom in red text with a red trash icon. ⌘K again closes it, and Esc leaves a submenu before it closes the panel.
 
 The actions are the ones Raycast and Tinycast offer. Where the reference apps disagree on a key, bip follows Raycast, then Tinycast, then Vorssaint.
 
@@ -470,9 +470,9 @@ Uninstall and delete all ask first. Uninstall moves the app to the Trash and lea
 
 The kernel sends a row's actions along with the row, so Quickshell shows the same panel on Linux. The panel arrives in M1, and each kind of row brings its actions in the milestone that brings the row. Letter keys follow the current keyboard's Latin layout, so ⌘K works with the Russian layout on.
 
-### Cards are buttons, in one row or two
+### Cards are interactive widgets in one row or two
 
-Cards sit under the empty search field and disappear with the first character you type. Yours are AI limits, keep awake and now playing, and any extension can add more. Every card has the same height and you choose its width, which is how Tinycast does it: its row is 64 pt high and is divided into twelfths. A row holds up to four cards that together fill it: one full width, two as 6+6, 4+8 or 3+9, three as 4+4+4 or 3+3+6 in any order, or four of 3. Bip shows one row unless you add a second.
+Cards sit under the lens strip when the search field is empty and disappear with the first character you type. The default pair is **AI Limits Remaining** and **Keep Awake**, and any extension can add more. Every card shares the row height (`76 pt` in the V5 layout) on a 12-column grid (up to four cards per row, one row by default unless you add a second).
 
 You can press a card or a part of it with the pointer. From the keyboard, ↑ from the first result selects the cards, the arrow keys move between them, and Enter presses the selected one.
 
@@ -480,9 +480,9 @@ You can press a card or a part of it with the pointer. From the keyboard, ↑ fr
 
 | Card | What it shows | What a press does |
 | --- | --- | --- |
-| Keep awake | off, or the time left | the whole card is one switch: it starts a session with your default settings, or stops the running one, and animates between the two |
-| AI limits | Codex and Antigravity side by side, with one ring per limit and its next reset when available | a ring opens that provider's website; `⌘1` opens Codex and `⌘2` opens Antigravity |
-| Now playing | cover, title and artist | play or pause, previous and next; elsewhere on the card it opens the app that is playing |
+| AI limits | Codex and Antigravity side by side, with circular gauges showing **% remaining**, reset countdown, and weekly remaining | clicking a ring opens that provider's website; `⌘1` opens Codex and `⌘2` opens Antigravity |
+| Keep awake | toggle switch, active countdown, duration chips (`30m`, `1h`, `2h`, `4h`, `∞`), and `+30m` extend chip | toggles the session or sets/extends its duration directly from the card |
+| Now playing (optional) | cover, title and artist | play or pause, previous and next; elsewhere on the card it opens the app that is playing |
 
 Animations follow the system's Reduce Motion setting. A card's engine runs only while the card is on screen, so three cards cost three engines while the palette is open. The first spike measures that.
 
@@ -550,7 +550,7 @@ Tinycast has the better index for a whole disk, and fff's README says "FFF is sc
 3. Linux watch limits. fff registers one inotify watch per directory. Bip compares the directory count with the system limit and falls back to periodic rescans.
 4. A launcher re-rank. Bip adds a location and file-kind prior on top of fff's score, and merges results when several roots are indexed.
 
-Bip looks in your home folder, and `roots` under `[files]` adds other folders or drives. Enter shows a file in Finder and ⌘Enter opens it. `enter = "open"` swaps the two. **Search Files** opens the results in a view of their own, with a preview that gives name, place, kind, size and dates.
+Bip looks in your home folder, and `roots` under `[files]` adds other folders or drives. Enter shows a file in Finder and ⌘Enter opens it. `enter = "open"` swaps the two. The **Files** lens (and **Search Files**) uses a **64% wide results list** (so long filenames and deep paths fit cleanly, with file sizes right-aligned) beside a **36% compact preview rail** showing a snippet/thumbnail, `Kind`, `Modified`, and a single **`Quick Look`** button (`⌘Y`), with a clear `In: <root> ▾` scope picker in the search bar.
 
 The third spike measures fff on your real home folder: index time, resident memory and 95th-percentile query time at your actual file count. Nobody has published those numbers for a home folder. Index time and memory have no limit for now, so you choose from the numbers. If you choose against fff, bip builds a compact name index in Tinycast's style with the same fuzzy matcher (`neo_frizbee`), which keeps the ranking and the trait unchanged.
 
@@ -742,7 +742,7 @@ Bip takes over FinderTab's job and goes further. Every ⌘Tab opens bip's switch
 
 `window_pictures = false` shows icons only, and `hide_apps_without_windows` takes `all`, `finder` or `none`. With pictures off and `none`, bip installs nothing and macOS's own switcher runs. With pictures off and `finder`, bip does what FinderTab does today: it steps in only when Finder has nothing but the desktop.
 
-The keys stay FinderTab's: Tab and ⇧Tab or the arrow keys to move, Return or releasing ⌘ to switch, Escape to cancel, H to hide and Q to quit the selected app, and a click to pick. Clicking one picture goes to that window. The panel keeps its glass look and its ordering by most recent use. While another app holds Secure Input, bip gives ⌘Tab back to macOS, because an event tap sees no keys then.
+The switcher uses zero chrome: a floating Liquid Glass tray containing only the live window picture cards (with app icon, app name, window title, and an amber focus rim)—no top header bar, no bottom bar, no app counts, and no shortcut legends. Keys stay minimal: `⌘Tab` / `⇧⌘Tab` or arrow keys to move, releasing `⌘` or pressing Return to switch, Escape to cancel, and clicking a picture to focus that window. The panel keeps its glass look and ordering by most recent use. While another app holds Secure Input, bip gives ⌘Tab back to macOS, because an event tap sees no keys then.
 
 The fourth spike chose a session event tap and ScreenCaptureKit on macOS 27.3.1. The native shortcut stayed enabled across ten physical presses and worked on the first press after a forced exit. The public capture API showed all four test windows, including one on another Space. How often macOS repeats its consent prompt remains unknown.
 
@@ -762,26 +762,21 @@ During that quarter second the trackpad builds up to the opening: three light ti
 
 An activity is temporary: a build, an agent thread, a keep-awake session. A module is a small widget that stays. Neither widens the closed island. Even volume and brightness notices appear only inside the open panel. Displays without a notch show a small unlabeled handle during activity. The accessibility hint summarizes up to two items, prioritizing requests over progress and progress over ambient information.
 
-This is what you chose for it:
+This is the locked expanded layout (**2 rows, 3 tiles** inside a solid pure-black `620 pt` island, plus a clean top bar with `Awake · <remaining>` and a subtle settings gear icon):
 
-| Shows | Comes from | Milestone |
-| --- | --- | --- |
-| Agent threads: how many are working, which one just finished, which one waits for approval | Amp extension | M3 |
-| AI subscription limits and reset times; summarized when a limit passes 80% or resets | AI Usage extension | M3 |
-| Progress and result of a script or command | script commands, `bip island push` | M3 |
-| Dev servers and background processes you run, in the expanded view | kernel | M3 |
-| A short confirmation when something is copied | kernel | M3 |
-| Keep-awake session and time left, marked when the lid may close | kernel | M4 |
-| Apps playing audio, with sliders when expanded | kernel | M4 |
-| Now playing, with controls | kernel, through a private macOS service | M4 |
-| A shelf that holds files you drag onto the notch | kernel | M4 |
-| Volume and brightness, in place of the system's own display | kernel; needs an event tap and private calls | M4 |
+| Surface / Tile | Shows | Comes from | Milestone |
+| --- | --- | --- | --- |
+| Top bar (right) | Keep-awake countdown (`Awake · 1h 42m`) and subtle settings gear | kernel | M4 |
+| Row 1, Left (50%) | **AI Limits Remaining**: circular gauges of remaining % for Codex and Antigravity, plus weekly remaining & reset dates | AI Usage extension | M3 |
+| Row 1, Right (50%) | **Servers**: compact scrollable list of running dev servers and watched processes with port numbers | kernel | M3 |
+| Row 2, Full width (100%) | **File Shelf**: horizontally scrollable file chips (drag any single file out to remove it from the stack) plus a dedicated **`Drag All (N)`** stack handle. Dragging files over the closed notch shows an expanding black/amber drop halo (`Drop N files to shelf`) | kernel + native drag source | M4 |
+| Transient HUD (inside island) | Volume & brightness sliders in place of macOS's own HUD, and short clipboard copy / script progress notices | kernel / `bip island push` | M3, M4 |
 
-A finished agent stays for 5 seconds. One that waits for your approval stays until you answer it. Each line in the table has a switch under `[island]`.
+Now Playing, Amp thread tiles, and Favorite Apps are omitted from the default expanded island to keep it uncluttered (Amp thread completion sounds and optional extension modules remain available). A finished transient activity stays for 5 seconds. Each line has a switch under `[island]`.
 
-The Amp extension reads `amp top --stream-jsonl`, which prints a line whenever the list of active threads changes. On this Mac each thread carried `id`, `title`, `url`, `project`, `status`, `updatedAt`, `working` and `executorConnected`. A thread whose `working` turns false becomes a "finished" activity, and clicking it opens the thread. Amp marks that schema experimental, so the extension treats every field as optional. The stream does not say when a thread waits for approval. Amp's external API does, as `awaiting_approval`, with an access token and a delay of about ten seconds.
+The Amp extension reads `amp top --stream-jsonl`, which prints a line whenever the list of active threads changes. On this Mac each thread carried `id`, `title`, `url`, `project`, `status`, `updatedAt`, `working` and `executorConnected`. A thread whose `working` turns false triggers a finished notification/sound. Amp marks that schema experimental, so the extension treats every field as optional. The stream does not say when a thread waits for approval. Amp's external API does, as `awaiting_approval`, with an access token and a delay of about ten seconds.
 
-AI Usage reads each provider through its local CLI. Codex answers `account/rateLimits/read` through `codex app-server`. Antigravity's [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage) reports the fraction remaining. Bip shows the percentage used for Gemini's five-hour and weekly windows, separately from third-party models. Both commands returned limits on this Mac. When a third card joins the row, AI limits takes half the width and the other two split the rest. You can still resize them with ⌘K.
+AI Usage reads each provider through its local CLI. Codex answers `account/rateLimits/read` through `codex app-server`. Antigravity's [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage) reports the fraction remaining. Both the launcher card and the island display **percentage remaining** (not percentage used) with circular rings and reset countdowns. Both commands returned limits on this Mac.
 
 Dev servers are the programs of yours that listen on a port. The kernel asks macOS for them while the list is on screen, so it costs nothing the rest of the time. `lsof` took 35 ms for this on your Mac. Programs that live inside an app bundle or a system folder are left out. In that test this kept three rows, among them a Node server on port 3000 and Bun on 5392, and hid five. A click opens the address in the browser, and Stop ends the process after a question. A program without a port, such as opencode, appears once you add its name to `processes`.
 
@@ -804,13 +799,18 @@ when  = ["com.superlogical.rex"]   # first while Rex is in front; leave out to s
 
 With Rex in front the island leads with agent threads. With Music or Spotify in front it leads with playback controls, with a meeting app the microphone state, and with an editor the build or test status your scripts push.
 
-Opening works as on an iPhone: the black shape grows into a bigger black island that shows its content. The content also opens things. It has a row of your favorite apps that launch on a click, and every activity opens its source. A click on the black around them does nothing.
+Opening works as on an iPhone: the black shape grows smoothly into the `620 pt` 2-row, 3-tile black island. Every server or shelf item is directly interactive, and a click on the black padding around them does nothing.
 
 Scripts and agents post to the island without writing an extension: `bip island push --id build --title "Building" --progress 0.4`, then `bip island end --id build --title "Build passed"`. `--when com.superlogical.rex` puts such an activity first while Rex is in front, like `when` in a manifest. An `[island]` table in the configuration orders the modules and can switch the island off.
 
-## Styling: bip's own look, on Nex's code structure
+## Styling: Bip V5 visual system, on Nex's code structure
 
-Bip gets a design language of its own, which is not designed yet. Tinycast, Vorssaint and Raycast show where things tend to sit and how windows behave, and [their reference notes](reference/) record that. Bip does not copy their look, and it does not copy Nex's.
+Bip uses its locked **V5 Clean Pass** visual language (approved across all 9 surfaces: Home Palette, Calculator & `⌘K`, Clipboard, Volume Mixer, Search Files, Dynamic Island, App Switcher, Cleaning Mode, and Settings). Tinycast, Vorssaint and Raycast informed window behavior and ergonomics in [their reference notes](reference/), while Bip has its own restrained dark/light Liquid Glass aesthetic:
+
+- **Geometry & materials:** `748×476` palette (`22 pt` radius) and floating App Switcher tray use macOS 26+ Liquid Glass (`rgba(24,25,28,0.80)` dark, frosted translucent light) with a hairline rim and subtle top specular edge, falling back to an opaque tinted surface when unfocused or when Reduce Transparency is enabled. `920×600` Settings uses an opaque native-chrome surface (`18 pt` radius). Dynamic Island (`620 pt` expanded, `0 0 28 28` bottom corners) and Cleaning Mode blackout are solid `#000000`.
+- **Typography:** `Geist` (or system UI sans fallback) for interface copy; `Geist Mono` with tabular numerals for math, file sizes, percentages, ports, and paths.
+- **Color restraint:** Monochrome glass surfaces with **zero decorative status/indicator dots**. Warm amber (`#F59E0B` dark / `#D97706` light) is reserved exclusively for active Keep Awake sessions, `>100%` audio boost, drop targets, active selection rims, and low remaining AI quota. Red (`#EF4444` dark / `#DC2626` light) is reserved exclusively for destructive actions and errors.
+- **Chrome minimalism:** Palette views have no bottom footer bars (a single `?` button opens the shortcuts overlay). `⌘K` menus show icons for common actions and red trash for destructive actions, without inline shortcut clutter. Settings replaces inline `config.toml` / `hosts/*.toml` text pills with subtle `⚙` gear icons whose hover tooltip names the exact TOML file path (`Can be configured in ~/.config/bip/…`).
 
 What bip takes from Nex is how styling code is organized. Nex is MIT, so bip can adapt its code with a notice, and its conventions transfer directly because bip uses the same framework.
 
@@ -828,7 +828,7 @@ Materials differ per OS, and bip accepts the difference. Until bip's own design 
 
 Bip is light or dark as the system is, and changes with it. Your `theme.toml` overrides tokens. NSH's `setTheme` replaces the whole theme, so bip merges your overrides over a copy of the built-in one and applies the result on reload. Extensions get the same controls through `ui` in `@bip/api`, and the API's runtime applies the same merged theme inside each extension engine, so a card you write matches the shell.
 
-The UI on `main` is currently a flat monochrome wireframe while Bip's own visual language (`UI-01` / `M1-16`) is being designed. The palette keeps a fixed size. Drag the left side of its footer to move it until the next time it opens. Bip Settings is an ordinary window so System Settings can come to the front. Drag its header or the empty space in the sidebar to move it. It remembers its position when reopened.
+The V5 visual language is locked in `theme.json`, `src/ui/tokens.ts`, and `src/ui/`. The palette keeps a fixed `748×476` size; drag the top bar padding to move it until the next time it opens. Bip Settings is an ordinary `920×600` window so System Settings can come to the front; drag its header or empty sidebar space to move it, and it remembers its position when reopened.
 
 Typing replaces cards with rows immediately, and arrow keys move selection without waiting on animation. Hover and selection change the background of a control in place. Files and history keep their list and preview side by side. Only the island grows and contracts; Reduce Motion skips that transition.
 
@@ -993,6 +993,7 @@ You settled the first five on 2026-12-20, the next two on 2026-12-22 and the las
 6. **Signing identity.** macOS ties every permission grant to the app's signature. You are in Apple's paid developer program, so bip is signed with your Developer ID and can be notarized for other people. The certificate on this Mac expires on 2027-02-01, so a new one is needed before bip is signed after that date.
 7. **Defaults.** You answered 44 questions about how bip behaves, and the feature sections hold the answers as bip's defaults. Where you had no preference about a key, bip follows Raycast, then Tinycast, then Vorssaint. You turned down four things: finding images by the words in them, the next meeting in the island, a menu bar panel with tabs like Vorssaint's, and other suggestions when nothing matches. You then settled two points about the lid: its switch applies to every keep-awake session, and the built-in display turns off while the lid is closed.
 8. **Island, switcher and limits.** Opening the island works like the one on an iPhone: it grows into a bigger black island with content. The app switcher is for the Mac only. The spikes have no limits for now on an engine's memory, the file index's time and memory, or the delay of an audio tap, and you decide from what they measure.
+9. **Visual system (V5 Clean Pass, 2026-12-25).** Locked across all 9 surfaces: `748×476` Liquid Glass palette with a 5-lens strip (`All`, `Clipboard`, `Mixer`, `Files`, `Servers`; no `Agents` tab), zero bottom footer bars (replaced by a single `?` button), zero decorative indicator dots, remaining-% circular rings for AI limits paired with an interactive Keep Awake card, generic Pinned items (no pinned hotkeys row), icon-driven `⌘K` menus without inline shortcut badges (red trash destructive actions at bottom), reversed 64/36 File Search split with a single `Quick Look` trigger, 2-row 3-tile solid-black Dynamic Island (AI Limits Remaining + scrollable Servers / full-width File Shelf with single-file drag-out + `Drag All` handle + notch drop halo; no player, Amp, or favorites tiles), zero-chrome `⌘Tab` App Switcher without `H`/`Q` shortcuts, ultra-minimal Cleaning Mode, and gear-icon hover tooltips for TOML config paths in Settings.
 
 ## Sources
 

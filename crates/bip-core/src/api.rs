@@ -78,6 +78,8 @@ enum Request {
     Check {},
     #[serde(rename = "config.schema")]
     Schema {},
+    #[serde(rename = "theme.get")]
+    ThemeGet {},
     #[serde(rename = "accessibility.status")]
     Access {},
     #[serde(rename = "island.context")]
@@ -222,6 +224,7 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                     .config()?;
             }
             Request::Schema {} => return Ok(config::schema()),
+            Request::ThemeGet {} => return Ok(json!(k.theme_overrides())),
             Request::Audio { action, id, value } => return k.audio_action(&action, &id, value),
             Request::Cleaning { action } => return k.cleaning_action(&action),
             Request::Widget { source } => return k.widget(&source),

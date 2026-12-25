@@ -11,6 +11,7 @@ import { SettingsWindow } from "./src/settings/Settings";
 import { Cleaning } from "./src/features/cleaning";
 import { Island, announce } from "./src/island";
 import { size } from "./src/ui/tokens";
+import { windowBackdrop } from "./src/ui/glass";
 
 type KernelEvent =
   | { kind: "apps" | "config" | "headphones" | "media-keys" | "power" | "island" | "files" | "audio" | "copied" }
@@ -33,6 +34,7 @@ function App(p: { interactive: boolean }) {
   cleanup(Application.on("quitRequest", quit));
   backgroundTasks();
   const visible = signal(true);
+  const focused = signal(true);
   const cleaning = signal(false);
   const revision = signal(0);
   const reset = signal(0);
@@ -158,11 +160,12 @@ function App(p: { interactive: boolean }) {
   // An NSPanel can take the real keyboard even in a background-only AppKit host.
   return <>
     <Window id="main" title="Bip" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false}
+      transparent backdrop={windowBackdrop(focused(), !!profile()?.reduceTransparency)}
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
-      onFocusChange={({ focused }) => { if (!focused && visible()) hide(); }}>
+      onFocusChange={({ focused: next }) => { focused.set(next); if (!next && visible()) hide(); }}>
       <Palette hide={hide} show={() => { section.set(""); if (!visible()) show(true); }}
-        reset={reset()} visible={visible()} settings={settings}
+        reset={reset()} visible={visible()} focused={focused()} settings={settings}
         connect={(run, find, page) => { execute = run; search = find; currentPage = page; }}
         clean={() => { cleaning.set(true); hide(true); }} />
     </Window>

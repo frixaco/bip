@@ -308,6 +308,10 @@ impl Desktop for Mac {
             Err("macOS could not open this item".into())
         }
     }
+
+    fn reduce_transparency(&self) -> bool {
+        NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
+    }
 }
 
 #[cfg(test)]

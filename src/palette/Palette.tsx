@@ -16,6 +16,7 @@ type Props = {
   show: () => void;
   reset: number;
   visible: boolean;
+  focused?: boolean;
   settings: (section?: string, row?: ResultRow) => void;
   connect: (
     run: (row: ResultRow, args: string[], background?: boolean) => void,
@@ -194,7 +195,7 @@ export function Palette(p: Props) {
   keymap.bind("mod+,", () => p.settings(), { when: "always" });
   const extensions = computed(() => page() === "extensions" || page().startsWith("ext:"));
   effect(() => { if (extensions()) keymap.bind("escape", back, { when: "always" }); });
-  return <Surface>
+  return <Surface focused={p.focused}>
     <If when={!prompt()}>
       <Each of={searching() ? [page()] : []}>{id =>
         <Search page={id()} query={query()} set={query.set} revision={revision()} hidden={hidden()}

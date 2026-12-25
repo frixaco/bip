@@ -107,6 +107,9 @@ pub trait Desktop {
     fn hostname(&self) -> String {
         String::new()
     }
+    fn reduce_transparency(&self) -> bool {
+        false
+    }
 }
 
 pub trait Region {

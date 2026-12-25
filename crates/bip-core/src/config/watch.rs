@@ -93,6 +93,7 @@ impl Config {
         let path = std::path::absolute(&self.path).map_err(|e| e.to_string())?;
         let host = self.host.clone();
         let mut previous = layers(&path, &host);
+        let mut theme_layer = Layer::read(path.parent().unwrap().join("theme.toml"));
         let mut commands = crate::commands::rows(&platform, path.parent().unwrap());
         let mut extensions = manifests(path.parent().unwrap());
         let mut dirs = directories(&path, previous.as_deref().unwrap_or_default(), &extensions);
@@ -112,9 +113,14 @@ impl Config {
                         break;
                     }
                     let current = layers(&path, &host);
+                    let current_theme = Layer::read(path.parent().unwrap().join("theme.toml"));
                     let entries = manifests(path.parent().unwrap());
                     if let Ok(files) = &current {
-                        let new_dirs = directories(&path, files, &entries);
+                        let mut watched = files.clone();
+                        if let Ok(theme) = &current_theme {
+                            watched.push(theme.clone());
+                        }
+                        let new_dirs = directories(&path, &watched, &entries);
                         if new_dirs != dirs
                             && let Ok(new) = listen(&new_dirs, tx.clone())
                         {
@@ -124,10 +130,14 @@ impl Config {
                         }
                     }
                     let next = crate::commands::rows(&platform, path.parent().unwrap());
-                    if (previous != current || commands != next || extensions != entries)
+                    if (previous != current
+                        || theme_layer != current_theme
+                        || commands != next
+                        || extensions != entries)
                         && !rx.is_closed()
                     {
                         previous = current;
+                        theme_layer = current_theme;
                         commands = next;
                         extensions = entries;
                         changed();

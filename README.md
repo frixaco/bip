@@ -4,7 +4,7 @@ Bip is a personal tool. I build it for my own daily use first and publish it so 
 
 It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You open it with a hotkey and type a few letters to launch an app, find a file, do some math, paste from clipboard history or run one of your scripts. Around the launcher it brings the small tools people (mostly, devs) usually install one by one: keep awake, a per-app volume mixer, cleaning mode, an app switcher and a dynamic island. You extend it with widgets written in TSX that change on screen as you save the file.
 
-`main` has the macOS Apple silicon kernel (M1–M4 core functionality) behind a minimal flat wireframe UI, ready for visual design and final polish. See [TODO.md](TODO.md) for the UI-first roadmap and remaining gaps.
+`main` has the macOS Apple silicon kernel (M1–M4 core functionality) with the locked **V5 Clean Pass** visual design being rolled out across `theme.json`, `src/ui/`, and all surfaces. See [TODO.md](TODO.md) for the UI-first roadmap and remaining gaps.
 
 ## Build and run on macOS
 
@@ -24,7 +24,7 @@ Try `15% tip on $8` for the total or `25% off $75 split 3` for each person's sha
 
 With a widget selected, use ⌘K to resize it, move it or hide all widgets. To restore the same layout, clear the search field and choose **Show All Widgets** from ⌘K.
 
-Turn on **Read AI limits** in Widgets to see Codex and Antigravity side by side. Sign in to `codex` and `agy` first. The rings show usage, including Antigravity's five-hour and weekly Gemini limits. Press ⌘1 for Codex or ⌘2 for Antigravity while the card is visible.
+Turn on **Read AI limits** in Widgets to see Codex and Antigravity side by side. Sign in to `codex` and `agy` first. The circular rings show remaining quota, including Antigravity's five-hour and weekly Gemini limits. Press ⌘1 for Codex or ⌘2 for Antigravity while the card is visible.
 
 Widgets and search providers in your [own extension](extensions/README.md#share-code-between-entries) can import shared files and ES modules installed in that extension's folder. Extensions requesting `[access]` (`exec`, `net`, `secrets`, `inherit_permissions`) require one-time approval in **Manage Extensions**.
 
@@ -56,7 +56,7 @@ Look for **Active now** beside **Keep awake with the lid closed** before closing
 
 Clipboard history, the island, provider connections, headphone automation and login are opt-in. Quit competing utilities before using their features. Automatic updates are not wired to a signed release feed yet.
 
-Quit FinderTab and enable **Settings → App Switcher → Use ⌘Tab**. Full Accessibility is required. Screen Recording is optional: without it Bip shows icons and titles. Hold ⌘ and use Tab, Shift-Tab or arrows to choose an app. Release ⌘ or press Return to switch, Escape to cancel, H to hide or Q to quit. Click a window to focus it. Extension access to window titles and focus is off by default and granted separately on this page.
+Quit FinderTab and enable **Settings → App Switcher → Use ⌘Tab**. Full Accessibility is required. Screen Recording is optional: without it Bip shows icons and titles. Hold ⌘ and use Tab, Shift-Tab or arrows to choose an app. Release ⌘ or press Return to switch, Escape to cancel, or click a window picture to focus it. Extension access to window titles and focus is off by default and granted separately on this page.
 
 ## Features
 
@@ -65,14 +65,14 @@ These are the planned milestones for Bip across all platforms.
 | Feature | What you get | Milestone |
 | --- | --- | --- |
 | Launcher | Apps, script commands, system settings, system actions, quicklinks and emoji in one ranked list that learns what you pick | M1, M2 |
-| Actions | ⌘K lists everything you can do with the selected row, each with its key | M1 |
+| Actions | ⌘K lists everything you can do with the selected row, with icons for common actions and red destructive actions at the bottom | M1 |
 | Global hotkeys | Any key opens an app, a script or a command. An app's key shows the app, hides it when it is in front and launches it when it is not running | M1 |
 | Clipboard history | Text, links, colors, images and files, with search and its own hotkey. Enter pastes into the app you came from | M1 |
 | Plain-text configuration | Every setting is TOML in `~/.config/bip`, so it lives in your dotfiles | M1 |
 | File search | Typo-tolerant search across your home folder | M2 |
 | Calculator | Math, units, currencies, dates and time zones, typed the way you would say them: `120 usd in eur`, `days till 9 april`, `5pm london in sf` | M2 |
 | Extensions and widgets | Written in TSX, reloaded when you save. An extension can draw any UI and reaches the machine through an API that checks what its manifest asked for | M3 |
-| Dynamic island | Agent threads, AI subscription limits, script progress and dev servers on the notch, then now playing and a file shelf | M3, M4 |
+| Dynamic island | Solid-black 2-row notch island with remaining AI limits, scrollable dev servers, full-width draggable file shelf, and inline volume/brightness HUD | M3, M4 |
 | Keep awake | Timed sessions, sessions that start on power or with an external display, and a mode that keeps going with the lid closed | M4 |
 | Cleaning mode | Locks the keyboard while you wipe it | M4 |
 | Volume mixer | A volume slider for each app | M4 |

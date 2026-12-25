@@ -44,7 +44,7 @@ impl Surface {
         // resize from the initial zero-sized parent collapses it.
         view.view()
             .setAutoresizingMask(NSAutoresizingMaskOptions::empty());
-        let _ = view.set_theme_overrides(Some(include_str!("../../../../theme.json")));
+        let _ = view.set_theme_overrides(Some(&runtime::merged_theme_json()));
         Self {
             view,
             mounted: false,
@@ -112,6 +112,9 @@ impl Surface {
         }
         let _restore = RestoreShell;
         set_ui_sets(vec![nsh_base::registry()]);
+        let _ = self
+            .view
+            .set_theme_overrides(Some(&runtime::merged_theme_json()));
         self.view.load(bundle.into());
     }
 }

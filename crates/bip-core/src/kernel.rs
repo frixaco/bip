@@ -6,7 +6,7 @@ use crate::{
     cleaning::Cleaner,
     clipboard::{Clipboard, Filters},
     commands::{self, Confirmations, Outcome},
-    config::{Config, Settings},
+    config::{Config, Settings, ThemeOverrides},
     ipc,
     island::AmpFeed,
     links::PendingLink,
@@ -26,6 +26,8 @@ pub struct Kernel<P: Platform> {
     pub platform: P,
     pub catalog: RwLock<Catalog>,
     settings: RwLock<Settings>,
+    theme: RwLock<ThemeOverrides>,
+    theme_warning: RwLock<Option<String>>,
     pub config: PathBuf,
     pub data: PathBuf,
     pub state_db: StateDb,
@@ -101,6 +103,10 @@ impl<P: Platform> Kernel<P> {
                 Err(e) => catalog.warning = Some(e),
             }
         }
+        let (initial_theme, initial_theme_warning) = match crate::config::load_theme(&config) {
+            Ok(overrides) => (overrides, None),
+            Err(error) => (ThemeOverrides::default(), Some(error)),
+        };
         let state_db = catalog.state_db.clone();
         let initial_settings = catalog.settings.clone();
         let clipboard = Clipboard::open(platform.clone(), &data, filters)?;
@@ -119,6 +125,8 @@ impl<P: Platform> Kernel<P> {
             platform,
             catalog: RwLock::new(catalog),
             settings: RwLock::new(initial_settings),
+            theme: RwLock::new(initial_theme),
+            theme_warning: RwLock::new(initial_theme_warning),
             config,
             data,
             state_db,
@@ -157,6 +165,22 @@ impl<P: Platform> Kernel<P> {
 
     pub fn current_settings(&self) -> Settings {
         self.settings.read().unwrap().clone()
+    }
+
+    pub fn theme_overrides(&self) -> ThemeOverrides {
+        self.theme.read().unwrap().clone()
+    }
+
+    fn reload_theme(&self) {
+        match crate::config::load_theme(&self.config) {
+            Ok(overrides) => {
+                *self.theme.write().unwrap() = overrides;
+                *self.theme_warning.write().unwrap() = None;
+            }
+            Err(error) => {
+                *self.theme_warning.write().unwrap() = Some(error);
+            }
+        }
     }
 
     pub fn emit(&self, event: Event) {
@@ -272,6 +296,7 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub fn reload(&'static self) -> Result<(), String> {
+        self.reload_theme();
         let config = self
             .catalog
             .read()
@@ -307,14 +332,21 @@ impl<P: Platform> Kernel<P> {
             .map(|(key, _, url)| (key.to_string(), json!(url)))
             .collect();
         let registration = self.diagnostics.lock().unwrap();
+        let theme_overrides = self.theme.read().unwrap();
+        let warning = c
+            .warning
+            .clone()
+            .or_else(|| self.theme_warning.read().unwrap().clone());
         json!({
-            "values": &c.settings, "sites": sites, "sources": sources, "warning": c.warning,
+            "values": &c.settings, "sites": sites, "sources": sources, "warning": warning,
             "files": c.files.is_some(), "bindings": registration.warnings,
             "shortcutError": registration.shortcut_error, "currency": c.calc.currency,
             "needsAccessibility": registration.needs_accessibility,
             "mediaKeyError": registration.media_key_error,
             "switcherError": registration.switcher_error,
             "screenAccess": self.platform.screen_access(),
+            "reduceTransparency": self.platform.reduce_transparency(),
+            "themeOverrides": &*theme_overrides,
             "headphones": self.headphones.status().ok(),
         })
     }

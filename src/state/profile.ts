@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { Application } from "nsh/desktop";
 import { Bip, Extensions, type ExtensionInfo, type ResultRow } from "bip-native";
+import { applyTheme } from "./theme";
 
 type Profile = {
   files: boolean;
@@ -11,6 +12,7 @@ type Profile = {
   mediaKeyError?: string;
   switcherError?: string;
   screenAccess?: boolean;
+  reduceTransparency?: boolean;
   warning?: string;
   headphones?: { enabled: boolean; pending: boolean; warning?: string };
   bindings: string[];
@@ -71,7 +73,8 @@ function update(load: () => Promise<unknown>) {
     try {
       const next = await load() as Profile;
       profile.set(next);
-      message.set(next.warning || next.bindings[0] || next.headphones?.warning ||
+      const themeError = applyTheme();
+      message.set(next.warning || themeError || next.bindings[0] || next.headphones?.warning ||
         (next.headphones?.pending ? "Speakers muted. Restore in Settings → General." : ""));
     } catch (error) { message.set(String(error)); }
   });

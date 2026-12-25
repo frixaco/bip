@@ -20,6 +20,19 @@ use std::{
 const API: &str = include_str!("../../../../packages/api/index.ts");
 const THEME: &str = include_str!("../../../../theme.json");
 
+pub(super) fn merged_theme_json() -> String {
+    let Ok(k) = crate::kernel() else {
+        return THEME.to_owned();
+    };
+    let overrides = k.theme_overrides();
+    if overrides.is_empty() {
+        return THEME.to_owned();
+    }
+    bip_core::config::merge_theme(THEME, &overrides)
+        .and_then(|value| serde_json::to_string(&value).map_err(|e| e.to_string()))
+        .unwrap_or_else(|_| THEME.to_owned())
+}
+
 pub(super) fn compile(sources: &[Module], access: &Access) -> Result<JsonValue, String> {
     let mut chunks = Vec::with_capacity(sources.len());
     for Module { path, source } in sources {
@@ -69,8 +82,9 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
         grants.network.hosts = patterns.clone();
         grants.webview = Some(patterns);
     }
+    let theme_json = merged_theme_json();
     let mut chunks = vec![
-        Chunk::source("@bip/theme", format!("export default {THEME};")),
+        Chunk::source("@bip/theme", format!("export default {theme_json};")),
         Chunk::source("@bip/api", program["api"].as_str()?.into()),
     ];
     for (id, code) in program["chunks"].as_array()?.iter().enumerate() {

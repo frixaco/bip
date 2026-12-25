@@ -185,6 +185,15 @@ impl Bip {
         worker(move || api::dispatch_shell(kernel()?, request)).await
     }
 
+    /// Return the merged theme.json + theme.toml overrides, or null when using defaults.
+    pub fn theme() -> Result<Option<JsonValue>, String> {
+        let overrides = kernel()?.theme_overrides();
+        if overrides.is_empty() {
+            return Ok(None);
+        }
+        bip_core::config::merge_theme(include_str!("../../../theme.json"), &overrides).map(Some)
+    }
+
     /// Resolve or authorize one incoming link, with its exact input.
     pub async fn link(url: String, decision: String) -> Result<JsonValue, String> {
         worker(move || bip_core::links::link(kernel()?, &url, &decision)).await
