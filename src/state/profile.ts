@@ -62,6 +62,59 @@ export const section = signal("");
 export const defaultWidgets = [["ai-usage/limits:8", "keep-awake:4"]];
 export const widgets = () => profile()?.values.launcher?.widgets ?? defaultWidgets;
 
+export type DisplayBounds = {
+  origin: { x: number; y: number };
+  size: { width: number; height: number };
+};
+
+export type DisplayLike = {
+  primary?: boolean;
+  bounds: DisplayBounds;
+  visibleBounds: DisplayBounds;
+};
+
+export function parseDurationMs(value: string | undefined, fallbackMs = 30_000): number {
+  if (typeof value !== "string") return fallbackMs;
+  const match = value.trim().toLowerCase().match(/^(\d+)\s*(ms|s|m|h|d)$/);
+  if (!match) return fallbackMs;
+  const units: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+  const ms = Number(match[1]) * units[match[2]];
+  return Number.isFinite(ms) ? ms : fallbackMs;
+}
+
+export function displayForPointer<T extends DisplayLike>(
+  all: readonly T[],
+  pt: { x: number; y: number } | null | undefined,
+): T | undefined {
+  if (!all.length) return undefined;
+  if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+    const inside = all.find(d => {
+      const { origin, size: bounds } = d.bounds;
+      return pt.x >= origin.x && pt.x < origin.x + bounds.width &&
+        pt.y >= origin.y && pt.y < origin.y + bounds.height;
+    });
+    if (inside) return inside;
+    const onEdge = all.find(d => {
+      const { origin, size: bounds } = d.bounds;
+      return pt.x >= origin.x && pt.x <= origin.x + bounds.width &&
+        pt.y >= origin.y && pt.y <= origin.y + bounds.height;
+    });
+    if (onEdge) return onEdge;
+  }
+  return all.find(d => d.primary) ?? all[0];
+}
+
+export function paletteOrigin(
+  area: DisplayBounds | undefined,
+  windowSize: { width: number; height: number },
+): { x: number; y: number } | "center" {
+  if (!area) return "center";
+  const x = Math.round(area.origin.x + Math.max(0, (area.size.width - windowSize.width) / 2));
+  const maxY = Math.max(area.origin.y, area.origin.y + area.size.height - windowSize.height);
+  const y = Math.round(Math.min(area.origin.y + area.size.height * 0.18, maxY));
+  return { x, y };
+}
+
 export function quit() {
   try {
     Bip.prepareQuit();

@@ -33,15 +33,26 @@ const MODULE_LABELS: Record<string, { title: string; note: string }> = {
 
 export function IslandSettings() {
   const moduleOrder = () => {
-    const configured = islandValues()?.modules;
-    if (configured && configured.length > 0) return configured;
-    return [...DEFAULT_MODULES];
+    const configured = islandValues()?.modules ?? [];
+    const valid = new Set<string>(DEFAULT_MODULES);
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const mod of configured) {
+      if (valid.has(mod) && !seen.has(mod)) {
+        seen.add(mod);
+        ordered.push(mod);
+      }
+    }
+    for (const mod of DEFAULT_MODULES) {
+      if (!seen.has(mod)) ordered.push(mod);
+    }
+    return ordered;
   };
 
   function moveModule(index: number, delta: number) {
     const order = [...moduleOrder()];
     const nextIndex = index + delta;
-    if (nextIndex < 0 || nextIndex >= order.length) return;
+    if (index < 0 || index >= order.length || nextIndex < 0 || nextIndex >= order.length) return;
     [order[index], order[nextIndex]] = [order[nextIndex], order[index]];
     void save("island", "modules", order);
   }
@@ -156,7 +167,7 @@ export function IslandSettings() {
       <View class="gap-1.5">
         <Text class="px-1 text-[11px] font-medium text-muted-foreground">Module Order</Text>
         <View class={`${cardSurface} px-4 py-1`}>
-          <Each of={moduleOrder()}>
+          <Each of={moduleOrder()} key={mod => mod}>
             {(mod, index) => (
               <Option
                 title={MODULE_LABELS[mod()]?.title ?? mod()}

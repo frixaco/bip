@@ -1,4 +1,4 @@
-import { Scroll, Text, View, computed, effect, keymap, resource, signal, untracked } from "nsh";
+import { Scroll, Text, View, computed, effect, keymap, resource, signal } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Bip, Extensions, type ResultRow } from "bip-native";
 import { ExtensionView, ManageExtensions } from "../features/extensions";
@@ -9,6 +9,8 @@ import {
   BackButton,
   Chip,
   ClearSearch,
+  Control,
+  DialogBox,
   HelpButton,
   Icon,
   IconButton,
@@ -17,6 +19,7 @@ import {
   Surface,
   Toast,
   type LensId,
+  type ShortcutHint,
 } from "../ui";
 import { searchBar, searchText } from "../ui/tokens";
 import { History } from "../features/clipboard";
@@ -28,7 +31,6 @@ import { Prompt, hud, type Outcome } from "./Prompt";
 type Props = {
   hide: (clean?: boolean) => void;
   show: () => void;
-  reset: number;
   visible: boolean;
   focused?: boolean;
   settings: (section?: string, row?: ResultRow) => void;
@@ -36,11 +38,21 @@ type Props = {
     run: (row: ResultRow, args: string[], background?: boolean) => void,
     search: (text: string) => void,
     page: () => string,
+    reset: () => void,
+    onHide: () => void,
   ) => void;
   clean: () => void;
 };
 
 type ServerRow = { id: string; name: string; pid: number; port: number | null; url: string | null };
+
+const SERVERS_SHORTCUTS: readonly ShortcutHint[] = [
+  { label: "Open in browser", keys: "↵" },
+  { label: "Copy address", keys: "⌘↵" },
+  { label: "Actions menu", keys: "⌘K" },
+  { label: "Switch lens", keys: "Tab" },
+  { label: "Clear / Back", keys: "Esc" },
+];
 
 const SETTINGS_VIEWS: Record<string, string> = {
   "bip.settings": "general",
@@ -59,6 +71,14 @@ const LENS_TO_PAGE: Record<LensId, string> = {
   clipboard: "clipboard.history",
   mixer: "mixer",
   files: "files.search",
+  servers: "servers",
+};
+
+const PAGE_TO_LENS: Record<string, LensId> = {
+  "": "all",
+  "clipboard.history": "clipboard",
+  mixer: "mixer",
+  "files.search": "files",
   servers: "servers",
 };
 
@@ -83,6 +103,8 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
   const filter = signal("");
   const selectedId = signal<string | null>(null);
   const panel = signal(false);
+  const helpOpen = signal(false);
+  const confirmForce = signal<ServerRow | null>(null);
   const error = signal("");
   const servers = resource(() => Bip.request({ method: "servers.list" }) as Promise<ServerRow[]>);
   const rows = computed(() => {
@@ -96,9 +118,38 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
   });
   const selected = computed(() => rows().find(item => item.id === selectedId()) ?? rows()[0]);
 
+  function refreshServers() {
+    error.set("");
+    servers.refetch();
+  }
+
+  function moveSelection(step: 1 | -1) {
+    const list = rows();
+    if (!list.length) return;
+    const current = selected();
+    const index = current ? list.findIndex(item => item.id === current.id) : 0;
+    const next = list[(index + step + list.length) % list.length];
+    if (next) selectedId.set(next.id);
+  }
+
+  async function executeStop(row: ServerRow, force: boolean) {
+    error.set("");
+    try {
+      await Bip.request({ method: "servers.stop", id: row.id, force });
+      servers.refetch();
+    } catch (e) {
+      error.set(String(e));
+    }
+  }
+
   async function runServerAction(action: string, row = selected()) {
     if (!row) return;
     panel.set(false);
+    helpOpen.set(false);
+    if (action === "force-quit") {
+      confirmForce.set(row);
+      return;
+    }
     error.set("");
     try {
       if (action === "open") {
@@ -107,9 +158,8 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
       } else if (action === "copy" && row.url) {
         await Bip.write(row.url, false);
         p.hide();
-      } else if (action === "stop" || action === "force-quit") {
-        await Bip.request({ method: "servers.stop", id: row.id, force: action === "force-quit" });
-        servers.refetch();
+      } else if (action === "stop") {
+        await executeStop(row, false);
       }
     } catch (e) {
       error.set(String(e));
@@ -136,15 +186,30 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
   }
 
   effect(() => {
-    keymap.bind("mod+k", () => { if (panel()) panel.set(false); else if (menuItems().length) panel.set(true); }, { when: "always" });
+    if (confirmForce()) return;
+    keymap.bind("mod+k", () => {
+      helpOpen.set(false);
+      if (panel()) panel.set(false);
+      else if (menuItems().length) panel.set(true);
+    }, { when: "always" });
     if (panel()) return;
-    keymap.bind("escape", () => { if (filter()) filter.set(""); else p.back(); }, { when: "always" });
+    keymap.bind("escape", () => {
+      if (helpOpen()) helpOpen.set(false);
+      else if (filter()) filter.set("");
+      else p.back();
+    }, { when: "always" });
     keymap.bind("tab", () => cycleLens(1), { when: "always", overFocused: true });
     keymap.bind("shift+tab", () => cycleLens(-1), { when: "always", overFocused: true });
+    keymap.bind("down", () => moveSelection(1), { when: "always", overFocused: true, repeat: true });
+    keymap.bind("up", () => moveSelection(-1), { when: "always", overFocused: true, repeat: true });
     keymap.bind("enter", () => {
       const row = selected();
       if (row?.url) void runServerAction("open", row);
-    }, { when: "always" });
+    }, { when: "always", overFocused: true });
+    keymap.bind("mod+enter", () => {
+      const row = selected();
+      if (row?.url) void runServerAction("copy", row);
+    }, { when: "always", overFocused: true });
   });
 
   const displayAddress = (row: ServerRow) => row.url ? row.url.replace(/^https?:\/\//, "") : row.name;
@@ -159,19 +224,32 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
         autoFocus
         value={filter()}
         onChange={e => filter.set(e.value)}
+        onSubmit={() => {
+          const row = selected();
+          if (row?.url) void runServerAction("open", row);
+        }}
         class={searchText}
       />
       <If when={filter()}><ClearSearch clear={() => filter.set("")} /></If>
-      <IconButton id="servers-refresh" icon="refresh" label="Refresh servers" press={() => servers.refetch()} />
+      <IconButton id="servers-refresh" icon="refresh" label="Refresh servers" press={refreshServers} />
     </View>
     <LensStrip active="servers" select={p.selectLens} />
     <Scroll testID="servers-list" accessibilityLabel="Running dev servers" class="flex-1" contentClass="px-2 py-2 pb-12 gap-1">
       <If when={!rows().length}>
-        <View class="pt-16 items-center gap-2">
+        <View class="pt-16 items-center gap-2.5">
           <Icon name="server" size={20} tone="muted" />
           <Text class="text-[14px] text-muted-foreground">
-            {servers.loading() ? "Checking dev servers…" : filter() ? "No matching dev servers" : "No dev servers running"}
+            {servers.loading()
+              ? "Checking dev servers…"
+              : servers.error()
+                ? "Couldn’t check dev servers"
+                : filter()
+                  ? "No matching dev servers"
+                  : "No dev servers running"}
           </Text>
+          <If when={!!servers.error() && !servers.loading()}>
+            <Control id="servers-retry" label="Try Again" press={refreshServers} />
+          </If>
         </View>
       </If>
       <Each of={rows()} key={item => item.id}>
@@ -179,6 +257,7 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
           const active = () => selected()?.id === item().id;
           return <View
             testID={`palette-server-${item().id}`}
+            accessibilityState={{ selected: active() }}
             class={`h-10 flex-row items-center gap-2.5 px-2.5 rounded-[9px] ${active() ? "bg-accent" : "hover:bg-secondary"}`}
           >
             <Button
@@ -222,13 +301,40 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
         </View>
       )}
     </If>
-    <If when={!panel()}>
+    <If when={!panel() && !confirmForce()}>
       <View class="absolute right-3 bottom-3">
-        <HelpButton />
+        <HelpButton shortcuts={SERVERS_SHORTCUTS} open={helpOpen()} onOpenChange={helpOpen.set} />
       </View>
     </If>
     <If when={panel()}>
       <ActionPanel items={menuItems()} close={() => panel.set(false)} run={id => void runServerAction(id)} />
+    </If>
+    <If when={confirmForce()}>
+      {target => (
+        <DialogBox
+          id="servers-force-dialog"
+          open
+          destructive
+          title={`Force stop ${target().name}?`}
+          description="This terminates the process immediately without letting it clean up."
+          onClose={() => confirmForce.set(null)}
+          actions={
+            <>
+              <Control id="servers-force-cancel" label="Cancel" press={() => confirmForce.set(null)} />
+              <Control
+                id="servers-force-confirm"
+                label="Force Stop"
+                selected
+                press={() => {
+                  const row = target();
+                  confirmForce.set(null);
+                  void executeStop(row, true);
+                }}
+              />
+            </>
+          }
+        />
+      )}
     </If>
   </View>;
 }
@@ -255,6 +361,7 @@ export function Palette(p: Props) {
   function navigate(id: string, value = "") {
     running = undefined;
     if (!page() && id) previous = query();
+    else if (!id && !value) previous = "";
     page.set(id);
     query.set(value);
     dismiss();
@@ -268,6 +375,12 @@ export function Palette(p: Props) {
     navigate(next, "");
   }
 
+  function cycleLensFrom(current: LensId, step: 1 | -1) {
+    const idx = LENSES.findIndex(item => item.id === current);
+    const next = LENSES[(idx + step + LENSES.length) % LENSES.length];
+    selectLens(next.id);
+  }
+
   function back() {
     running = undefined;
     if (prompt()) {
@@ -276,13 +389,17 @@ export function Palette(p: Props) {
     } else if (page()) navigate("", previous);
     else p.hide();
   }
-  effect(() => {
-    if (!p.visible && prompt()?.result.kind === "confirm") untracked(back);
-  });
-  effect(() => {
-    if (!p.reset) return;
-    untracked(() => { hiddenOverride.set(undefined); navigate(""); });
-  });
+
+  function onHide() {
+    if (prompt()?.result.kind === "confirm") back();
+  }
+
+  function resetView() {
+    previous = "";
+    hiddenOverride.set(undefined);
+    navigate("");
+  }
+
   const hide = () => p.hide(true);
   function view(id: string) {
     if (id in SETTINGS_VIEWS) return p.settings(SETTINGS_VIEWS[id]);
@@ -376,10 +493,19 @@ export function Palette(p: Props) {
     },
     text => navigate("", text),
     () => page(),
+    resetView,
+    onHide,
   );
   keymap.bind("mod+,", () => p.settings(), { when: "always" });
   const extensions = computed(() => page() === "extensions" || page().startsWith("ext:"));
   effect(() => { if (extensions()) keymap.bind("escape", back, { when: "always" }); });
+  effect(() => {
+    if (prompt()) return;
+    const current = PAGE_TO_LENS[page()];
+    if (current !== "clipboard" && current !== "mixer") return;
+    keymap.bind("tab", () => cycleLensFrom(current, 1), { when: "always", overFocused: true });
+    keymap.bind("shift+tab", () => cycleLensFrom(current, -1), { when: "always", overFocused: true });
+  });
   return <Surface focused={p.focused}>
     <If when={!prompt()}>
       <Each of={searching() ? [page()] : []}>{id =>

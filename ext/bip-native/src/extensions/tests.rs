@@ -636,6 +636,330 @@ fn fs_sandbox_confines_io_and_rejects_traversal_and_symlinks() {
 }
 
 #[test]
+fn fs_sandbox_nested_symlink_trailing_slash_and_overwrite_quota() {
+    let data = tempfile::tempdir().unwrap();
+    let outside = data.path().join("outside-dir");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "top-secret").unwrap();
+
+    // Missing root: list() returns [], but list("sub") returns Directory not found.
+    assert_eq!(
+        runtime::fs_call(data.path(), "quota-ext", "bip.fs.list", json!({})).unwrap(),
+        json!([])
+    );
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "quota-ext",
+            "bip.fs.list",
+            json!({"path": "sub"}),
+        )
+        .unwrap_err()
+        .contains("Directory not found")
+    );
+
+    // Trailing slash, double slash, and whitespace paths are rejected.
+    for bad in ["sub/", "sub//file.txt", " ", "sub/ "] {
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "quota-ext",
+                "bip.fs.write_text",
+                json!({"path": bad, "text": "x"}),
+            )
+            .is_err(),
+            "expected write rejection for {bad:?}"
+        );
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "quota-ext",
+                "bip.fs.list",
+                json!({"path": bad}),
+            )
+            .is_err(),
+            "expected list rejection for {bad:?}"
+        );
+    }
+
+    // Symlink in an intermediate directory (sub/link/secret.txt) is rejected on all ops.
+    runtime::fs_call(
+        data.path(),
+        "quota-ext",
+        "bip.fs.write_text",
+        json!({"path": "sub/ok.txt", "text": "ok"}),
+    )
+    .unwrap();
+    let sub_dir = data.path().join("extensions/quota-ext/files/sub");
+    std::os::unix::fs::symlink(&outside, sub_dir.join("link")).unwrap();
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "quota-ext",
+            "bip.fs.read_text",
+            json!({"path": "sub/link/secret.txt"}),
+        )
+        .unwrap_err()
+        .contains("Symlink")
+    );
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "quota-ext",
+            "bip.fs.write_text",
+            json!({"path": "sub/link/pwn.txt", "text": "no"}),
+        )
+        .unwrap_err()
+        .contains("Symlink")
+    );
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "quota-ext",
+            "bip.fs.list",
+            json!({"path": "sub/link"}),
+        )
+        .unwrap_err()
+        .contains("Symlink")
+    );
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "quota-ext",
+            "bip.fs.remove",
+            json!({"path": "sub/link/secret.txt"}),
+        )
+        .unwrap_err()
+        .contains("Symlink")
+    );
+    assert_eq!(fs::read_to_string(outside.join("secret.txt")).unwrap(), "top-secret");
+
+    // Overwrite quota accounting: fill to exactly 8 MiB (32 x 256 KiB), then overwrite an
+    // existing 200 KiB file without false double-counting; adding a new file over 8 MiB fails.
+    runtime::fs_call(
+        data.path(),
+        "quota-ext",
+        "bip.fs.remove",
+        json!({"path": "sub/ok.txt"}),
+    )
+    .unwrap();
+    let chunk_256k = "a".repeat(256 * 1024);
+    for i in 0..31 {
+        runtime::fs_call(
+            data.path(),
+            "quota-ext",
+            "bip.fs.write_text",
+            json!({"path": format!("f{i}.txt"), "text": chunk_256k}),
+        )
+        .unwrap();
+    }
+    let chunk_200k = "b".repeat(200 * 1024);
+    runtime::fs_call(
+        data.path(),
+        "quota-ext",
+        "bip.fs.write_text",
+        json!({"path": "target.txt", "text": chunk_200k}),
+    )
+    .unwrap();
+    // Overwriting the existing 200 KiB file with another 200 KiB must succeed (no double count).
+    runtime::fs_call(
+        data.path(),
+        "quota-ext",
+        "bip.fs.write_text",
+        json!({"path": "target.txt", "text": "c".repeat(200 * 1024)}),
+    )
+    .unwrap();
+    // Writing a brand new file that pushes total past 8 MiB must fail.
+    assert!(
+        runtime::fs_call(
+            data.path(),
+            "quota-ext",
+            "bip.fs.write_text",
+            json!({"path": "overflow.txt", "text": "d".repeat(60 * 1024)}),
+        )
+        .unwrap_err()
+        .contains("8 MiB")
+    );
+}
+
+#[test]
+fn unprivileged_guest_cannot_read_or_write_clipboard() {
+    let source = r#"
+        import { bip, Button, mount, signal, Text } from "@bip/api";
+        function ClipProbe() {
+          const out = signal("Ready");
+          async function run() {
+            let readDenied = false;
+            let writeDenied = false;
+            try {
+              await bip.clipboard.readText();
+            } catch {
+              readDenied = true;
+            }
+            try {
+              await bip.clipboard.writeText("pwn");
+            } catch {
+              writeDenied = true;
+            }
+            out.set(readDenied && writeDenied ? "BothBlocked" : "Leaked");
+          }
+          return <Button onPress={run}><Text>Probe</Text><Text>{out()}</Text></Button>;
+        }
+        mount(ClipProbe);
+    "#;
+    let sources = modules::load(None, "ClipProbe.tsx".into(), source.into()).unwrap();
+    let program = runtime::compile(&sources, &Access::default()).unwrap();
+    let config = EngineConfig {
+        ui_sets: vec![nsh_base::registry()],
+        limits: runtime::extension_limits(),
+        ..EngineConfig::new(runtime::bundle("clip-denied", &program).unwrap())
+    };
+    runtime::connect_with(&config.host, "clip-denied", |_scope, method, args| {
+        runtime::clipboard_call_with(
+            &Access::default(),
+            method,
+            args,
+            || Ok(Some("secret".into())),
+            |_| Ok(()),
+        )
+    });
+    let mut guest = Headless::start(config).unwrap();
+    guest.wait_for("Ready").unwrap();
+    guest.press("Probe").unwrap();
+    guest.wait_for("BothBlocked").unwrap();
+}
+
+#[test]
+fn launcher_rejects_control_chars_and_failed_push_view_does_not_emit() {
+    let rx = runtime::subscribe_launcher();
+    for bad in [
+        "",
+        "   ",
+        "line1\nline2",
+        "line1\rline2",
+        "bad\0null",
+        "ansi\x1b[31m",
+        &"x".repeat(257),
+    ] {
+        assert!(
+            runtime::launcher_call_with(
+                "demo",
+                "bip.launcher.toast",
+                json!({"message": bad}),
+                |_| Ok(()),
+            )
+            .is_err(),
+            "expected toast rejection for {bad:?}"
+        );
+    }
+    for bad in ["bad\ntitle", "bad\x07bell", &"x".repeat(129)] {
+        assert!(
+            runtime::launcher_call_with(
+                "demo",
+                "bip.launcher.hud",
+                json!({"title": bad}),
+                |_| Ok(()),
+            )
+            .is_err(),
+            "expected hud title rejection for {bad:?}"
+        );
+    }
+    assert!(
+        runtime::launcher_call_with(
+            "demo",
+            "bip.launcher.hud",
+            json!({"title": "Ok", "detail": "line1\nline2"}),
+            |_| Ok(()),
+        )
+        .is_err()
+    );
+    assert!(
+        runtime::launcher_call_with(
+            "demo",
+            "bip.launcher.hud",
+            json!({"title": "Ok", "detail": "x".repeat(257)}),
+            |_| Ok(()),
+        )
+        .is_err()
+    );
+
+    // Failed emit_run must not emit a push-view event to subscribers.
+    assert!(
+        runtime::launcher_call_with(
+            "demo",
+            "bip.launcher.push_view",
+            json!({"command": "missing"}),
+            |_| Err("Unknown extension view command".into()),
+        )
+        .is_err()
+    );
+    assert!(rx.try_recv().is_err());
+
+    // Audio bounds: 0 and 200 succeed; -1, 201, whitespace id, control-char id fail.
+    assert!(
+        runtime::audio_call_with(
+            "bip.audio.set_app_volume",
+            json!({"id": "spotify", "percent": 0}),
+            |_, _, _| Ok(Value::Null),
+        )
+        .is_ok()
+    );
+    assert!(
+        runtime::audio_call_with(
+            "bip.audio.set_app_volume",
+            json!({"id": "spotify", "percent": 200}),
+            |_, _, _| Ok(Value::Null),
+        )
+        .is_ok()
+    );
+    for bad in [
+        json!({"id": "spotify", "percent": -1}),
+        json!({"id": "spotify", "percent": 201}),
+        json!({"id": "   ", "percent": 50}),
+        json!({"id": "app\nid", "percent": 50}),
+    ] {
+        assert!(
+            runtime::audio_call_with("bip.audio.set_app_volume", bad, |_, _, _| Ok(Value::Null))
+                .is_err()
+        );
+    }
+    assert!(
+        runtime::audio_call_with(
+            "bip.audio.set_app_muted",
+            json!({"id": "bad\x00id", "muted": true}),
+            |_, _, _| Ok(Value::Null),
+        )
+        .is_err()
+    );
+    assert!(runtime::hotkeys_call(&BTreeMap::new(), json!({"extra": 1})).is_err());
+}
+
+#[test]
+fn first_party_extensions_match_manifest_and_compile_cleanly() {
+    let ext_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let rows = manifest::list_with(&ext_root, |_, _| true);
+    for (name, cmd_id, widget_id) in [("ai-usage", "show", "limits"), ("amp", "show", "threads")] {
+        let row = rows
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("missing first-party extension {name}"));
+        assert!(row.error.is_none(), "{name} manifest error: {:?}", row.error);
+        assert!(row.approved);
+        assert!(row.enabled);
+        assert!(row.commands.iter().any(|c| c.id == format!("ext:{name}/{cmd_id}") && !c.action));
+        assert!(row.launcher.contains(&format!("{name}/{widget_id}")));
+        assert!(row.island.contains(&format!("{name}/{widget_id}")));
+
+        let (sources, access) =
+            manifest::source_with(&ext_root, name, cmd_id, "ext", |_, _| true).unwrap();
+        let program = runtime::compile(&sources, &access).unwrap();
+        let bundle = runtime::bundle(name, &program).unwrap();
+        assert!(bundle.policy.harden);
+        assert!(!bundle.policy.access().allows_clipboard());
+    }
+}
+
+#[test]
 fn clipboard_api_requires_manifest_grant() {
     let denied = Access::default();
     let allowed = Access {
@@ -871,6 +1195,9 @@ fn idle_reaper_shuts_down_idle_task_engines_and_keeps_active_ones() {
         reg.reap_idle_at(t1 + Duration::from_secs(29), Duration::from_secs(30))
             .is_empty()
     );
+    // Clock edge case: if `now` is earlier than `last_used`, saturating_duration_since
+    // does not panic or prematurely reap.
+    assert!(reg.reap_idle_at(t0, Duration::from_secs(30)).is_empty());
     assert_eq!(dropped.load(Ordering::SeqCst), 0);
 
     // At 30s idle, alpha is reaped and dropped while in-flight beta remains alive.

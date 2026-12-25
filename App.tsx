@@ -7,7 +7,18 @@ import { openLink } from "./src/palette/Links";
 import { Palette } from "./src/palette/Palette";
 import { ScriptHud, hud } from "./src/palette/Prompt";
 import { power, runPower } from "./src/state/power";
-import { assignment, fileRevision, message, profile, quit, refresh, section } from "./src/state/profile";
+import {
+  assignment,
+  displayForPointer,
+  fileRevision,
+  message,
+  paletteOrigin,
+  parseDurationMs,
+  profile,
+  quit,
+  refresh,
+  section,
+} from "./src/state/profile";
 import { SettingsWindow } from "./src/settings/Settings";
 import { Cleaning } from "./src/features/cleaning";
 import { Island, announce } from "./src/island";
@@ -30,52 +41,41 @@ function displayUnderPointer() {
   } catch {
     pt = null;
   }
-  if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
-    const hit = all.find(d => {
-      const { origin, size: bounds } = d.bounds;
-      return pt!.x >= origin.x && pt!.x < origin.x + bounds.width &&
-        pt!.y >= origin.y && pt!.y < origin.y + bounds.height;
-    });
-    if (hit) return hit;
-  }
-  return all.find(d => d.primary) ?? all[0];
+  return displayForPointer(all, pt);
 }
 
 function position() {
-  const area = displayUnderPointer()?.visibleBounds;
-  if (!area) return "center" as const;
-  return {
-    x: Math.round(area.origin.x + (area.size.width - size.width) / 2),
-    y: Math.round(area.origin.y + area.size.height * 0.18),
-  };
+  return paletteOrigin(displayUnderPointer()?.visibleBounds, size);
 }
 
 function App(p: { interactive: boolean }) {
   Application.setQuitMode("explicit");
   cleanup(Application.on("quitRequest", quit));
   backgroundTasks();
+  let disposed = false;
+  cleanup(() => { disposed = true; });
   const visible = signal(true);
   const focused = signal(true);
   const cleaning = signal(false);
   const revision = signal(0);
-  const reset = signal(0);
   let execute: (row: ResultRow, args: string[], background?: boolean) => void;
   let search: (text: string) => void;
   let currentPage: () => string;
+  let resetPalette: (() => void) | undefined;
+  let onPaletteHide: (() => void) | undefined;
   let hiddenAt = 0;
 
   function hide(clean = false) {
     visible.set(false);
     hiddenAt = clean ? 0 : Date.now();
+    onPaletteHide?.();
     Window.get("main")?.hide();
   }
 
   function show(resume = false) {
     const win = Window.get("main");
-    const duration = profile()?.values.launcher?.reopen_within ?? "30s";
-    const units: Record<string,number> = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 };
-    const ms = parseInt(duration) * units[duration.replace(/^\d+/, "")];
-    if (!resume && Date.now() - hiddenAt >= ms) reset.update(n => n + 1);
+    const ms = parseDurationMs(profile()?.values.launcher?.reopen_within, 30_000);
+    if (!resume && (hiddenAt === 0 || Date.now() - hiddenAt >= ms)) resetPalette?.();
     const origin = position();
     if (origin !== "center") win?.setBounds({ origin });
     visible.set(true);
@@ -89,23 +89,31 @@ function App(p: { interactive: boolean }) {
   }
   let editing = false;
   effect(() => {
-    if (!!section() === editing) return;
-    editing = !editing;
-    if (editing) hide();
-    else show(true);
+    const open = !!section();
+    if (open === editing) return;
+    editing = open;
+    queueMicrotask(() => {
+      if (disposed || !!section() !== open) return;
+      if (open) {
+        if (visible()) hide();
+      } else if (!visible()) {
+        show(true);
+      }
+    });
   });
 
   const adjusted = signal(false);
   const readyUpdate = signal<AppUpdate | null>(null);
   async function checkMixer() {
-    adjusted.set(!!await Bip.audio("adjusted", "", 0));
+    const next = !!await Bip.audio("adjusted", "", 0);
+    if (!disposed) adjusted.set(next);
   }
   async function restartToUpdate() {
     try {
       await Bip.request({ method: "updates.restart", force: true });
       await installAndRestart();
     } catch (e) {
-      message.set(String(e));
+      if (!disposed) message.set(String(e));
     }
   }
   const countdown = computed(() => power().active ? power().label : "");
@@ -125,6 +133,7 @@ function App(p: { interactive: boolean }) {
     });
   });
   async function event(ev: KernelEvent) {
+    if (disposed) return;
     switch (ev.kind) {
       case "copied":
         return announce("Copied", "✓");
@@ -140,6 +149,7 @@ function App(p: { interactive: boolean }) {
         return checkMixer();
       case "reload":
         if (!(await Extensions.list()).some(e => e.name === ev.name && e.enabled)) return message.set("Extension unavailable");
+        if (disposed) return;
         Extensions.reload(ev.name);
         return refresh("extensions");
       case "apps":
@@ -171,40 +181,43 @@ function App(p: { interactive: boolean }) {
     }
   }
 
-  const fail = (e: unknown) => message.set(String(e));
+  const fail = (e: unknown) => { if (!disposed) message.set(String(e)); };
   cleanup(Application.on("reopen", () => section() ? Window.get("settings")?.focus() : show()));
   const stop = Bip.onEvent(value => event(value as KernelEvent).catch(fail));
-  cleanup(() => { void stop.then(unsubscribe => unsubscribe()); });
+  cleanup(() => { void Promise.resolve(stop).then(unsubscribe => { if (typeof unsubscribe === "function") unsubscribe(); }).catch(() => {}); });
   const stopExt = Extensions.onLauncherEvent(raw => {
+    if (disposed || !raw || typeof raw !== "object") return;
     const ev = raw as { kind?: string; message?: string; title?: string; detail?: string };
     if (ev.kind === "toast" && ev.message) message.set(ev.message);
     else if (ev.kind === "hud" && ev.title) announce(ev.title, ev.detail ?? "");
     else if (ev.kind === "close") hide(true);
   });
-  cleanup(() => { void stopExt.then(unsubscribe => unsubscribe()); });
+  cleanup(() => { void Promise.resolve(stopExt).then(unsubscribe => { if (typeof unsubscribe === "function") unsubscribe(); }).catch(() => {}); });
   const ready = refresh("start");
   ready.then(checkMixer).catch(fail);
   ready.then(() => runPower("status")).catch(fail);
   ready.then(async () => {
+    if (disposed) return;
     const mode = profile()?.values.updates?.mode ?? "ask";
     if (mode === "off") return;
-    const status = await Bip.request({ method: "updates.status" }) as { checkDue?: boolean; feedUrl?: string };
-    if (!status?.checkDue) return;
-    const available = await checkForUpdate({ url: status.feedUrl });
-    if (!available) return;
+    const status = await Bip.request({ method: "updates.status" }) as { checkDue?: boolean; feedUrl?: string } | null;
+    if (disposed || !status?.checkDue) return;
+    const available = await checkForUpdate(status.feedUrl ? { url: status.feedUrl } : undefined);
+    if (disposed || !available) return;
     if (available.canInstall) {
       await downloadUpdate();
+      if (disposed) return;
       readyUpdate.set(available);
       if (mode === "install" && !visible() && !cleaning()) {
         await Bip.request({ method: "updates.restart", palette_visible: visible(), active_script_count: 0 });
-        await installAndRestart();
+        if (!disposed) await installAndRestart();
       }
     }
   }).catch(() => {});
   cleanup(UrlScheme.on("open", ({ url }) => {
-    if (cleaning()) return;
+    if (disposed || cleaning()) return;
     ready.then(() => openLink(url)).then(link => {
-      if (!link || cleaning()) return;
+      if (disposed || !link || cleaning()) return;
       section.set("");
       show(true);
       if (link.kind === "search") search(link.text);
@@ -220,8 +233,10 @@ function App(p: { interactive: boolean }) {
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
       onFocusChange={({ focused: next }) => { focused.set(next); if (!next && visible()) hide(); }}>
       <Palette hide={hide} show={() => { section.set(""); if (!visible()) show(true); }}
-        reset={reset()} visible={visible()} focused={focused()} settings={settings}
-        connect={(run, find, page) => { execute = run; search = find; currentPage = page; }}
+        visible={visible()} focused={focused()} settings={settings}
+        connect={(run, find, page, reset, onHide) => {
+          execute = run; search = find; currentPage = page; resetPalette = reset; onPaletteHide = onHide;
+        }}
         clean={() => { cleaning.set(true); hide(true); }} />
     </Window>
     <SettingsWindow close={() => section.set("")} />

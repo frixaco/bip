@@ -25,9 +25,16 @@ const KEY_ALIASES: Record<string, string> = {
   spacebar: "space",
   enter: "enter",
   return: "enter",
+  numpadenter: "enter",
   tab: "tab",
+  backspace: "backspace",
+  delete: "delete",
   esc: "escape",
   escape: "escape",
+  up: "up",
+  down: "down",
+  left: "left",
+  right: "right",
   arrowup: "up",
   arrowdown: "down",
   arrowleft: "left",
@@ -122,11 +129,18 @@ export function hotkeyConflicts(source?: ConflictSource | null): HotkeyConflict[
 
   const structured = state.hotkeyConflicts;
   if (Array.isArray(structured) && structured.length > 0) {
-    return structured.map(item => ({
-      action: item.action,
-      chord: item.chord,
-      reason: item.reason,
-    }));
+    const seen = new Set<string>();
+    const deduped: HotkeyConflict[] = [];
+    for (const item of structured) {
+      const chord = (item.chord ?? "").trim();
+      const reason = (item.reason ?? "").trim();
+      if (!chord && !reason) continue;
+      const dedupeKey = `${chord ? canonicalChord(chord) : ""}\0${reason}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      deduped.push({ action: item.action ?? "", chord, reason });
+    }
+    return deduped;
   }
 
   const hotkeys = state.values?.hotkeys ?? {};
@@ -138,10 +152,18 @@ export function hotkeyConflicts(source?: ConflictSource | null): HotkeyConflict[
   const seen = new Set<string>();
   const conflicts: HotkeyConflict[] = [];
   for (const entry of rawMessages) {
-    const sep = entry.indexOf(": ");
-    if (sep <= 0) continue;
-    const chord = entry.slice(0, sep).trim();
-    const reason = entry.slice(sep + 2).trim();
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf(": ");
+    if (sep <= 0) {
+      const dedupeKey = `\0${trimmed}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      conflicts.push({ action: "", chord: "", reason: trimmed });
+      continue;
+    }
+    const chord = trimmed.slice(0, sep).trim();
+    const reason = trimmed.slice(sep + 2).trim();
     if (!chord || !reason) continue;
     const dedupeKey = `${canonicalChord(chord)}\0${reason}`;
     if (seen.has(dedupeKey)) continue;

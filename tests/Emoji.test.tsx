@@ -76,3 +76,52 @@ test("clearing a miss restores search focus and the tone submenu identifies its 
   expect(app.shows("id:action-panel")).toBe(false);
   expect(app.value("id:emoji")).toBe("thumbs up");
 });
+
+test("preferred skin tone persists across reopen and launch and previews in grid", async () => {
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    storage: { "bip.emoji.skinTone": "2" },
+  });
+  await app.waitFor("Suggestions");
+  await app.type("id:palette", "search emoji");
+  await app.waitFor("Search Emoji");
+  await app.press("Search Emoji");
+  await app.waitFor("id:emoji:👍");
+
+  // Restores persisted Medium tone from Storage and previews 👍🏽 in the grid
+  await app.type("id:emoji", "thumbs up");
+  await app.waitFor("id:emoji:👍");
+  await app.waitUntil(() => app.texts().includes("👍🏽"));
+  expect(app.texts()).toContain("Medium");
+  expect(app.shows("id:primary")).toBe(false);
+  expect(app.shows("id:actions")).toBe(false);
+  expect(app.texts().includes("•")).toBe(false);
+
+  // Switch to Dark tone, verify persisted in Storage, exit with Esc×2 and reopen
+  await app.press("id:emoji-tone-picker");
+  await app.waitFor("Dark");
+  await app.press("Dark");
+  await app.waitUntil(() => app.storage()["bip.emoji.skinTone"] === "4");
+  await app.waitUntil(() => app.texts().includes("👍🏿"));
+
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.value("id:emoji") === "");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:palette");
+
+  // Reopen Emoji picker and verify Dark tone persisted
+  await app.press("Search Emoji");
+  await app.waitFor("id:emoji:😀");
+  await app.type("id:emoji", "thumbs up");
+  await app.waitFor("id:emoji:👍");
+  await app.waitUntil(() => app.texts().includes("👍🏿"));
+  expect(app.texts()).toContain("Dark");
+
+  // Keywords editor Cancel restores search focus cleanly
+  await app.keyboard.press("mod+e");
+  await app.waitFor("id:emoji-keywords");
+  await app.press("id:emoji-cancel");
+  await app.waitFor("id:emoji-editor", { state: "gone" });
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.value("id:emoji") === "");
+});

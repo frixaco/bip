@@ -14,6 +14,7 @@ type Choice = "cancel" | "once" | "always";
 function QuestionBody(p: { message: string; choose: (choice: Choice) => void }) {
   const cancel = () => p.choose("cancel");
   keymap.bind("enter", cancel, { when: "always", forFocus: true });
+  keymap.bind("escape", cancel, { when: "always", forFocus: true });
   return <View role="alertdialog" accessibilityLabel="Open this Bip link?" testID="link-prompt"
     style={frosted()} class={`flex-1 ${dialogSurface} p-4 gap-3`}>
     <View class="flex-row items-center gap-2">
@@ -22,7 +23,7 @@ function QuestionBody(p: { message: string; choose: (choice: Choice) => void }) 
     </View>
     <View class={dividerLine} />
     <Scroll class={`flex-1 ${cardSurface} p-3`} testID="link-details" accessibilityLabel="Command and input">
-      <Text class="text-[13px] text-foreground">{p.message}</Text>
+      <Text style={{ userSelect: "text" }} class="text-[13px] text-foreground">{p.message}</Text>
     </Scroll>
     <Text class="text-[11px] text-muted-foreground">Always Allow applies only to this command and exact input.</Text>
     <View class="flex-row items-center gap-2">
@@ -60,8 +61,11 @@ export async function openLink(url: string): Promise<Link | null> {
     const result = await Bip.link(url, "check") as Link | Question;
     if (result.kind !== "confirm") return result;
     const choice = await ask(result.message);
-    const approved = await Bip.link(url, `${choice}:${result.token}`) as Link | null;
-    return choice === "cancel" ? null : approved;
+    if (choice === "cancel") {
+      await Bip.link(url, `cancel:${result.token}`).catch(() => null);
+      return null;
+    }
+    return await Bip.link(url, `${choice}:${result.token}`) as Link | null;
   } finally {
     active = false;
   }

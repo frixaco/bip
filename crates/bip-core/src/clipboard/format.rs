@@ -109,7 +109,13 @@ pub(super) fn describe(
         .collect::<Vec<_>>()
         .join("\n");
     if text.is_empty() {
-        return Ok(("text", items[0][0].0.clone(), files));
+        let first = items
+            .iter()
+            .flatten()
+            .next()
+            .map(|(ty, _)| ty.clone())
+            .ok_or("Empty clipboard entry")?;
+        return Ok(("text", first, files));
     }
     Ok((text_kind(&text), text, files))
 }

@@ -1,4 +1,7 @@
 import { expect, open, test } from "nsh/test";
+import { matchesRoot, resolveScriptIcon } from "../src/palette/Search";
+import { actions } from "../src/state/commands";
+import { suppressConflictingActions } from "../src/state/hotkeys";
 
 test("search, clear, and narrow the selected app's actions", async () => {
   const app = await open("../App.tsx", { platform: "macos" });
@@ -266,4 +269,373 @@ test("V5 File Search uses reversed 64/36 split with scope selector and single Qu
 
   await app.press("id:file-quick-look");
   expect(performed).toEqual(["quick-look"]);
+});
+
+test("calculator Recent answers strip duplicate equations, stay clear of ⌘K popover, and run actions", async () => {
+  const writes: [string, boolean][] = [];
+  const remembered: [string, string][] = [];
+  let refreshedRates = 0;
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: {}, bindings: [], sources: {} },
+        "Bip.calculations": () => [
+          {
+            id: "calc.history:1",
+            label: "15% tip on $8 = 9.20 USD",
+            kind: "Answer",
+            group: "Calculator History",
+            actions: ["copy", "use"],
+            target: "9.20 USD",
+          },
+          {
+            id: "calc.history:2",
+            label: "2^32 = 4,294,967,296",
+            kind: "Answer",
+            group: "Calculator History",
+            actions: ["copy", "use"],
+            target: "4,294,967,296",
+          },
+        ],
+        "Bip.remember": (query: string, answer: string) => { remembered.push([query, answer]); },
+        "Bip.write": (text: string, paste: boolean) => { writes.push([text, paste]); return null; },
+        "Bip.rates": () => { refreshedRates++; return null; },
+      },
+    },
+  });
+  await app.waitFor("Suggestions");
+  await app.type("id:palette", "10kg + 500g");
+  await app.waitFor("10.5 kg");
+  await app.waitFor("id:calc-recent");
+  // Expression and answer are rendered separately without duplicating "= 9.20 USD".
+  expect(app.texts()).toContain("15% tip on $8");
+  expect(app.texts()).toContain("9.20 USD");
+  expect(app.texts()).not.toContain("15% tip on $8 = 9.20 USD");
+  expect(app.texts()).not.toContain("Calculator");
+
+  // Opening ⌘K shifts calc-recent left so the popover does not cover Recent answers.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-panel");
+  const recentBox = app.layout("id:calc-recent")!;
+  const panelBox = app.layout("id:action-panel")!;
+  expect(recentBox.x + recentBox.width).toBeLessThanOrEqual(panelBox.x);
+
+  // Refresh Rates action works from ⌘K.
+  await app.press("id:action-panel >> Refresh Rates");
+  await app.waitUntil(() => refreshedRates === 1);
+
+  // Calculator History opens the calc.history view cleanly and Escape returns.
+  await app.keyboard.press("mod+k");
+  await app.press("id:action-panel >> Calculator History");
+  await app.waitFor("15% tip on $8 = 9.20 USD");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:calc-recent");
+
+  // Pressing a Recent row puts its answer into the search box.
+  await app.press("id:calc-recent-calc.history:2");
+  await app.type("id:palette", " + 4");
+  await app.waitFor("4,294,967,300");
+
+  // Copy Equation action copies full equation, remembers calculation, and hides the palette.
+  await app.keyboard.press("mod+k");
+  await app.press("id:action-panel >> Copy Equation");
+  await app.waitUntil(() => writes.length === 1);
+  expect(writes[0]).toEqual(["4,294,967,296 + 4 = 4,294,967,300", false]);
+  expect(remembered[0]).toEqual(["4,294,967,296 + 4", "4,294,967,300"]);
+});
+
+test("script # bip.icon renders emoji, monochrome icon names, and local image paths", async () => {
+  expect(resolveScriptIcon("🚀")).toEqual({ kind: "emoji", text: "🚀" });
+  expect(resolveScriptIcon("terminal")).toEqual({ kind: "icon", name: "terminal" });
+  expect(resolveScriptIcon("rocket")).toEqual({ kind: "icon", name: "sparkles" });
+  expect(resolveScriptIcon("globe.americas")).toEqual({ kind: "icon", name: "globe" });
+  expect(resolveScriptIcon("network")).toEqual({ kind: "icon", name: "globe" });
+  expect(resolveScriptIcon("custom-unknown")).toEqual({ kind: "icon", name: "terminal" });
+  expect(resolveScriptIcon("/Users/demo/.config/bip/commands/icons/helium.png")).toEqual({
+    kind: "image",
+    src: "/Users/demo/.config/bip/commands/icons/helium.png",
+  });
+  expect(resolveScriptIcon("badge.svg")).toEqual({ kind: "image", src: "badge.svg" });
+  expect(resolveScriptIcon(undefined)).toBeNull();
+
+  // 1x1 transparent PNG data URI (renders without requiring capabilities.fs.read in nsh.json).
+  const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  expect(resolveScriptIcon(tinyPng)).toEqual({ kind: "image", src: tinyPng });
+
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: {}, bindings: [], sources: {} },
+        "Bip.icon": (id: string) => (id === "cmd:local-img" ? tinyPng : null),
+        "Bip.search": [
+          { id: "cmd:emoji", label: "Deploy Emoji", kind: "Script", group: "Results", actions: ["run"], target: "/tmp/emoji", icon: "🚀" },
+          { id: "cmd:mono", label: "Deploy Mono", kind: "Script", group: "Results", actions: ["run"], target: "/tmp/mono", icon: "rocket" },
+          { id: "cmd:img", label: "Deploy Image", kind: "Script", group: "Results", actions: ["run"], target: "/tmp/img", icon: tinyPng },
+          { id: "cmd:local-img", label: "Deploy Local", kind: "Script", group: "Results", actions: ["run"], target: "/tmp/local", icon: "/tmp/icons/deploy.png" },
+        ],
+      },
+    },
+  });
+  await app.waitFor("Deploy Emoji");
+  expect(app.shows("id:script-icon-emoji-cmd:emoji")).toBe(true);
+  expect(app.shows("id:script-icon-name-cmd:mono")).toBe(true);
+  expect(app.shows("id:script-icon-image-cmd:img")).toBe(true);
+  await app.waitFor("id:script-icon-image-cmd:local-img");
+});
+
+test("File Search matchesRoot enforces path boundaries, filters scopes, toggles hidden, and handles unconfigured roots", async () => {
+  // Boundary & tilde safety checks.
+  expect(matchesRoot("/Users/a/proj/file.txt", "/Users/a/proj")).toBe(true);
+  expect(matchesRoot("/Users/a/proj", "/Users/a/proj")).toBe(true);
+  expect(matchesRoot("/Users/a/proj2/file.txt", "/Users/a/proj")).toBe(false);
+  expect(matchesRoot("/Users/a/proj2", "/Users/a/proj")).toBe(false);
+  expect(matchesRoot("/Users/alice/Documents/a.md", "~")).toBe(true);
+  expect(matchesRoot("/home/bob/notes.md", "~")).toBe(true);
+  expect(matchesRoot("/Volumes/Backup/a.md", "~")).toBe(false);
+  expect(matchesRoot("/tmp/scratch.txt", "~")).toBe(false);
+  expect(matchesRoot("/Users/alice/Documents/a.md", "~/Documents")).toBe(true);
+  expect(matchesRoot("/Users/alice/Documents2/a.md", "~/Documents")).toBe(false);
+  expect(matchesRoot("/Users/alice/Work/Documents/a.md", "~/Documents")).toBe(false);
+  expect(matchesRoot("/Volumes/Drive/Documents/a.md", "~/Documents")).toBe(false);
+
+  // actions() includes shift+mod+c on copy-file and bundle, and suppresses it when claimed globally.
+  const builtIn = actions(["open", "copy-file", "bundle", "path", "unknown-future-action"]);
+  expect(builtIn.find(a => a.id === "copy-file")?.shortcut).toBe("shift+mod+c");
+  expect(builtIn.find(a => a.id === "bundle")?.shortcut).toBe("shift+mod+c");
+  expect(builtIn.some(a => a.id === "unknown-future-action")).toBe(false);
+  const filtered = suppressConflictingActions(builtIn, { "cmd+shift+c": "clipboard.history" });
+  expect(filtered.find(a => a.id === "copy-file")?.shortcut).toBeUndefined();
+  expect(filtered.find(a => a.id === "bundle")?.shortcut).toBeUndefined();
+  expect(filtered.find(a => a.id === "path")?.shortcut).toBe("alt+mod+c");
+
+  // Multi-root scope filtering, hidden toggle (⇧⌘.), and keyboard nav (⌘Y, ⌘Return, Return).
+  const performed: string[] = [];
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": {
+          files: true,
+          values: { files: { roots: ["~/Documents", "/Volumes/Backup"] } },
+          bindings: [],
+          sources: {},
+        },
+        "Bip.files": (_query: string, _browse: boolean, hidden: boolean) => [
+          {
+            id: "file:/Users/demo/Documents/DESIGN.md",
+            label: "DESIGN.md",
+            kind: "File",
+            group: "Files",
+            actions: ["reveal", "open", "quick-look", "hidden", "path", "name"],
+            target: "/Users/demo/Documents/DESIGN.md",
+          },
+          {
+            id: "file:/Volumes/Backup/Documents/archive.zip",
+            label: "archive.zip",
+            kind: "File",
+            group: "Files",
+            actions: ["reveal", "open", "quick-look", "hidden", "path", "name"],
+            target: "/Volumes/Backup/Documents/archive.zip",
+          },
+          ...(hidden ? [{
+            id: "file:/Users/demo/Documents/.env",
+            label: ".env",
+            kind: "File",
+            group: "Files",
+            actions: ["reveal", "open", "quick-look", "hidden", "path", "name"],
+            target: "/Users/demo/Documents/.env",
+          }] : []),
+        ],
+        "Bip.preview": () => ({ kind: "md", size: 1024, modified: "2026-12-25" }),
+        "Bip.perform": (_id: string, _query: string, action: string) => {
+          performed.push(action);
+          return null;
+        },
+      },
+    },
+  });
+  await app.waitFor("Suggestions");
+  await app.press("id:lens-files");
+  await app.waitFor("DESIGN.md");
+  await app.waitFor("archive.zip");
+  expect(app.shows("id:file-icon-file:/Users/demo/Documents/DESIGN.md")).toBe(true);
+
+  // Filter scope to ~/Documents: /Volumes/Backup/Documents/archive.zip must NOT match!
+  await app.press("id:file-scope");
+  await app.press("In: Documents");
+  await app.waitUntil(() => !app.texts().includes("archive.zip"));
+  expect(app.texts()).toContain("DESIGN.md");
+
+  // Toggle hidden files via ⇧⌘.
+  await app.keyboard.press("shift+mod+.");
+  await app.waitFor(".env");
+  expect(app.texts()).toContain("Hidden: On");
+  await app.keyboard.press("shift+mod+.");
+  await app.waitUntil(() => !app.texts().includes(".env"));
+
+  // Keyboard shortcut: ⌘Y -> quick-look (hides palette after action).
+  await app.keyboard.press("mod+y");
+  await app.waitUntil(() => performed.length === 1);
+  expect(performed).toEqual(["quick-look"]);
+
+  // Keyboard shortcut: ⌘Return -> open on a fresh Files lens session.
+  const openApp = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": {
+          files: true,
+          values: { files: { roots: ["~/Documents"] } },
+          bindings: [],
+          sources: {},
+        },
+        "Bip.files": () => [{
+          id: "file:/Users/demo/Documents/DESIGN.md",
+          label: "DESIGN.md",
+          kind: "File",
+          group: "Files",
+          actions: ["reveal", "open", "quick-look", "hidden", "path", "name"],
+          target: "/Users/demo/Documents/DESIGN.md",
+        }],
+        "Bip.preview": () => ({ kind: "md", size: 1024, modified: "2026-12-25" }),
+        "Bip.perform": (_id: string, _query: string, action: string) => {
+          performed.push(action);
+          return null;
+        },
+      },
+    },
+  });
+  await openApp.waitFor("Suggestions");
+  await openApp.press("id:lens-files");
+  await openApp.waitFor("DESIGN.md");
+  await openApp.keyboard.press("mod+enter");
+  await openApp.waitUntil(() => performed.length === 2);
+  expect(performed).toEqual(["quick-look", "open"]);
+
+  // Unconfigured roots state shows setup prompt and hides scope/hidden controls.
+  const unconfigured = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { files: false, values: { files: { roots: [] } }, bindings: [], sources: {} },
+      },
+    },
+  });
+  await unconfigured.waitFor("Suggestions");
+  await unconfigured.press("id:lens-files");
+  await unconfigured.waitFor("Choose which folders to search");
+  expect(unconfigured.shows("id:choose-folders")).toBe(true);
+  expect(unconfigured.shows("id:file-scope")).toBe(false);
+  expect(unconfigured.shows("id:toggle-hidden")).toBe(false);
+});
+
+test("Script Prompt validates up to 3 arguments, handles errors and Escape; bip:// Links confirm cleanly", async () => {
+  const submitted: string[][] = [];
+  const linkCalls: [string, string][] = [];
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: {}, bindings: [], sources: {} },
+        "Bip.search": [{
+          id: "cmd:release",
+          label: "Cut Release",
+          kind: "Script",
+          group: "Results",
+          actions: ["run"],
+          target: "/tmp/release",
+        }],
+        "Bip.runCommand": (_id: string, _query: string, args: string[]) => {
+          if (!args.length) {
+            return { kind: "arguments", labels: ["Env", "Branch", "Tag", "IgnoredFourth"] };
+          }
+          submitted.push(args);
+          if (args[0] === "fail") throw new Error("Release script failed");
+          return { kind: "done", mode: "output", output: `Released ${args.join(":")}` };
+        },
+        "Bip.link": (url: string, decision: string) => {
+          linkCalls.push([url, decision]);
+          if (decision === "check") {
+            return { kind: "confirm", token: "tok-1", message: "Script: \"Cut Release\"\nCommand: \"cmd:release\"" };
+          }
+          if (decision === "cancel:tok-1") throw new Error("Link expired or changed; open it again");
+          if (decision === "once:tok-1" || decision === "always:tok-1") {
+            return { kind: "search", text: "approved-query" };
+          }
+          return null;
+        },
+      },
+    },
+  });
+
+  // 1. Script Prompt: caps at 3 argument fields, validates non-empty, submits via Enter, shows output.
+  await app.waitFor("Cut Release");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:arg-0");
+  expect(app.shows("id:arg-1")).toBe(true);
+  expect(app.shows("id:arg-2")).toBe(true);
+  expect(app.shows("id:arg-3")).toBe(false);
+  expect(app.enabled("id:submit")).toBe(false);
+
+  await app.type("id:arg-0", "prod");
+  await app.keyboard.press("enter");
+  await app.type("id:arg-1", "   ");
+  await app.keyboard.press("enter");
+  await app.waitFor("Required: Branch");
+  await app.clear("id:arg-1");
+  await app.type("id:arg-1", "main");
+  await app.keyboard.press("enter");
+  await app.type("id:arg-2", "v1.0");
+  await app.keyboard.press("enter");
+  await app.waitFor("Released prod:main:v1.0");
+  await app.waitFor("Finished");
+  expect(submitted).toEqual([["prod", "main", "v1.0"]]);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:palette");
+
+  // 2. Script error displays cleanly without lingering after Escape.
+  await app.keyboard.press("enter");
+  await app.waitFor("id:arg-0");
+  await app.type("id:arg-0", "fail");
+  await app.keyboard.press("enter");
+  await app.type("id:arg-1", "main");
+  await app.keyboard.press("enter");
+  await app.type("id:arg-2", "v2.0");
+  await app.keyboard.press("enter");
+  await app.waitFor("Failed");
+  await app.waitUntil(() => app.texts().some(t => t.includes("Release script failed")));
+  await app.keyboard.press("escape");
+  await app.waitFor("id:palette");
+
+  // 3. bip:// Links dialog: Cancel via Escape swallows expired cancel error cleanly; Run Once & Always Allow work.
+  await app.openWithUrl("bip://run/cmd:release");
+  await app.waitFor("Open this Bip link?");
+  expect(app.windowIds()).toContain("link");
+  expect(app.shows("id:link-cancel")).toBe(true);
+  expect(app.shows("id:link-once")).toBe(true);
+  expect(app.shows("id:link-always")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.windowIds().includes("link"));
+  expect(app.texts().some(t => t.includes("Link expired"))).toBe(false);
+
+  await app.openWithUrl("bip://run/cmd:release");
+  await app.waitFor("id:link-once");
+  await app.press("id:link-once");
+  await app.waitUntil(() => !app.windowIds().includes("link"));
+
+  await app.openWithUrl("bip://run/cmd:release");
+  await app.waitFor("id:link-always");
+  await app.press("id:link-always");
+  await app.waitUntil(() => !app.windowIds().includes("link"));
+
+  expect(linkCalls).toEqual([
+    ["bip://run/cmd:release", "check"],
+    ["bip://run/cmd:release", "cancel:tok-1"],
+    ["bip://run/cmd:release", "check"],
+    ["bip://run/cmd:release", "once:tok-1"],
+    ["bip://run/cmd:release", "check"],
+    ["bip://run/cmd:release", "always:tok-1"],
+  ]);
 });

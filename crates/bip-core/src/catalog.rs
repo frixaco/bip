@@ -443,7 +443,19 @@ impl Catalog {
     }
 
     pub fn icon_path(&self, id: &str) -> Option<PathBuf> {
-        self.bundles.get(id).cloned()
+        if let Some(path) = self.bundles.get(id) {
+            return Some(path.clone());
+        }
+        if id.starts_with("cmd:") {
+            return self
+                .commands
+                .iter()
+                .find(|row| row.id == id)
+                .and_then(|row| row.icon.as_deref())
+                .filter(|icon| icon.starts_with('/'))
+                .map(PathBuf::from);
+        }
+        None
     }
 
     fn decorate(&self, entry: &Row, group: &'static str) -> Row {

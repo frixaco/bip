@@ -201,13 +201,22 @@ fn peer_closed(stream: &mut UnixStream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return true;
     }
-    let mut byte = [0u8; 1];
-    let closed = match stream.read(&mut byte) {
-        Ok(0) => true,
-        Ok(_) => false,
-        Err(e) if e.kind() == ErrorKind::WouldBlock => false,
-        Err(_) => true,
-    };
+    let mut buf = [0u8; 256];
+    let mut closed = false;
+    for _ in 0..64 {
+        match stream.read(&mut buf) {
+            Ok(0) => {
+                closed = true;
+                break;
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            Err(_) => {
+                closed = true;
+                break;
+            }
+        }
+    }
     if stream.set_nonblocking(false).is_err() {
         return true;
     }
@@ -277,12 +286,14 @@ fn session(
             }
             let mut stream = reader.into_inner();
             loop {
-                if subscription.evicted.load(Ordering::Acquire) {
+                if stopped.load(Ordering::Acquire) || subscription.evicted.load(Ordering::Acquire) {
                     return;
                 }
                 match subscription.rx.recv_timeout(SUBSCRIBE_POLL) {
                     Ok(event) => {
-                        if subscription.evicted.load(Ordering::Acquire) {
+                        if stopped.load(Ordering::Acquire)
+                            || subscription.evicted.load(Ordering::Acquire)
+                        {
                             return;
                         }
                         if write(&mut stream, &json!({"event":event})).is_err() {
@@ -868,5 +879,125 @@ mod tests {
             call(&Mac, data, &json!({"method":"events.subscribe","extra":1})).unwrap_err(),
             "Unexpected field in events.subscribe"
         );
+    }
+
+    #[test]
+    fn abrupt_eof_with_trailing_bytes_and_oversized_messages() {
+        let temp = tempdir().unwrap();
+        let data = temp.path().to_path_buf();
+        let hub = EventHub::new();
+        let server = serve_with_events(
+            &Mac,
+            &data,
+            |req| {
+                if req["method"] == "ping" {
+                    Ok(json!("pong"))
+                } else {
+                    Err("Unknown method".into())
+                }
+            },
+            hub.clone(),
+        )
+        .unwrap();
+
+        // Client subscribes, sends trailing bytes, and abruptly closes without reading.
+        {
+            let mut raw = BufReader::new(Mac.connect(&data).unwrap());
+            let hello = json!({"version":VERSION});
+            write(raw.get_mut(), &hello).unwrap();
+            assert_eq!(read(&mut raw).unwrap(), hello);
+            write(raw.get_mut(), &json!({"method":"events.subscribe"})).unwrap();
+            assert_eq!(
+                read(&mut raw).unwrap(),
+                json!({"result":{"subscribed":true}})
+            );
+            wait_for_subscribers(&hub, 1);
+            raw.get_mut().write_all(b"trailing-bytes-before-eof\n").unwrap();
+        }
+        let started = Instant::now();
+        wait_for_subscribers(&hub, 0);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "abrupt EOF subscriber cleanup took too long: {:?}",
+            started.elapsed()
+        );
+
+        // Oversized message (> 1 MiB) is rejected by client helper AND by raw server read.
+        let huge = json!({"method": "ping", "pad": "x".repeat(LIMIT + 64)});
+        assert!(call(&Mac, &data, &huge).unwrap_err().contains("1 MiB"));
+
+        let mut raw = BufReader::new(Mac.connect(&data).unwrap());
+        let hello = json!({"version":VERSION});
+        write(raw.get_mut(), &hello).unwrap();
+        assert_eq!(read(&mut raw).unwrap(), hello);
+        let mut oversized = vec![b'a'; LIMIT + 16];
+        oversized.push(b'\n');
+        let _ = raw.get_mut().write_all(&oversized);
+        let err_reply = read(&mut raw).unwrap();
+        assert!(
+            err_reply["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("oversized"))
+        );
+
+        // Server stays healthy for subsequent RPCs.
+        assert_eq!(
+            call(&Mac, &data, &json!({"method":"ping"})).unwrap(),
+            json!("pong")
+        );
+        drop(server);
+    }
+
+    #[test]
+    fn concurrent_subscribers_and_rpc_stress() {
+        let temp = tempdir().unwrap();
+        let data = temp.path().to_path_buf();
+        let hub = EventHub::new();
+        let server = serve_with_events(
+            &Mac,
+            &data,
+            |req| Ok(req["n"].clone()),
+            hub.clone(),
+        )
+        .unwrap();
+
+        let mut subs = Vec::new();
+        for _ in 0..8 {
+            let dir = data.clone();
+            subs.push(thread::spawn(move || {
+                let mut count = 0usize;
+                subscribe(&Mac, &dir, |_| {
+                    count += 1;
+                    count < 5
+                })
+                .unwrap();
+                count
+            }));
+        }
+        wait_for_subscribers(&hub, 8);
+
+        let mut rpcs = Vec::new();
+        for i in 0..16 {
+            let dir = data.clone();
+            rpcs.push(thread::spawn(move || {
+                assert_eq!(
+                    call(&Mac, &dir, &json!({"method":"echo","n":i})).unwrap(),
+                    json!(i)
+                );
+            }));
+        }
+        for i in 0..5 {
+            hub.publish(&Event::Hotkey {
+                id: format!("stress-{i}"),
+            });
+        }
+        for h in rpcs {
+            h.join().unwrap();
+        }
+        for h in subs {
+            assert_eq!(h.join().unwrap(), 5);
+        }
+        wait_for_subscribers(&hub, 0);
+        drop(server);
     }
 }

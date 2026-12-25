@@ -300,9 +300,45 @@ fn offline_config_check_and_schema_work_without_running_daemon() {
         .unwrap();
     }
 
-    // Invalid `theme.toml` also fails offline with non-zero exit.
+    // Invalid `theme.toml` also fails offline with non-zero exit and error on stderr only.
     fs::write(config_dir.join("theme.toml"), "[unknown]\naccent = \"red\"\n").unwrap();
     let theme_err = bip(&["config", "check"]);
     assert!(!theme_err.status.success());
+    assert!(theme_err.stdout.is_empty());
     assert!(String::from_utf8_lossy(&theme_err.stderr).contains("theme.toml"));
+
+    // Restore valid theme.toml in BIP_CONFIG_DIR and write a broken config in HOME/.config/bip
+    // to verify BIP_CONFIG_DIR precedence (and empty BIP_CONFIG_DIR fallback to HOME).
+    fs::write(
+        config_dir.join("theme.toml"),
+        "[light]\nprimary = \"#d97706\"\n",
+    )
+    .unwrap();
+    let home_config = dir.path().join(".config/bip");
+    fs::create_dir_all(&home_config).unwrap();
+    fs::write(home_config.join("config.toml"), "[broken =").unwrap();
+
+    // BIP_CONFIG_DIR wins over broken HOME/.config/bip.
+    let override_ok = bip(&["config", "check"]);
+    assert!(override_ok.status.success());
+    assert!(override_ok.stdout.is_empty());
+    assert!(override_ok.stderr.is_empty());
+
+    // Empty BIP_CONFIG_DIR falls back to HOME/.config/bip (and catches its syntax error).
+    let fallback_err = Command::new(env!("CARGO_BIN_EXE_bip"))
+        .env("HOME", dir.path())
+        .env("BIP_CONFIG_DIR", "")
+        .env("BIP_DATA_DIR", &data_dir)
+        .args(["config", "check"])
+        .output()
+        .unwrap();
+    assert!(!fallback_err.status.success());
+    assert!(fallback_err.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&fallback_err.stderr).contains("config.toml"));
+
+    // `bip events --count 0` fails offline with error on stderr and empty stdout.
+    let count_zero = bip(&["events", "--count", "0"]);
+    assert!(!count_zero.status.success());
+    assert!(count_zero.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&count_zero.stderr).contains("positive integer"));
 }

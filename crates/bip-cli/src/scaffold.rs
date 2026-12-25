@@ -64,6 +64,7 @@ pub fn create(name: &str) -> Result<(), String> {
         );
     }
     let root = env::var_os("BIP_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
         .map(Into::into)
         .or_else(|| env::home_dir().map(|p| p.join(".config/bip")))
         .ok_or("No configuration folder")?;

@@ -91,7 +91,7 @@ function parseThreadRows(payload: unknown, source: "local" | "api"): AmpThread[]
     const id = extractThreadId(row);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    const rawTitle = typeof row.title === "string" ? row.title.replace(/[\r\n\t]+/g, " ").trim() : "";
+    const rawTitle = typeof row.title === "string" ? row.title.replace(/[\x00-\x1f\x7f]+/g, " ").trim() : "";
     const updated =
       typeof row.updatedAt === "string"
         ? row.updatedAt
@@ -224,6 +224,8 @@ function AmpExtensionApp() {
     return (id ? all.find(t => t.id === id) : undefined) ?? all[0] ?? null;
   });
 
+  let disposed = false;
+
   async function syncIsland(nextThreads: AmpThread[]) {
     const currentById = new Map<string, AmpThread>();
     for (const thread of nextThreads) {
@@ -233,20 +235,28 @@ function AmpExtensionApp() {
     for (const thread of nextThreads) {
       const actId = activityIdFor(thread.id);
       if (thread.phase === "awaiting_approval") {
-        await bip.island.push({
-          id: actId,
-          title: `Approval needed: ${thread.title}`,
-          when: REX_BUNDLE_ID,
-        });
-        activeIsland.set(thread.id, { phase: thread.phase, title: thread.title });
+        try {
+          await bip.island.push({
+            id: actId,
+            title: `Approval needed: ${thread.title}`,
+            when: REX_BUNDLE_ID,
+          });
+          activeIsland.set(thread.id, { phase: thread.phase, title: thread.title });
+        } catch {
+          // Skip invalid or rejected activity update without blocking remaining threads.
+        }
       } else if (thread.phase === "working") {
-        await bip.island.push({
-          id: actId,
-          title: thread.title,
-          progress: thread.progress,
-          when: REX_BUNDLE_ID,
-        });
-        activeIsland.set(thread.id, { phase: thread.phase, title: thread.title });
+        try {
+          await bip.island.push({
+            id: actId,
+            title: thread.title,
+            progress: thread.progress,
+            when: REX_BUNDLE_ID,
+          });
+          activeIsland.set(thread.id, { phase: thread.phase, title: thread.title });
+        } catch {
+          // Skip invalid or rejected activity update without blocking remaining threads.
+        }
       } else if (activeIsland.has(thread.id)) {
         try {
           await bip.island.end(actId, `Finished: ${thread.title}`);
@@ -271,22 +281,34 @@ function AmpExtensionApp() {
   }
 
   async function hydrate() {
-    const [cached, storedToken] = await Promise.all([
-      bip.storage.get<StoredThreads>("threads"),
-      bip.secrets.get(API_TOKEN_KEY),
-    ]);
-    hasToken.set(Boolean(storedToken && storedToken.trim().length > 0));
-    if (cached && Array.isArray(cached.threads)) {
-      threads.set(cached.threads);
+    try {
+      const [cached, storedToken] = await Promise.all([
+        bip.storage.get<StoredThreads>("threads").catch(() => undefined),
+        bip.secrets.get(API_TOKEN_KEY).catch(() => undefined),
+      ]);
+      if (disposed) return;
+      hasToken.set(Boolean(storedToken && storedToken.trim().length > 0));
+      if (cached && Array.isArray(cached.threads)) {
+        threads.set(cached.threads);
+      }
+    } catch {
+      // Ignore hydration errors and proceed with live poll.
     }
   }
 
   async function poll() {
-    if (loading()) return;
+    if (disposed || loading()) return;
     loading.set(true);
     errorNote.set(null);
     try {
-      const storedToken = await bip.secrets.get(API_TOKEN_KEY);
+      let storedToken: string | undefined;
+      let secretError: string | null = null;
+      try {
+        storedToken = await bip.secrets.get(API_TOKEN_KEY);
+      } catch (error) {
+        secretError = String(error);
+      }
+      if (disposed) return;
       const tokenPresent = Boolean(storedToken && storedToken.trim().length > 0);
       hasToken.set(tokenPresent);
 
@@ -294,8 +316,9 @@ function AmpExtensionApp() {
         fetchLocalThreads(),
         tokenPresent
           ? fetchApprovalThreadsFromApi(storedToken!.trim())
-          : Promise.resolve({ threads: [], error: null }),
+          : Promise.resolve({ threads: [], error: secretError }),
       ]);
+      if (disposed) return;
 
       const merged = mergeThreads(localResult.threads, apiResult.threads);
       threads.set(merged);
@@ -315,9 +338,9 @@ function AmpExtensionApp() {
           : "Local CLI only · Add API token for awaiting_approval checks",
       );
     } catch (error) {
-      errorNote.set(String(error));
+      if (!disposed) errorNote.set(String(error));
     } finally {
-      loading.set(false);
+      if (!disposed) loading.set(false);
     }
   }
 
@@ -360,6 +383,7 @@ function AmpExtensionApp() {
     void poll();
   }, POLL_MS);
   cleanup(() => {
+    disposed = true;
     clearInterval(timer);
     stopPress();
   });

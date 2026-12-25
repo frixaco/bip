@@ -71,7 +71,7 @@ export const ICON_PATHS = {
     "M18.7 5.3 L17.3 6.7",
     "M6.7 17.3 L5.3 18.7",
   ],
-  moon: ["M20 14.5 A8 8 0 1 1 9.5 4 A6.5 6.5 0 0 0 20 14.5 Z"],
+  moon: ["M20 14.5 A8 8 0 1 1 9.5 4 A7.5 7.5 0 0 0 20 14.5 Z"],
   sparkles: [
     "M12 3 L13.8 8.8 L19.5 10.5 L13.8 12.2 L12 18 L10.2 12.2 L4.5 10.5 L10.2 8.8 Z",
     "M19 15 V19",
@@ -99,7 +99,7 @@ export const ICON_PATHS = {
   ],
   help: [
     circle(12, 12, 9),
-    "M9.5 9.5 A2.5 2.5 0 0 1 14.5 10 C14.5 12 12 12.2 12 14",
+    "M9.5 9.5 A2.55 2.55 0 0 1 14.5 10 C14.5 12 12 12.2 12 14",
     "M12 17.5 H12.05",
   ],
   eye: [
@@ -166,14 +166,14 @@ export const ICON_PATHS = {
     "M12 3 A13.5 13.5 0 0 1 12 21 A13.5 13.5 0 0 1 12 3",
   ],
   hash: ["M5 9 H19", "M5 15 H19", "M10 4 L8 20", "M16 4 L14 20"],
-  edit: ["M16.5 4.5 A2.1 2.1 0 0 1 19.5 7.5 L9 18 L4 19.5 L5.5 14.5 Z"],
+  edit: ["M16.5 4.5 A2.15 2.15 0 0 1 19.5 7.5 L9 18 L4 19.5 L5.5 14.5 Z"],
   share: [
     "M12 3 V15",
     "M8 7 L12 3 L16 7",
     "M5 12 V19 A2 2 0 0 0 7 21 H17 A2 2 0 0 0 19 19 V12",
   ],
   puzzle: [
-    "M5 7 H9.5 A2 2 0 1 1 13.5 7 H18 A1 1 0 0 1 19 8 V11.5 A2 2 0 1 1 19 15.5 V19 A1 1 0 0 1 18 20 H14.5 A2 2 0 1 0 10.5 20 H6 A1 1 0 0 1 5 19 V8 A1 1 0 0 1 5 7 Z",
+    "M6 7 H9.5 A2 2 0 1 1 13.5 7 H18 A1 1 0 0 1 19 8 V11.5 A2 2 0 1 1 19 15.5 V19 A1 1 0 0 1 18 20 H14.5 A2 2 0 1 0 10.5 20 H6 A1 1 0 0 1 5 19 V8 A1 1 0 0 1 6 7 Z",
   ],
   power: ["M12 3 V11", "M17.6 6.4 A8 8 0 1 1 6.4 6.4"],
   sliders: [
@@ -201,8 +201,8 @@ export const ICON_PATHS = {
     "M21 15.5 L16 10.5 L6 20",
   ],
   link: [
-    "M10 13 A4.5 4.5 0 0 0 16.4 13.5 L19 10.9 A4.5 4.5 0 0 0 12.6 4.5 L11.2 5.9",
-    "M14 11 A4.5 4.5 0 0 0 7.6 10.5 L5 13.1 A4.5 4.5 0 0 0 11.4 19.5 L12.8 18.1",
+    "M10 13 A4.55 4.55 0 0 0 16.4 13.5 L19 10.9 A4.55 4.55 0 0 0 12.6 4.5 L11.2 5.9",
+    "M14 11 A4.55 4.55 0 0 0 7.6 10.5 L5 13.1 A4.55 4.55 0 0 0 11.4 19.5 L12.8 18.1",
   ],
   mail: [
     "M4 5 H20 A2 2 0 0 1 22 7 V17 A2 2 0 0 1 20 19 H4 A2 2 0 0 1 2 17 V7 A2 2 0 0 1 4 5 Z",
@@ -266,7 +266,7 @@ export function Icon(p: {
   accessibilityLabel?: string;
   class?: string;
 }) {
-  const dimension = () => p.size ?? 16;
+  const dimension = () => Math.max(0, Number.isFinite(p.size) ? p.size! : 16);
   return (
     <Canvas
       testID={p.testID}
@@ -275,13 +275,15 @@ export function Icon(p: {
       style={{ width: dimension(), height: dimension() }}
       draw={(cx, { width, height }) => {
         const scale = Math.min(width, height) / 24;
-        if (scale <= 0) return;
+        if (!Number.isFinite(scale) || scale <= 0) return;
         const paths = ICON_PATHS[p.name];
         if (!paths) return;
+        const opticalStroke = Math.min(2.35, Math.max(1.75, 1.15 / scale));
         cx.save();
+        cx.translate((width - 24 * scale) / 2, (height - 24 * scale) / 2);
         cx.scale(scale, scale);
         cx.strokeStyle = resolveTone(p.tone ?? "foreground");
-        cx.lineWidth = p.strokeWidth ?? 1.75;
+        cx.lineWidth = p.strokeWidth ?? opticalStroke;
         cx.lineCap = "round";
         cx.lineJoin = "round";
         for (const d of paths) {
@@ -303,8 +305,8 @@ export function Ring(p: {
   testID?: string;
   accessibilityLabel?: string;
 }) {
-  const dimension = () => p.size ?? 36;
-  const stroke = () => p.strokeWidth ?? 3;
+  const dimension = () => Math.max(0, Number.isFinite(p.size) ? p.size! : 36);
+  const stroke = () => (Number.isFinite(p.strokeWidth) && p.strokeWidth! > 0 ? p.strokeWidth! : 3);
   const clamped = () => Math.max(0, Math.min(100, Number.isFinite(p.percent) ? p.percent : 0));
   const labelToneClass = () => {
     switch (p.tone) {
@@ -312,6 +314,7 @@ export function Ring(p: {
       case "destructive": return "text-destructive";
       case "primary": return "text-primary";
       case "muted": return "text-muted-foreground";
+      case "secondary": return "text-secondary-foreground";
       default: return "text-foreground";
     }
   };
@@ -325,8 +328,10 @@ export function Ring(p: {
       <Canvas
         style={{ width: dimension(), height: dimension() }}
         draw={(cx, { width, height }) => {
-          const sw = stroke();
-          const radius = Math.max(1, (Math.min(width, height) - sw) / 2);
+          const minDim = Math.min(width, height);
+          if (!Number.isFinite(minDim) || minDim <= 0) return;
+          const sw = Math.min(Math.max(0.5, stroke()), minDim / 2);
+          const radius = Math.max(0.25, (minDim - sw) / 2);
           const centerX = width / 2;
           const centerY = height / 2;
           const pct = clamped();

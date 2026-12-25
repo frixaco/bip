@@ -333,13 +333,15 @@ fn with_keys(
 }
 
 fn chord(text: &str) -> Result<HotKey, &'static str> {
-    // The config schema accepts two Mac spellings that global-hotkey does not.
+    // The config schema accepts Mac and UI spellings that global-hotkey does not.
     let normalized = text
         .to_ascii_lowercase()
         .split('+')
         .map(|s| match s.trim() {
             "opt" => "alt",
             "return" => "enter",
+            "plus" => "=",
+            "spacebar" => "space",
             part => part,
         })
         .collect::<Vec<_>>()
@@ -351,7 +353,22 @@ fn chord(text: &str) -> Result<HotKey, &'static str> {
     }
     // global-hotkey uses a permission-gated event tap for media keys. Only use Carbon.
     let name = key.key.to_string();
-    if name.starts_with("Media") || key.key == Code::CapsLock {
+    if name.starts_with("Media")
+        || matches!(
+            key.key,
+            Code::CapsLock
+                | Code::AltLeft
+                | Code::AltRight
+                | Code::ControlLeft
+                | Code::ControlRight
+                | Code::MetaLeft
+                | Code::MetaRight
+                | Code::ShiftLeft
+                | Code::ShiftRight
+                | Code::Fn
+                | Code::FnLock
+        )
+    {
         return Err("media and modifier keys are not supported");
     }
     let function = name
@@ -587,7 +604,19 @@ mod tests {
             "alt+2",
             "Opt+2",
             "option+control+space",
+            "cmd+return",
+            "cmd+up",
+            "cmd+,",
+            "cmd+.",
+            "cmd+-",
+            "cmd+plus",
+            "cmd+=",
+            "cmd+backspace",
+            "alt+delete",
+            "cmd+spacebar",
+            "F1",
             "F13",
+            "F20",
         ] {
             assert!(chord(key).is_ok(), "{key}");
         }
@@ -597,8 +626,14 @@ mod tests {
         for key in [
             "a",
             "shift+a",
+            "shift+space",
             "cmd+MediaPlayPause",
             "cmd+MediaTrackNext",
+            "cmd+ShiftLeft",
+            "cmd+AltRight",
+            "cmd+MetaLeft",
+            "cmd+ControlLeft",
+            "cmd+CapsLock",
             "ctrl+control+s",
             "alt+",
         ] {
@@ -606,6 +641,8 @@ mod tests {
         }
         assert_eq!(chord("ctrl+alt+s"), chord("Option + Control + KeyS"));
         assert_eq!(chord("Opt + Return"), chord("alt+enter"));
+        assert_eq!(chord("cmd+plus"), chord("cmd+="));
+        assert_eq!(chord("cmd+spacebar"), chord("cmd+space"));
     }
 
     #[test]

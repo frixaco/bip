@@ -164,6 +164,10 @@ test("expanded V5 island renders 620pt solid-black 2-row 3-tile layout with rema
   await app.press("id:island-shelf-drag-all");
   expect(written).toContain("/tmp/DESIGN.md\n/tmp/hero.png\n/tmp/notes.txt");
   await app.waitFor("id:island-hud");
+  // Expanded HUD must sit below the top bar so a hardware camera notch never obscures it.
+  const topBarBox = app.layout("id:island-top-bar")!;
+  const expandedHudBox = app.layout("id:island-expanded-hud")!;
+  expect(expandedHudBox.y).toBeGreaterThanOrEqual(topBarBox.y + topBarBox.height);
   expect(app.texts()).toContain("Copied");
   expect(app.texts()).toContain("3 files");
   await app.clock!.runFor(1500);
@@ -280,6 +284,57 @@ test("module ordering and visibility toggles control which tiles render and wher
   await filtered.waitFor("id:island-tile-ai-limits");
   expect(filtered.shows("id:island-tile-servers")).toBe(false);
   expect(filtered.shows("id:island-tile-shelf")).toBe(false);
+  // Single row-1 tile must expand to full width (588pt inside 620pt shell with 16pt padding) and preserve 164pt height.
+  const soloAiBox = filtered.layout("id:island-tile-ai-limits")!;
+  expect(soloAiBox.height).toBe(164);
+  expect(soloAiBox.width).toBeGreaterThanOrEqual(580);
+
+  // Two-tile layout (servers + shelf): solo row-1 servers tile expands full width at 164pt height above shelf.
+  const twoTiles = await open("../App.tsx", {
+    platform: "macos", clock: {},
+    modules: { "bip-native": {
+      "Bip.start": { values: { island: { enabled: true } }, bindings: [], sources: {} },
+      "Bip.request": (req: { method: string }) => {
+        if (req.method === "island.context") {
+          return { ...BASE_CONTEXT, showAiLimits: false, showServers: true, showShelf: true };
+        }
+        if (req.method === "island.list") return [{ id: "b", title: "Work", progress: 0.2, when: null, finished: false }];
+        return [];
+      },
+      "Bip.widget": null, "Bip.search": [], "Bip.audio": { apps: [] },
+    } },
+  });
+  await twoTiles.waitFor("id:island-open");
+  await twoTiles.press("id:island-open");
+  await twoTiles.waitFor("id:island-tile-servers");
+  await twoTiles.waitFor("id:island-tile-shelf");
+  const soloSrvBox = twoTiles.layout("id:island-tile-servers")!;
+  const twoShelfBox = twoTiles.layout("id:island-tile-shelf")!;
+  expect(soloSrvBox.height).toBe(164);
+  expect(Math.abs(soloSrvBox.width - twoShelfBox.width)).toBeLessThanOrEqual(2);
+  expect(twoShelfBox.y).toBeGreaterThan(soloSrvBox.y);
+
+  // Zero-tile layout renders a compact settings fallback instead of an empty collapsed shell.
+  const zeroTiles = await open("../App.tsx", {
+    platform: "macos", clock: {},
+    modules: { "bip-native": {
+      "Bip.start": { values: { island: { enabled: true } }, bindings: [], sources: {} },
+      "Bip.request": (req: { method: string }) => {
+        if (req.method === "island.context") {
+          return { ...BASE_CONTEXT, showAiLimits: false, showServers: false, showShelf: false };
+        }
+        if (req.method === "island.list") return [{ id: "b", title: "Work", progress: 0.2, when: null, finished: false }];
+        return [];
+      },
+      "Bip.widget": null, "Bip.search": [], "Bip.audio": { apps: [] },
+    } },
+  });
+  await zeroTiles.waitFor("id:island-open");
+  await zeroTiles.press("id:island-open");
+  await zeroTiles.waitFor("id:island-empty-modules");
+  expect(zeroTiles.shows("id:island-tile-ai-limits")).toBe(false);
+  expect(zeroTiles.shows("id:island-tile-servers")).toBe(false);
+  expect(zeroTiles.shows("id:island-tile-shelf")).toBe(false);
 });
 
 test("HUD parser and showMediaHud gate handle volume, muted, brightness, and copy notices cleanly", () => {
@@ -311,6 +366,8 @@ test("HUD parser and showMediaHud gate handle volume, muted, brightness, and cop
     .toEqual([["shelf"], ["servers", "ai_limits"]]);
   expect(layoutRows(["ai_limits", "servers", "shelf"], { ai_limits: false, servers: true, shelf: false }))
     .toEqual([["servers"]]);
+  expect(layoutRows(["ai_limits", "ai_limits", "shelf", "shelf"], { ai_limits: true, servers: true, shelf: true }))
+    .toEqual([["ai_limits"], ["shelf"]]);
   expect(remainingPercent({ name: "5h", used: 64, reset: null })).toBe(36);
   expect(remainingPercent({ name: "5h", used: 120, reset: null })).toBe(0);
   expect(remainingPercent({ name: "5h", used: -5, reset: null })).toBe(100);
@@ -342,4 +399,55 @@ test("dropping files on the island shelves them and works with reduce motion", a
     method: "shelf.add",
     uris: ["file:///tmp/DESIGN.md", "file:///tmp/hero.png"],
   });
+});
+
+test("fullscreen context hides island and restores it when fullscreen exits, and non-media HUD works with showMediaHud=false", async () => {
+  let hidden = true;
+  const hiddenApp = await open("../App.tsx", {
+    platform: "macos", clock: {},
+    modules: { "bip-native": {
+      "Bip.start": { values: { island: { enabled: true } }, bindings: [], sources: {} },
+      "Bip.request": (req: { method: string }) => {
+        if (req.method === "island.context") return { ...BASE_CONTEXT, hidden };
+        if (req.method === "island.list") return [{ id: "b", title: "Ready", progress: null, when: null, finished: false }];
+        return [];
+      },
+      "Bip.widget": null, "Bip.search": [], "Bip.audio": { apps: [] },
+    } },
+  });
+  await hiddenApp.clock!.runFor(100);
+  expect(hiddenApp.shows("id:island-surface")).toBe(false);
+  // Once full-screen exits, the 1s coverage poll mounts the island surface again.
+  hidden = false;
+  await hiddenApp.clock!.runFor(1100);
+  await hiddenApp.waitFor("id:island-surface");
+
+  const gatedApp = await open("../App.tsx", {
+    platform: "macos", clock: {},
+    modules: { "bip-native": {
+      "Bip.start": { values: { island: { enabled: true } }, bindings: [], sources: {} },
+      "Bip.request": (req: { method: string }) => {
+        if (req.method === "island.context") return { ...BASE_CONTEXT, showMediaHud: false };
+        if (req.method === "shelf.list") {
+          return [
+            { id: 1, name: "DESIGN.md", path: "/tmp/DESIGN.md", available: true },
+            { id: 2, name: "notes.txt", path: "/tmp/notes.txt", available: true },
+          ];
+        }
+        if (req.method === "island.list") return [{ id: "b", title: "Ready", progress: null, when: null, finished: false }];
+        return [];
+      },
+      "Bip.write": () => "",
+      "Bip.widget": null, "Bip.search": [], "Bip.audio": { apps: [] },
+    } },
+  });
+  await gatedApp.waitFor("id:island-open");
+  await gatedApp.press("id:island-open");
+  await gatedApp.waitFor("id:island-shelf-drag-all");
+  // Non-media copy notices still render below the top bar when showMediaHud is false.
+  await gatedApp.press("id:island-shelf-drag-all");
+  await gatedApp.waitFor("id:island-hud-icon-check");
+  expect(gatedApp.texts()).toContain("Copied");
+  await gatedApp.clock!.runFor(1500);
+  expect(gatedApp.shows("id:island-hud")).toBe(false);
 });

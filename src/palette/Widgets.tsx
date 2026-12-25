@@ -13,7 +13,7 @@ import {
   type Limit,
 } from "../state/limits";
 import { useLimits, useMedia, type SharedFeed, type Track } from "../state/media";
-import { power, runPower } from "../state/power";
+import { activeAwakePreset, power, runPower } from "../state/power";
 import { Chip, Icon, Ring, Toggle } from "../ui";
 import { frosted } from "../ui/glass";
 import { cardSurface, tooltipSurface } from "../ui/tokens";
@@ -34,7 +34,7 @@ function Provider(p: {
   id: string; name: string; shortcut: string; usage: SharedFeed<Limit[]>; compact: boolean; open: () => void;
 }) {
   const stale = () => !!p.usage.error() && !!p.usage()?.length;
-  const status = () => p.usage.loading() ? "Checking…" : limitStatus(p.usage.error());
+  const status = () => (p.usage.loading() || p.usage.state() === "unresolved") ? "Checking…" : limitStatus(p.usage.error());
   const primary = computed(() => {
     const list = p.usage();
     if (!list?.length) return undefined;
@@ -96,10 +96,12 @@ function Provider(p: {
 }
 
 function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; extend: () => void; compact: boolean }) {
+  const chosenPreset = signal<string | null>(null);
   const active = () => power().active;
   const timed = () => active() && power().remaining !== null;
+  const selectedPreset = computed(() => activeAwakePreset(power(), chosenPreset()));
   const detail = () => [power().label, active() && power().lid && "Lid may close", power().warning].filter(Boolean).join(" · ");
-  return <View class={`flex-1 justify-between px-3 py-2 ${active() ? "bg-primary-soft" : ""}`}>
+  return <View class={`flex-1 justify-between px-2.5 py-2 ${active() ? "bg-primary-soft" : ""}`}>
     <View class="flex-row items-center gap-1.5">
       <Icon name="coffee" size={14} tone={active() ? "primary" : "muted"} />
       <Text class="text-[12px] font-medium text-foreground">Keep Awake</Text>
@@ -110,7 +112,12 @@ function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; e
       >
         {power().label}
       </Text>
-      <Toggle id="widget-keep-awake-toggle" label="Keep Awake" checked={active()} set={() => p.toggle()} />
+      <Toggle
+        id="widget-keep-awake-toggle"
+        label="Keep Awake"
+        checked={active()}
+        set={() => { chosenPreset.set(null); p.toggle(); }}
+      />
     </View>
     <View class="flex-row items-center gap-1">
       <Each of={p.compact ? AWAKE_DURATIONS.slice(0, 3) : AWAKE_DURATIONS}>
@@ -118,8 +125,8 @@ function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; e
           <Chip
             id={`widget-keep-awake-${item().value}`}
             label={item().label}
-            tone={active() && power().label === item().label ? "primary" : "default"}
-            press={() => p.start(item().value)}
+            tone={selectedPreset() === item().value ? "primary" : "default"}
+            press={() => { chosenPreset.set(item().value); p.start(item().value); }}
             accessibilityLabel={`Keep Awake for ${item().value === "forever" ? "indefinitely" : item().label}`}
           />
         )}
@@ -128,9 +135,10 @@ function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; e
       <Chip
         id="widget-keep-awake-extend"
         label="+30m"
-        tone={timed() ? "primary" : "default"}
-        press={p.extend}
-        accessibilityLabel={timed() ? "Extend Keep Awake by 30 minutes" : "Start Keep Awake for 30 minutes"}
+        tone={timed() ? "primary" : active() ? "default" : "muted"}
+        disabled={!active()}
+        press={() => { chosenPreset.set(null); p.extend(); }}
+        accessibilityLabel={active() ? "Extend Keep Awake by 30 minutes" : "Extend Keep Awake by 30 minutes (start a session first)"}
       />
     </View>
   </View>;
@@ -240,7 +248,7 @@ export function Widgets(p: {
       if (next?.y === card.y) p.select(next.index);
     } else if (card.y + dy >= 0) {
       const y = card.y + dy;
-      p.select(grid()[y]?.[columnAcross(p.rows[card.y], card.x, p.rows[y])].index ?? -1);
+      p.select(grid()[y]?.[columnAcross(p.rows[card.y], card.x, p.rows[y])]?.index ?? -1);
     }
   }
 
@@ -310,8 +318,9 @@ export function Widgets(p: {
                 toggle={() => { p.select(card().index); void open(powerId); }}
                 start={duration => { p.select(card().index); void press("start", duration); }}
                 extend={() => {
+                  if (!power().active) return;
                   p.select(card().index);
-                  void press(power().active && power().remaining !== null ? "extend" : "start", "30m");
+                  void press("extend", "30m");
                 }}
               />
             </If>

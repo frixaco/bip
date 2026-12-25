@@ -3,10 +3,15 @@ import { formatChordParts, keyEventToChord, normalizeChord } from "../src/settin
 
 test("chord helpers normalize, format keycaps, and convert hardware key events cleanly", () => {
   expect(normalizeChord("Command + Shift + C")).toBe("shift+cmd+c");
+  expect(normalizeChord("Command+Shift+KeyC")).toBe("shift+cmd+c");
   expect(normalizeChord("opt+1")).toBe("alt+1");
+  expect(normalizeChord("opt+return")).toBe("alt+enter");
+  expect(normalizeChord("cmd+plus")).toBe("cmd+=");
   expect(formatChordParts("cmd+space")).toEqual(["⌘", "Space"]);
   expect(formatChordParts("cmd+shift+c")).toEqual(["⇧", "⌘", "C"]);
   expect(formatChordParts("alt+2")).toEqual(["⌥", "2"]);
+  expect(formatChordParts("cmd+enter")).toEqual(["⌘", "↵"]);
+  expect(formatChordParts("cmd+up")).toEqual(["⌘", "↑"]);
 
   const baseEvent = {
     key: "",
@@ -22,7 +27,32 @@ test("chord helpers normalize, format keycaps, and convert hardware key events c
   expect(keyEventToChord({ ...baseEvent, key: "Escape", code: "Escape" })).toEqual({ cancelled: true });
   expect(keyEventToChord({ ...baseEvent, key: "Backspace", code: "Backspace" })).toEqual({ cleared: true });
   expect(keyEventToChord({ ...baseEvent, key: "Meta", code: "MetaLeft", modifiers: { ...baseEvent.modifiers, platform: true } })).toEqual({});
+  expect(keyEventToChord({ ...baseEvent, key: "Shift", code: "ShiftLeft", modifiers: { ...baseEvent.modifiers, shift: true } })).toEqual({});
   expect(keyEventToChord({ ...baseEvent, key: "k", code: "KeyK" }).error).toContain("Include a modifier key");
+  expect(
+    keyEventToChord({
+      ...baseEvent,
+      key: "K",
+      code: "KeyK",
+      modifiers: { ...baseEvent.modifiers, shift: true },
+    }).error,
+  ).toContain("Include a modifier key");
+  expect(
+    keyEventToChord({
+      ...baseEvent,
+      key: "Tab",
+      code: "Tab",
+      modifiers: { ...baseEvent.modifiers, platform: true },
+    }).error,
+  ).toContain("reserved for the App Switcher");
+  expect(
+    keyEventToChord({
+      ...baseEvent,
+      key: "Tab",
+      code: "Tab",
+      modifiers: { ...baseEvent.modifiers, platform: true, shift: true },
+    }).error,
+  ).toContain("reserved for the App Switcher");
   expect(
     keyEventToChord({
       ...baseEvent,
@@ -39,6 +69,39 @@ test("chord helpers normalize, format keycaps, and convert hardware key events c
       modifiers: { ...baseEvent.modifiers, platform: true, shift: true },
     }),
   ).toEqual({ chord: "shift+cmd+c" });
+  expect(
+    keyEventToChord({
+      ...baseEvent,
+      key: "Enter",
+      code: "Enter",
+      modifiers: { ...baseEvent.modifiers, alt: true },
+    }),
+  ).toEqual({ chord: "alt+enter" });
+  expect(
+    keyEventToChord({
+      ...baseEvent,
+      key: "ArrowUp",
+      code: "ArrowUp",
+      modifiers: { ...baseEvent.modifiers, control: true, platform: true },
+    }),
+  ).toEqual({ chord: "ctrl+cmd+up" });
+  expect(
+    keyEventToChord({
+      ...baseEvent,
+      key: ",",
+      code: "Comma",
+      modifiers: { ...baseEvent.modifiers, platform: true },
+    }),
+  ).toEqual({ chord: "cmd+," });
+  expect(
+    keyEventToChord({
+      ...baseEvent,
+      key: "Backspace",
+      code: "",
+      modifiers: { ...baseEvent.modifiers, platform: true },
+    }),
+  ).toEqual({ chord: "cmd+backspace" });
+  expect(keyEventToChord({ ...baseEvent, key: "F13", code: "F13" })).toEqual({ chord: "f13" });
 });
 
 test("V5 Settings shell shows monochrome sidebar, gear tooltips without inline TOML pills, and clean Keep Awake session header", async () => {
@@ -325,4 +388,109 @@ test("Surfaces island module toggles/order and Mixer Discord/Teams opt-in persis
   await app.press("id:settings-switcher");
   await app.waitFor("id:switcher-enabled");
   expect(app.texts().some(t => /\bH\b.*\bQ\b|Press H to hide|Press Q to quit/i.test(t))).toBe(false);
+});
+
+test("Settings search filters and navigates panes, persists updates.mode, resets recording on tab switch, and normalizes island modules", async () => {
+  let updatesMode = "ask";
+  let islandModules: string[] = ["shelf", "shelf"];
+  let powerState = {
+    active: true,
+    paused: true,
+    source: "Manual",
+    remaining: null as number | null,
+    label: "Paused",
+    lid: false,
+    lidReady: true,
+    withheld: false,
+    accessibility: true,
+  };
+
+  const state = () => ({
+    values: {
+      hotkeys: {},
+      updates: { mode: updatesMode },
+      island: { enabled: true, modules: [...islandModules] },
+      keep_awake: { lid_closed: true, display_may_sleep: true },
+    },
+    sources: {},
+    bindings: [],
+  });
+
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": state(),
+        "Bip.request": ({ method }: { method: string }) => {
+          if (method === "power.status") return powerState;
+          if (method === "power.display") return null;
+          if (method === "accessibility.status") return { granted: true, settingsFront: false };
+          return null;
+        },
+        "Bip.edit": (group: string, key: string, value: unknown) => {
+          if (group === "updates" && key === "mode" && typeof value === "string") updatesMode = value;
+          if (group === "island" && key === "modules" && Array.isArray(value)) islandModules = value as string[];
+          return state();
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Suggestions");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-search");
+
+  // Search filter navigates cleanly for every key settings keyword and shows empty state on miss.
+  for (const [query, expectedPaneId] of [
+    ["lid", "id:power-session-heading"],
+    ["island", "id:enable-island"],
+    ["switcher", "id:switcher-enabled"],
+    ["hotkey", "id:record-shortcut"],
+    ["update", "id:updates-mode-install"],
+    ["discord", "id:mixer-allow-discord"],
+  ] as const) {
+    await app.clear("id:settings-search");
+    await app.type("id:settings-search", query);
+    await app.waitFor(expectedPaneId);
+  }
+
+  await app.clear("id:settings-search");
+  await app.type("id:settings-search", "zzznomatch");
+  await app.waitFor("id:settings-search-empty");
+  await app.clear("id:settings-search");
+
+  // General pane: [updates].mode persists install / off / ask cleanly.
+  await app.press("id:settings-general");
+  await app.waitFor("id:updates-mode-install");
+  await app.press("id:updates-mode-install");
+  await app.waitUntil(() => updatesMode === "install");
+  await app.press("id:updates-mode-off");
+  await app.waitUntil(() => updatesMode === "off");
+
+  // Keep Awake paused header shows "Session paused" without duplicate "Paused" suffix.
+  await app.press("id:settings-keep_awake");
+  await app.waitFor("id:power-session-heading");
+  expect(app.texts()).toContain("Session paused");
+  expect(app.texts()).not.toContain("Paused");
+  expect(app.shows("id:power-session-duration")).toBe(false);
+
+  // Island module order normalizes duplicate/partial configs and enforces move bounds.
+  await app.press("id:settings-island");
+  await app.waitFor("id:island-module-up-shelf");
+  expect(app.shows("id:island-module-up-ai_limits")).toBe(true);
+  expect(app.shows("id:island-module-down-servers")).toBe(true);
+  await app.press("id:island-module-down-shelf");
+  await app.waitUntil(() => JSON.stringify(islandModules) === JSON.stringify(["ai_limits", "shelf", "servers"]));
+
+  // Switching directly between two ChordRecorders keeps recording active, and switching tabs resets it so Esc closes Settings.
+  await app.press("id:settings-hotkeys");
+  await app.waitFor("id:onboarding-record");
+  await app.press("id:onboarding-record");
+  await app.waitFor("id:onboarding-record-capture");
+  await app.press("id:record-shortcut");
+  await app.waitFor("id:record-shortcut-capture");
+  await app.press("id:settings-general");
+  await app.waitFor("id:updates-mode-install");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.window("settings").state()?.visible);
 });

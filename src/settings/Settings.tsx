@@ -7,7 +7,7 @@ import { Surface } from "../ui";
 import { ConfigGear, Control } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
 import { settingsSize } from "../ui/tokens";
-import { Bindings, recordingShortcut } from "./Bindings";
+import { Bindings, clearRecording, recordingShortcut } from "./Bindings";
 import { ClipboardSettings, Files, General } from "./General";
 import { KeepAwake } from "./KeepAwake";
 import { IslandSettings, Switcher } from "./Surfaces";
@@ -21,7 +21,7 @@ type SectionMeta = {
 };
 
 const SECTIONS: readonly SectionMeta[] = [
-  { id: "general", label: "General", icon: "sliders", keywords: "general login currency web search audio mixer discord teams headphones" },
+  { id: "general", label: "General", icon: "sliders", keywords: "general login currency web search audio mixer discord teams headphones updates automatic reopen resume" },
   { id: "hotkeys", label: "Hotkeys", icon: "keyboard", keywords: "hotkeys shortcuts bindings aliases toggle spotlight" },
   { id: "keep_awake", label: "Keep Awake", icon: "coffee", keywords: "keep awake power lid sleep battery thermal pointer" },
   { id: "files", label: "Files", icon: "folder", keywords: "file search folders roots hidden finder" },
@@ -35,17 +35,34 @@ const SECTIONS: readonly SectionMeta[] = [
 const values = () => profile()?.values;
 const open = (id: string) => Bip.provider(id).catch(e => message.set(String(e)));
 
+function selectSection(id: string) {
+  clearRecording();
+  section.set(id);
+}
+
 export function Settings() {
-  keymap.bind("mod+w", () => section.set(""), { when: "always" });
+  keymap.bind("mod+w", () => selectSection(""), { when: "always" });
   const filter = signal("");
   let pane: ScrollRef | undefined;
   effect(() => { if (section()) pane?.scrollTo({ y: 0, animated: false }); });
 
-  const visibleSections = () => {
-    const q = filter().trim().toLowerCase();
+  const matchSections = (raw: string) => {
+    const q = raw.trim().toLowerCase();
     if (!q) return SECTIONS;
     return SECTIONS.filter(item => item.label.toLowerCase().includes(q) || item.keywords.includes(q));
   };
+
+  const visibleSections = () => matchSections(filter());
+
+  function updateFilter(next: string) {
+    filter.set(next);
+    const q = next.trim();
+    if (!q) return;
+    const matches = matchSections(q);
+    if (matches.length > 0 && !matches.some(item => item.id === section())) {
+      selectSection(matches[0].id);
+    }
+  }
 
   const activeMeta = () => SECTIONS.find(item => item.id === section()) ?? SECTIONS[0];
 
@@ -60,7 +77,11 @@ export function Settings() {
               accessibilityLabel="Search settings"
               placeholder="Search settings…"
               value={filter()}
-              onChange={e => filter.set(e.value)}
+              onChange={e => updateFilter(e.value)}
+              onSubmit={() => {
+                const first = visibleSections()[0];
+                if (first) selectSection(first.id);
+              }}
               class="flex-1 h-full text-[12px] text-foreground placeholder:text-muted-foreground"
             />
           </View>
@@ -73,7 +94,7 @@ export function Settings() {
                     testID={`settings-${item().id}`}
                     accessibilityLabel={item().label}
                     selected={active()}
-                    onPress={() => section.set(item().id)}
+                    onPress={() => selectSection(item().id)}
                     class={`h-8 px-2.5 rounded-[8px] flex-row items-center gap-2.5 focus-visible:bg-sidebar-accent ${
                       active() ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"
                     }`}
@@ -86,6 +107,11 @@ export function Settings() {
                 );
               }}
             </Each>
+            <If when={visibleSections().length === 0}>
+              <View testID="settings-search-empty" class="px-2.5 py-2">
+                <Text class="text-[12px] text-muted-foreground">No matching settings</Text>
+              </View>
+            </If>
           </View>
         </View>
 
@@ -100,7 +126,7 @@ export function Settings() {
                 path="~/.config/bip/config.toml"
                 press={() => open("settings")}
               />
-              <Control id="settings-close" label="Done" press={() => section.set("")} />
+              <Control id="settings-close" label="Done" press={() => selectSection("")} />
             </View>
           </View>
 
@@ -140,7 +166,12 @@ export function SettingsWindow(p: { close: () => void }) {
       title="Bip Settings"
       kind="normal"
       open={!!section()}
-      onOpenChange={e => { if (!e.open) p.close(); }}
+      onOpenChange={e => {
+        if (!e.open) {
+          clearRecording();
+          p.close();
+        }
+      }}
       onFocusChange={({ focused }) => {
         if (focused && (section() === "switcher" || (section() === "island" && values()?.island?.media_keys))) {
           void refresh("accessibility");

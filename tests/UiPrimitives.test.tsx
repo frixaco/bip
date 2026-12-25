@@ -1,6 +1,8 @@
 import { expect, open, test } from "nsh/test";
-import { ICON_NAMES } from "../src/ui/Icons";
+import { Path2D } from "nsh";
+import { ICON_NAMES, ICON_PATHS } from "../src/ui/Icons";
 import { DEFAULT_SHORTCUTS, LENSES } from "../src/ui/Controls";
+import { commands } from "../src/state/commands";
 import { actionIcon, isDestructiveAction, orderActions } from "../src/ui";
 
 const EXPECTED_ICONS = [
@@ -17,21 +19,48 @@ const EXPECTED_ICONS = [
   "palette", "grid",
 ] as const;
 
-test("Icon catalog defines all 52 required V5 vector icons and LensStrip defines exactly 5 lenses", () => {
+test("Icon catalog defines all 52 required V5 vector icons with valid Path2D syntax and LensStrip defines exactly 5 lenses", () => {
   for (const name of EXPECTED_ICONS) {
     expect(ICON_NAMES).toContain(name);
   }
   expect(ICON_NAMES.length).toBeGreaterThanOrEqual(52);
+  for (const name of ICON_NAMES) {
+    const paths = ICON_PATHS[name];
+    expect(paths.length).toBeGreaterThan(0);
+    for (const d of paths) {
+      expect(() => new Path2D(d)).not.toThrow();
+    }
+  }
+  expect(ICON_PATHS.puzzle[0].startsWith("M6 7")).toBe(true);
+  expect(ICON_PATHS.puzzle[0].endsWith("A1 1 0 0 1 6 7 Z")).toBe(true);
   expect(LENSES.map(l => l.label)).toEqual(["All", "Clipboard", "Mixer", "Files", "Servers"]);
   expect(LENSES.some(l => l.label === "Agents")).toBe(false);
   expect(DEFAULT_SHORTCUTS.length).toBeGreaterThan(0);
 });
 
-test("action icon mapping and destructive ordering match V5 Clean Pass spec", () => {
+test("action icon mapping, shortcut stripping, and destructive ordering cover every Bip action id", () => {
   expect(actionIcon("copy")).toBe("copy");
   expect(actionIcon("copy-raw")).toBe("hash");
   expect(actionIcon("unformatted")).toBe("hash");
   expect(actionIcon("paste")).toBe("paste");
+  expect(actionIcon("keep")).toBe("paste");
+  expect(actionIcon("paste-plain")).toBe("hash");
+  expect(actionIcon("paste-png")).toBe("image");
+  expect(actionIcon("copy-image-text")).toBe("copy");
+  expect(actionIcon("rename")).toBe("edit");
+  expect(actionIcon("filter")).toBe("sliders");
+  expect(actionIcon("disable")).toBe("power");
+  expect(actionIcon("enable")).toBe("play");
+  expect(actionIcon("permissions")).toBe("gear");
+  expect(actionIcon("request")).toBe("unlock");
+  expect(actionIcon("paste-tone")).toBe("palette");
+  expect(actionIcon("copy-tone")).toBe("palette");
+  expect(actionIcon("code")).toBe("hash");
+  expect(actionIcon("keywords")).toBe("edit");
+  expect(actionIcon("globe")).toBe("globe");
+  expect(actionIcon("pause")).toBe("stop");
+  expect(actionIcon("previous")).toBe("arrow-left");
+  expect(actionIcon("extend")).toBe("plus");
   expect(actionIcon("open")).toBe("external-link");
   expect(actionIcon("reveal")).toBe("folder");
   expect(actionIcon("quick-look")).toBe("eye");
@@ -43,19 +72,26 @@ test("action icon mapping and destructive ordering match V5 Clean Pass spec", ()
   expect(actionIcon("quit")).toBe("stop");
   expect(actionIcon("stop")).toBe("stop");
 
-  for (const id of ["trash", "uninstall", "delete", "delete-all", "force-quit", "clear-history"]) {
+  // Every command defined in src/state/commands.ts must map to an explicit icon (never fallback chevron-right).
+  for (const id of Object.keys(commands)) {
+    expect(actionIcon(id)).not.toBe("chevron-right");
+  }
+
+  for (const id of ["trash", "uninstall", "delete", "delete-all", "delete-link", "range", "force-quit", "clear-history", "remove"]) {
     expect(isDestructiveAction(id)).toBe(true);
     expect(actionIcon(id)).toBe("trash");
   }
 
   const ordered = orderActions([
-    { id: "open", label: "Open" },
-    { id: "trash", label: "Move to Trash" },
-    { id: "copy", label: "Copy" },
-    { id: "clear-history", label: "Clear History" },
-    { id: "pin", label: "Pin" },
+    { id: "open", label: "Open", shortcut: "enter" },
+    { id: "trash", label: "Move to Trash", shortcut: "ctrl+x" },
+    { id: "copy", label: "Copy", shortcut: "mod+c" },
+    { id: "range", label: "Delete Entries…" },
+    { id: "clear-history", label: "Clear History", shortcut: "shift+mod+backspace" },
+    { id: "pin", label: "Pin", shortcut: "mod+p" },
   ]);
-  expect(ordered.map(i => i.id)).toEqual(["open", "copy", "pin", "trash", "clear-history"]);
+  expect(ordered.map(i => i.id)).toEqual(["open", "copy", "pin", "trash", "range", "clear-history"]);
+  expect(ordered.every(i => i.shortcut === undefined)).toBe(true);
 });
 
 test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpButton, DialogBox, Toast, and ActionPanel render and behave per V5 spec", async () => {
@@ -73,8 +109,14 @@ test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpBut
   expect(ringQuota!.height).toBe(36);
   expect(app.texts()).toContain("72%");
   expect(app.accessibility("id:ring-low")?.label).toBe("12% remaining");
+  expect(app.accessibility("id:ring-zero")?.label).toBe("0%");
+  expect(app.accessibility("id:ring-over")?.label).toBe("100% remaining");
+  expect(app.accessibility("id:ring-negative")?.label).toBe("0% remaining");
+  expect(app.accessibility("id:ring-tiny-nan")?.label).toBe("0% remaining");
+  expect(app.layout("id:ring-tiny-nan")?.width).toBe(6);
+  expect(app.layout("id:ring-empty-size")?.width ?? 0).toBe(0);
 
-  // 2. LensStrip: exactly 5 lenses, no Agents, no tab keycap
+  // 2. LensStrip: exactly 5 lenses, no Agents, no tab keycap, zero layout shift on switch
   expect(app.shows("id:lens-all")).toBe(true);
   expect(app.shows("id:lens-clipboard")).toBe(true);
   expect(app.shows("id:lens-mixer")).toBe(true);
@@ -84,31 +126,49 @@ test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpBut
   expect(app.texts()).not.toContain("Agents");
   expect(app.texts()).not.toContain("⇥");
   expect(app.texts()).not.toContain("[⇥]");
+  const serversXBefore = app.layout("id:lens-servers")!.x;
   await app.press("id:lens-mixer");
   await app.waitFor("Active lens: mixer");
   expect(app.accessibility("id:lens-mixer")?.selected).toBe(true);
   expect(app.accessibility("id:lens-all")?.selected).toBe(false);
+  expect(app.layout("id:lens-servers")!.x).toBe(serversXBefore);
 
   // 3. Toggle switches state
   expect(app.texts()).toContain("Toggle: off");
   await app.press("id:toggle-demo");
   await app.waitFor("Toggle: on");
 
-  // 4. Dropdown opens and selects option
+  // 4. Dropdown opens, selects by click, and supports keyboard navigation (ArrowDown + Enter)
   expect(app.texts()).toContain("Output: speakers");
   await app.press("id:output-dropdown");
   await app.waitFor("AirPods Pro");
   await app.press("AirPods Pro");
   await app.waitFor("Output: airpods");
+  await app.press("id:output-dropdown");
+  await app.waitFor("Studio Display");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("Output: studio");
 
-  // 5. VolumeSlider has 100% notch and switches to amber boost tone above 100%
+  // 5. VolumeSlider has centered 100% notch, switches to amber boost >100%, handles muted & NaN safely
   expect(app.shows("id:vol-slider-notch")).toBe(true);
+  const sliderBox = app.layout("id:vol-slider")!;
+  const notchBox = app.layout("id:vol-slider-notch")!;
+  expect(Math.abs((notchBox.x + notchBox.width / 2) - (sliderBox.x + sliderBox.width / 2))).toBeLessThanOrEqual(2);
   expect(app.texts()).toContain("80%");
   const normalColor = app.spanStyle("id:vol-slider-value >> text:80%").color;
   await app.press("id:boost-btn");
   await app.waitFor("150%");
   const boostColor = app.spanStyle("id:vol-slider-value >> text:150%").color;
   expect(boostColor).not.toBe(normalColor);
+  // Muted state suppresses amber boost tone
+  await app.press("id:mute-btn");
+  await app.waitUntil(() => app.spanStyle("id:vol-slider-value >> text:150%").color !== boostColor);
+  await app.press("id:mute-btn");
+  // Non-finite NaN clamps safely to 0%
+  await app.press("id:nan-btn");
+  await app.waitFor("0%");
+  expect(app.texts()).not.toContain("NaN%");
   await app.press("id:normal-btn");
   await app.waitFor("60%");
 
@@ -119,26 +179,39 @@ test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpBut
   await app.clock!.runFor(300);
   await app.waitFor("Can be configured in ~/.config/bip/hosts/mac.toml");
 
-  // 7. HelpButton toggles ShortcutsPopover
+  // 7. HelpButton toggles ShortcutsPopover even when onOpenChange is set uncontrolled, and closes on Escape
   expect(app.shows("id:shortcuts-popover")).toBe(false);
   await app.press("id:help-btn");
   await app.waitFor("id:shortcuts-popover");
   expect(app.texts()).toContain("Keyboard Shortcuts");
   expect(app.texts()).toContain("Actions menu");
+  expect(app.texts()).toContain("Help events: 1");
   await app.press("id:shortcuts-close");
   await app.waitUntil(() => !app.shows("id:shortcuts-popover"));
+  await app.press("id:help-btn");
+  await app.waitFor("id:shortcuts-popover");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:shortcuts-popover"));
 
-  // 8. Toast dismisses cleanly and DialogBox opens/confirms
+  // 8. Toast action + dismiss, and DialogBox confirm + Escape cancel
   expect(app.texts()).toContain("Config reloaded");
+  await app.press("id:toast-demo-action");
+  await app.waitFor("Last: toast-undo");
   await app.press("id:toast-demo-dismiss");
   await app.waitUntil(() => !app.shows("id:toast-demo"));
+
+  await app.press("id:open-dialog");
+  await app.waitFor("Run Script?");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.texts().includes("Run Script?"));
 
   await app.press("id:open-dialog");
   await app.waitFor("Run Script?");
   await app.press("id:dialog-confirm");
   await app.waitFor("Last: confirmed");
 
-  // 9. ActionPanel: NO shortcut labels rendered, icons rendered, destructive actions sorted last in red
+  // 9. ActionPanel: NO shortcut labels rendered, icons rendered, destructive actions sorted last in red,
+  //    search filter + Clear filter + Escape behavior work cleanly
   await app.press("id:open-actions");
   await app.waitFor("id:action-panel");
   const texts = app.texts();
@@ -170,6 +243,25 @@ test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpBut
   const destructiveActionColor = app.spanStyle("id:action-panel >> text:Move to Trash").color;
   expect(destructiveActionColor).not.toBe(normalActionColor);
   expect(destructiveActionColor).toBe("#dc2626ff");
+
+  // Filter to no match -> shows "No actions" + "Clear filter" button; clicking clears and restores rows
+  await app.type("id:action-panel", "zzzznotanaction");
+  await app.waitFor("No actions");
+  expect(app.shows("id:clear-actions")).toBe(true);
+  await app.press("id:clear-actions");
+  await app.waitFor("id:action-label-open");
+
+  // Escape closes ActionPanel when query is empty
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:action-panel"));
+
+  // Empty ActionPanel (no items, empty query) must NOT show a spurious "Clear filter" button
+  await app.press("id:open-empty-actions");
+  await app.waitFor("id:action-panel");
+  expect(app.texts()).toContain("No actions");
+  expect(app.shows("id:clear-actions")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:action-panel"));
 });
 
 test("dark mode applies V5 amber boost and red destructive tokens accurately", async () => {

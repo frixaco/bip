@@ -7,7 +7,12 @@ import { Icon } from "../../ui";
 type Status = { active: boolean; progress: number; warning: string | null };
 
 const ESCAPE_STEPS = [0, 1, 2, 3, 4] as const;
+const STOP_WAIT_MS = 500;
 const windowId = (id: string) => `cleaning-${id}`;
+
+function cleanError(error: unknown): string {
+  return String(error).replace(/^Error:\s*/, "");
+}
 
 function sameFrame(a: Bounds, b: Bounds) {
   return a.origin.x === b.origin.x && a.origin.y === b.origin.y &&
@@ -59,10 +64,28 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
     releasing = true;
     if (!disposed) stopping.set(true);
     try {
-      // Ask immediately even if the start reply is lost. Stop again after it
-      // settles in case the first stop reached the kernel before the start.
-      if (starting) await Promise.allSettled([starting, Bip.cleaning("stop")]);
-      if (requested && (await Bip.cleaning("stop") as Status).active) {
+      if (!requested) {
+        finish(warning);
+        return;
+      }
+      // Ask immediately even if the start reply is lost or stalled. If start
+      // is still in flight, wait briefly so a normal race settles cleanly,
+      // and always send a trailing stop if a stalled start resolves later.
+      const pendingStart = starting;
+      if (pendingStart) {
+        void pendingStart.then(
+          state => { if (state?.active) void Bip.cleaning("stop").catch(() => {}); },
+          () => {},
+        );
+        await Promise.allSettled([
+          Bip.cleaning("stop"),
+          Promise.race([
+            pendingStart.catch(() => {}),
+            new Promise(resolve => setTimeout(resolve, STOP_WAIT_MS)),
+          ]),
+        ]);
+      }
+      if ((await Bip.cleaning("stop") as Status).active) {
         throw Error("The keyboard is still locked");
       }
       finish(warning);
@@ -70,7 +93,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
       if (disposed || finished) return;
       releasing = false;
       stopping.set(false);
-      problem.set(String(error));
+      problem.set(cleanError(error));
     }
   }
 
@@ -86,7 +109,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
       if (!state.active) return finish(state.warning || problem() || undefined);
       progress.set(state.progress);
     } catch (error) {
-      if (!disposed) void release(String(error));
+      if (!disposed) void release(cleanError(error));
     } finally {
       starting = undefined;
       pendingSince = 0;
@@ -115,7 +138,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
   }
 
   const timer = setInterval(() => {
-    try { tick(); } catch (error) { void release(String(error)); }
+    try { tick(); } catch (error) { void release(cleanError(error)); }
   }, 100);
   cleanup(() => {
     disposed = true;
@@ -127,7 +150,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
 
   return (
     <ErrorBoundary fallback={error => {
-      queueMicrotask(() => void release(String(error)));
+      queueMicrotask(() => void release(cleanError(error)));
       return null;
     }}>
       <Each of={screens} key={screen => screen.id}>
@@ -152,7 +175,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
             closable={false}
             closeOnBlur={false}
             closeOnEscape={false}
-            onOpenChange={() => void release("Cleaning window closed")}
+            onOpenChange={e => { if (!e.open) void release("Cleaning window closed"); }}
           >
             <View
               testID={`cleaning-display-${screen().id}`}
@@ -169,7 +192,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
                 else={
                   <>
                     <View testID={`cleaning-overlay-${screen().id}`} class="items-center gap-4">
-                      <Icon name="keyboard" size={28} tone="on-blackout" testID={`cleaning-icon-${screen().id}`} />
+                      <Icon name="keyboard" size={28} tone="primary" testID={`cleaning-icon-${screen().id}`} />
                       <Text role="header" class="text-[20px] font-medium text-on-blackout">
                         {stopping() ? "Unlocking…" : "Keyboard Locked"}
                       </Text>
@@ -215,7 +238,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
                     </Button>
                   </View>
                   <View class="flex-row items-center gap-3">
-                    <Icon name="keyboard" size={16} tone="on-blackout" testID={`cleaning-icon-${screen().id}`} />
+                    <Icon name="keyboard" size={16} tone="primary" testID={`cleaning-icon-${screen().id}`} />
                     <ProgressDots id={screen().id} count={count()} compact />
                     <Text class="text-[11px] text-on-blackout/55">Esc × 5</Text>
                     <Button
@@ -225,7 +248,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
                       onPress={() => void release()}
                       class="h-7 px-3.5 rounded-full bg-on-blackout/15 border border-on-blackout/25 hover:bg-on-blackout/25 items-center justify-center disabled:opacity-50"
                     >
-                      <Text class="text-[12px] font-medium text-on-blackout">Unlock</Text>
+                      <Text class="text-[12px] font-medium text-on-blackout">{stopping() ? "Unlocking…" : "Unlock"}</Text>
                     </Button>
                   </View>
                   <If when={problem()}>

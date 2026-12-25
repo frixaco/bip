@@ -385,8 +385,102 @@ mod tests {
         assert_eq!(initial(4, true, false), 1);
         assert_eq!(initial(4, true, true), 3);
         assert_eq!(initial(0, true, false), 0);
+        assert_eq!(initial(-5, true, false), 0);
         assert_eq!(step(3, 2, false, false), 0);
         assert_eq!(step(3, 2, false, true), 2);
         assert_eq!(step(0, 0, false, false), 0);
+        assert_eq!(step(-3, 0, false, false), 0);
+        assert_eq!(step(3, -1, false, false), 1);
+        assert_eq!(step(3, 99, false, false), 0);
+        assert_eq!(step(3, 99, false, true), 2);
+    }
+
+    #[test]
+    fn active_navigation_commit_and_cancel_work_with_shift_and_autorepeat() {
+        for shift in [false, true] {
+            for repeating in [false, true] {
+                assert_eq!(
+                    decide_key(true, KEY_RIGHT, shift, repeating),
+                    KeyAction::SelectNext
+                );
+                assert_eq!(
+                    decide_key(true, KEY_DOWN, shift, repeating),
+                    KeyAction::SelectNext
+                );
+                assert_eq!(
+                    decide_key(true, KEY_LEFT, shift, repeating),
+                    KeyAction::SelectPrev
+                );
+                assert_eq!(
+                    decide_key(true, KEY_UP, shift, repeating),
+                    KeyAction::SelectPrev
+                );
+                assert_eq!(
+                    decide_key(true, KEY_RETURN, shift, repeating),
+                    KeyAction::Commit
+                );
+                assert_eq!(
+                    decide_key(true, KEY_KEYPAD_ENTER, shift, repeating),
+                    KeyAction::Commit
+                );
+                assert_eq!(
+                    decide_key(true, KEY_ESCAPE, shift, repeating),
+                    KeyAction::Cancel
+                );
+            }
+        }
+        // Inactive repeating Shift+Tab must not re-open the switcher.
+        assert_eq!(
+            decide_key(false, KEY_TAB, true, true),
+            KeyAction::PassThrough
+        );
+        // Active repeating Tab / Shift+Tab continues stepping in the chosen direction.
+        assert_eq!(
+            decide_key(true, KEY_TAB, false, true),
+            KeyAction::SelectNext
+        );
+        assert_eq!(
+            decide_key(true, KEY_TAB, true, true),
+            KeyAction::SelectPrev
+        );
+    }
+
+    #[test]
+    fn large_app_list_cycling_wraps_and_clamps_cleanly() {
+        let count = 18;
+        let mut sel = initial_selection(count, true, false);
+        assert_eq!(sel, 1);
+
+        // Step across all 18 apps and wrap back to index 1.
+        for _ in 0..count {
+            sel = next_selection(count, sel, false, false);
+        }
+        assert_eq!(sel, 1);
+
+        // Autorepeat forward clamps at last app (17), never wraps.
+        sel = 16;
+        sel = next_selection(count, sel, false, true);
+        assert_eq!(sel, 17);
+        sel = next_selection(count, sel, false, true);
+        assert_eq!(sel, 17);
+
+        // Autorepeat backward clamps at first app (0), never wraps.
+        sel = 1;
+        sel = next_selection(count, sel, true, true);
+        assert_eq!(sel, 0);
+        sel = next_selection(count, sel, true, true);
+        assert_eq!(sel, 0);
+    }
+
+    #[test]
+    fn non_switcher_chords_and_unknown_filter_modes_are_safe() {
+        const KEY_W: i32 = 13;
+        const KEY_M: i32 = 46;
+        for key in [KEY_H, KEY_Q, KEY_W, KEY_M] {
+            assert_eq!(decide_key(false, key, false, false), KeyAction::PassThrough);
+            assert_eq!(decide_key(true, key, false, false), KeyAction::PassThrough);
+        }
+        assert_eq!(filter(false, "unknown"), Some(2));
+        assert_eq!(filter(true, ""), Some(2));
     }
 }

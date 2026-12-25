@@ -29,6 +29,7 @@ test("translation actions use only the current answer and skip calculator histor
   await app.clear("id:palette");
   await app.paste("id:palette", { text: "今は今 in eng" });
   await app.waitFor("Now is now");
+  expect(app.shows("id:calc-recent")).toBe(false);
   await app.type("id:palette", "lish");
   await app.keyboard.press("mod+k");
   await app.waitFor("Paste Translation");

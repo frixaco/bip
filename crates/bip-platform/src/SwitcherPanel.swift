@@ -32,7 +32,7 @@ private struct SwitcherPalette {
                 surfaceOpaque: NSColor(srgbRed: 24 / 255, green: 25 / 255, blue: 28 / 255, alpha: 1),
                 border: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.12),
                 card: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.055),
-                divider: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08),
+                divider: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.075),
                 thumbBackdrop: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.24),
                 foreground: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.93),
                 secondary: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.56)
@@ -71,6 +71,8 @@ final class SwitcherPanel {
         contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
         backing: .buffered, defer: true)
     private var capture: Task<Void, Never>?
+    private var renderGeneration: UInt64 = 0
+    private var activeScreen: NSScreen?
     private var previewCache: [UInt32: NSImage] = [:]
 
     init() {
@@ -90,29 +92,48 @@ final class SwitcherPanel {
     }
 
     func hide() {
+        renderGeneration &+= 1
         capture?.cancel()
         capture = nil
+        activeScreen = nil
         previewCache.removeAll()
         panel.orderOut(nil)
         panel.contentView = nil
+    }
+
+    private func screenForSession() -> NSScreen? {
+        if let active = activeScreen, NSScreen.screens.contains(active) {
+            return active
+        }
+        let mouse = NSEvent.mouseLocation
+        let picked = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
+            ?? NSScreen.screens.first(where: {
+                mouse.x >= $0.frame.minX && mouse.x <= $0.frame.maxX
+                    && mouse.y >= $0.frame.minY && mouse.y <= $0.frame.maxY
+            })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        activeScreen = picked
+        return picked
     }
 
     func show(
         apps: [NSRunningApplication], selected: Int, windows: [BipWindow], pictures: Bool,
         pickApp: @escaping (Int) -> Void, pickWindow: @escaping (UInt32) -> Void
     ) {
-        let mouse = NSEvent.mouseLocation
         guard apps.indices.contains(selected),
-              let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+              let screen = screenForSession()
         else { return hide() }
 
+        renderGeneration &+= 1
+        let generation = renderGeneration
         capture?.cancel()
         capture = nil
 
         let palette = SwitcherPalette.current(for: panel.effectiveAppearance)
         let visible = screen.visibleFrame
         let maxTrayWidth = min(floor(visible.width * 0.90), 960)
-        let innerMaxWidth = max(200, maxTrayWidth - Self.trayPadding * 2)
+        let innerMaxWidth = max(1, maxTrayWidth - Self.trayPadding * 2)
         let backingScale = max(1, screen.backingScaleFactor)
 
         var byPid: [pid_t: [BipWindow]] = [:]
@@ -343,14 +364,22 @@ final class SwitcherPanel {
             }
         }
 
-        let frame = NSRect(
-            x: (visible.midX - frameSize.width / 2).rounded(),
-            y: (visible.midY - frameSize.height / 2).rounded(),
-            width: frameSize.width,
-            height: frameSize.height
+        let clampedSize = NSSize(
+            width: min(frameSize.width, max(1, floor(visible.width))),
+            height: min(frameSize.height, max(1, floor(visible.height)))
         )
+        let originX = max(
+            visible.minX,
+            min(visible.maxX - clampedSize.width, (visible.midX - clampedSize.width / 2).rounded())
+        )
+        let originY = max(
+            visible.minY,
+            min(visible.maxY - clampedSize.height, (visible.midY - clampedSize.height / 2).rounded())
+        )
+        let frame = NSRect(origin: NSPoint(x: originX, y: originY), size: clampedSize)
+        content.frame = NSRect(origin: .zero, size: clampedSize)
         let surface = makeTraySurface(
-            frame: NSRect(origin: .zero, size: frameSize),
+            frame: NSRect(origin: .zero, size: clampedSize),
             content: content,
             palette: palette
         )
@@ -360,8 +389,8 @@ final class SwitcherPanel {
         panel.orderFrontRegardless()
 
         if !previewTargets.isEmpty {
-            capture = Task { [weak self] in
-                await self?.loadPreviews(previewTargets, backingScale: backingScale)
+            capture = Task { @MainActor [weak self] in
+                await self?.loadPreviews(previewTargets, backingScale: backingScale, generation: generation)
             }
         }
     }
@@ -453,10 +482,12 @@ final class SwitcherPanel {
     }
 
     @MainActor
-    private func loadPreviews(_ slots: [PreviewSlot], backingScale: CGFloat) async {
-        guard !Task.isCancelled, CGPreflightScreenCaptureAccess(),
+    private func loadPreviews(_ slots: [PreviewSlot], backingScale: CGFloat, generation: UInt64) async {
+        guard !Task.isCancelled, renderGeneration == generation, panel.isVisible,
+              CGPreflightScreenCaptureAccess(),
               let sources = try? await SCShareableContent.excludingDesktopWindows(
                 true, onScreenWindowsOnly: false) else { return }
+        guard !Task.isCancelled, renderGeneration == generation, panel.isVisible else { return }
 
         // Group duplicate slots by window ID (e.g. selected app's primary tile + sub-strip card).
         var orderedIDs: [UInt32] = []
@@ -467,14 +498,15 @@ final class SwitcherPanel {
         }
 
         for id in orderedIDs {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, renderGeneration == generation, panel.isVisible else { return }
             guard let targets = grouped[id], let primary = targets.first else { continue }
             guard let source = sources.windows.first(where: {
                 $0.windowID == primary.window.id && $0.owningApplication?.processID == primary.window.pid
-            }), !source.frame.isEmpty else { continue }
+            }), source.frame.width > 0, source.frame.height > 0 else { continue }
 
             let maxW = targets.map(\.imageView.bounds.width).max() ?? primary.imageView.bounds.width
             let maxH = targets.map(\.imageView.bounds.height).max() ?? primary.imageView.bounds.height
+            guard maxW > 0, maxH > 0 else { continue }
             let scale = backingScale * min(maxW / source.frame.width, maxH / source.frame.height)
             let filter = SCContentFilter(desktopIndependentWindow: source)
             let config = SCStreamConfiguration()
@@ -485,8 +517,8 @@ final class SwitcherPanel {
 
             guard let cgImage = try? await SCScreenshotManager.captureImage(
                 contentFilter: filter, configuration: config) else { continue }
-            // ScreenCaptureKit may finish after another Tab or dismissal.
-            guard !Task.isCancelled else { return }
+            // ScreenCaptureKit may finish after another Tab, session switch, or dismissal.
+            guard !Task.isCancelled, renderGeneration == generation, panel.isVisible else { return }
 
             let image = NSImage(
                 cgImage: cgImage,
@@ -517,11 +549,14 @@ final class SwitcherPanel {
         scroll.drawsBackground = false
         scroll.scrollerStyle = .overlay
         scroll.hasHorizontalScroller = width > viewport
+        scroll.hasVerticalScroller = false
+        scroll.verticalScrollElasticity = .none
         scroll.autohidesScrollers = true
         let row = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         scroll.documentView = row
         parent.addSubview(scroll)
-        row.scroll(NSPoint(x: min(width - viewport, max(0, center - viewport / 2)), y: 0))
+        let maxScroll = max(0, width - viewport)
+        row.scroll(NSPoint(x: min(maxScroll, max(0, center - viewport / 2)), y: 0))
         return row
     }
 
@@ -531,8 +566,10 @@ final class SwitcherPanel {
         let field = NSTextField(labelWithString: text)
         field.frame = frame
         field.alignment = alignment
+        field.usesSingleLineMode = true
         field.lineBreakMode = .byTruncatingTail
         field.maximumNumberOfLines = 1
+        field.cell?.truncatesLastVisibleLine = true
         field.font = font
         field.textColor = color
         return field
@@ -546,6 +583,7 @@ final class SwitcherPanel {
         button.pick = pick
         button.target = button
         button.action = #selector(SwitcherButton.choose)
+        button.sendAction(on: .leftMouseDown)
         tile.addSubview(button)
     }
 }

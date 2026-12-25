@@ -69,6 +69,15 @@ impl Session {
 impl Cleaner {
     /// Call on an explicit user action. The overlay must be ready to intercept clicks.
     pub fn start(&self, platform: impl InputGuard) -> Result<Status, String> {
+        {
+            let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().is_some_and(|s| !s.worker.is_finished()) {
+                return Err("Cleaning mode is already running".into());
+            }
+            if let Some(old) = slot.take() {
+                let _ = old.worker.join();
+            }
+        }
         platform.check_start()?;
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|s| !s.worker.is_finished()) {
@@ -169,5 +178,163 @@ mod tests {
             assert!(seq.advance(event, Duration::from_millis(ms)));
             assert_eq!(seq.count, expected);
         }
+    }
+
+    struct FakeGuard {
+        check: Result<(), String>,
+        pre_ready_err: Option<String>,
+        rx: Option<mpsc::Receiver<Result<Input, String>>>,
+    }
+
+    impl InputGuard for FakeGuard {
+        fn check_start(&self) -> Result<(), String> {
+            self.check.clone()
+        }
+
+        fn run(self, notify: &mut dyn FnMut(Input) -> bool) -> Result<(), String> {
+            if let Some(err) = self.pre_ready_err {
+                return Err(err);
+            }
+            if !notify(Input::Ready) {
+                return Ok(());
+            }
+            let Some(rx) = self.rx else {
+                return Ok(());
+            };
+            loop {
+                match rx.recv_timeout(Duration::from_millis(10)) {
+                    Ok(Ok(input)) => {
+                        if !notify(input) {
+                            return Ok(());
+                        }
+                    }
+                    Ok(Err(err)) => return Err(err),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !notify(Input::Tick) {
+                            return Ok(());
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cleaner_rejects_secure_input_and_accessibility_errors() {
+        let cleaner = Cleaner::default();
+        let err = cleaner
+            .start(FakeGuard {
+                check: Err("Cleaning mode is unavailable while Secure Input is on".into()),
+                pre_ready_err: None,
+                rx: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("Secure Input"));
+        assert!(!cleaner.status().active);
+
+        let err = cleaner
+            .start(FakeGuard {
+                check: Ok(()),
+                pre_ready_err: Some("Accessibility permission required".into()),
+                rx: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("Accessibility"));
+        assert!(!cleaner.status().active);
+    }
+
+    #[test]
+    fn cleaner_tracks_five_escapes_rejects_double_start_and_fails_open_on_tap_error() {
+        let cleaner = Cleaner::default();
+        let (tx, rx) = mpsc::channel();
+        let status = cleaner
+            .start(FakeGuard {
+                check: Ok(()),
+                pre_ready_err: None,
+                rx: Some(rx),
+            })
+            .unwrap();
+        assert!(status.active);
+        assert_eq!(status.progress, 0);
+
+        // Cannot start twice while active.
+        assert!(
+            cleaner
+                .start(FakeGuard {
+                    check: Ok(()),
+                    pre_ready_err: None,
+                    rx: None,
+                })
+                .is_err()
+        );
+
+        // 4 Escapes advance progress to 4 while remaining locked.
+        for expected in 1..=4u8 {
+            tx.send(Ok(Input::Escape)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while cleaner.progress() != expected && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(cleaner.progress(), expected);
+            assert!(cleaner.status().active);
+        }
+
+        // Another key resets progress back to 0.
+        tx.send(Ok(Input::Reset)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while cleaner.progress() != 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(cleaner.progress(), 0);
+
+        // 5 consecutive Escapes unlock automatically.
+        for _ in 0..5 {
+            tx.send(Ok(Input::Escape)).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while cleaner.status().active && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let finished = cleaner.status();
+        assert!(!finished.active && finished.progress == 0 && finished.warning.is_none());
+
+        // Mid-session guard failure fails open with warning, and a subsequent failed check_start clears stale warning.
+        let (tx2, rx2) = mpsc::channel();
+        cleaner
+            .start(FakeGuard {
+                check: Ok(()),
+                pre_ready_err: None,
+                rx: Some(rx2),
+            })
+            .unwrap();
+        tx2.send(Err("macOS disabled the cleaning input guard".into()))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while cleaner.status().active && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let warned = cleaner.status();
+        assert!(!warned.active);
+        assert_eq!(
+            warned.warning.as_deref(),
+            Some("macOS disabled the cleaning input guard")
+        );
+
+        // Starting again when Secure Input is on clears the finished prior session so stale warnings don't persist.
+        assert!(
+            cleaner
+                .start(FakeGuard {
+                    check: Err("Cleaning mode is unavailable while Secure Input is on".into()),
+                    pre_ready_err: None,
+                    rx: None,
+                })
+                .is_err()
+        );
+        assert!(cleaner.status().warning.is_none());
+
+        // Idempotent stop when inactive.
+        cleaner.stop();
+        cleaner.stop();
     }
 }

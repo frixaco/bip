@@ -1,4 +1,4 @@
-import { List, Text, View, batch, cleanup, computed, effect, keymap, resource, signal, type InputRef, type ListRef } from "nsh";
+import { List, Scroll, Storage, Text, View, batch, cleanup, computed, effect, keymap, resource, signal, type InputRef, type ListRef } from "nsh";
 import { Button, Dialog, Input, type CommandItem } from "nsh/base";
 import { Bip } from "bip-native";
 import {
@@ -28,6 +28,8 @@ const TONE_OPTIONS: DropdownOption[] = [
   { value: "3", label: "Medium-dark" },
   { value: "4", label: "Dark" },
 ];
+const TONE_STORAGE_KEY = "bip.emoji.skinTone";
+const VALID_TONES = new Set(TONE_OPTIONS.map(option => option.value));
 
 const CATEGORIES = [
   { id: "", label: "All" },
@@ -94,6 +96,20 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
   const keywords = signal("");
   const saving = signal(false);
 
+  let toneChosen = false;
+  void Storage.getItem(TONE_STORAGE_KEY).then(saved => {
+    if (!disposed && !toneChosen && saved && VALID_TONES.has(saved)) {
+      preferredTone.set(saved);
+    }
+  }).catch(() => {});
+
+  function setPreferredTone(next: string) {
+    if (!VALID_TONES.has(next)) return;
+    toneChosen = true;
+    preferredTone.set(next);
+    void Storage.setItem(TONE_STORAGE_KEY, next).catch(() => {});
+  }
+
   const results = resource(query, text => Bip.emoji(text));
   const rows = computed(() => results.state() === "ready" ? results()! : []);
   const selected = computed(() => rows()[index()]);
@@ -129,6 +145,8 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
   }
 
   function change(text: string) {
+    first = 0;
+    last = 0;
     query.set(text);
     select(0);
     grid?.scrollToOffset({ offset: 0, animated: false });
@@ -150,9 +168,11 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
     const at = index(), count = rows().length;
     if (!count) return;
     // After scrolling away, resume in the nearest visible row, not pages away.
-    if (at < first || at > last) {
-      const edge = at < first ? first : last;
-      return select(Math.min(edge - edge % columns + column, last, count - 1), column);
+    const visibleFirst = Math.min(first, count - 1);
+    const visibleLast = Math.min(last, count - 1);
+    if (visibleLast > visibleFirst && (at < visibleFirst || at > visibleLast)) {
+      const edge = at < visibleFirst ? visibleFirst : visibleLast;
+      return select(Math.min(edge - edge % columns + column, visibleLast, count - 1), column);
     }
     if (Math.abs(delta) === columns) {
       const start = at - at % columns + delta;
@@ -171,6 +191,11 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
     field?.focus();
   }
 
+  function closeEditor() {
+    editing.set("");
+    field?.focus();
+  }
+
   function toggle() {
     if (busy || editing()) return;
     if (panel()) close();
@@ -186,7 +211,7 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
     try {
       await Bip.customizeEmoji(symbol, action, text);
       if (disposed) return;
-      editing.set("");
+      if (editing()) closeEditor();
       // Keep the current page visible while rereading the updated pin order or keywords.
       const previous = rows();
       if (!previous.length) return results.refetch();
@@ -277,13 +302,20 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
           id="emoji-tone-picker"
           label="Skin tone"
           value={preferredTone()}
-          set={preferredTone.set}
+          set={setPreferredTone}
           options={TONE_OPTIONS}
           class="min-w-[104px]"
         />
       </View>
 
-      <View testID="emoji-sections" class="px-3 py-2 flex-row items-center gap-1.5 border-b border-divider">
+      <Scroll
+        horizontal
+        scrollbar={false}
+        testID="emoji-sections"
+        accessibilityLabel="Emoji categories"
+        class="border-b border-divider"
+        contentClass="px-3 py-2 flex-row items-center gap-1.5"
+      >
         <If when={pinnedCount() > 0}>
           <Chip
             id="emoji-pinned-badge"
@@ -303,7 +335,7 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
             />
           )}
         </Each>
-      </View>
+      </Scroll>
 
       <List
         ref={ref => { grid = ref; }}
@@ -336,7 +368,7 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
             onPress={() => run("paste", applyPreferredTone(row().target, preferredTone()))}
             class="h-11 m-0.5 rounded-[10px] border border-transparent items-center justify-center hover:bg-secondary selected:bg-primary-soft selected:border-primary-border"
           >
-            <If when={row().kind === "Emoji name"} else={<Text class="text-[24px] text-foreground">{row().target}</Text>}>
+            <If when={row().kind === "Emoji name"} else={<Text class="text-[24px] text-foreground">{applyPreferredTone(row().target, preferredTone())}</Text>}>
               <Text class="text-[10px] text-center text-muted-foreground line-clamp-3">{row().label}</Text>
             </If>
             <If when={row().group === "Pinned"}>
@@ -374,7 +406,7 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
           backdropClass="bg-blackout/45"
           closeOnBackdropPress={false}
           closeOnEscape={!saving()}
-          onOpenChange={e => { if (!e.open) editing.set(""); }}
+          onOpenChange={e => { if (!e.open) closeEditor(); }}
         >
           <Text class="text-[14px] font-medium text-popover-foreground">
             {`Keywords for ${selected()?.kind === "Emoji name" ? selected()?.label : editing()}`}
@@ -386,6 +418,7 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
             testID="emoji-keywords"
             accessibilityLabel="Keywords"
             placeholder="Keywords"
+            autoFocus
             value={keywords()}
             readonly={saving()}
             autoCorrect={false}
@@ -398,7 +431,7 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
             <Text class="text-[12px] text-destructive" accessibilityLiveRegion="polite">{editError()}</Text>
           </If>
           <View class="flex-row justify-end gap-2 pt-1">
-            <Control id="emoji-cancel" label="Cancel" press={() => editing.set("")} disabled={saving()} />
+            <Control id="emoji-cancel" label="Cancel" press={closeEditor} disabled={saving()} />
             <Control id="emoji-save" label="Save" press={() => customize(editing(), "keywords", keywords())} selected disabled={saving()} />
           </View>
         </Dialog>

@@ -429,13 +429,25 @@ impl UpdateManager {
     }
 
     pub fn open(data_dir: PathBuf) -> Self {
-        let last_checked_epoch = read_json::<PersistedMeta>(&data_dir.join(META_STATE_FILE))
-            .ok()
-            .flatten()
-            .and_then(|meta| meta.last_checked_epoch);
-        let restart_state = read_json::<RestartState>(&data_dir.join(RESTART_STATE_FILE))
-            .ok()
-            .flatten();
+        let meta_path = data_dir.join(META_STATE_FILE);
+        let last_checked_epoch = match read_json::<PersistedMeta>(&meta_path) {
+            Ok(Some(meta)) => meta.last_checked_epoch,
+            Ok(None) => None,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let _ = fs::remove_file(&meta_path);
+                None
+            }
+            Err(_) => None,
+        };
+        let restart_path = data_dir.join(RESTART_STATE_FILE);
+        let restart_state = match read_json::<RestartState>(&restart_path) {
+            Ok(state) => state,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                let _ = fs::remove_file(&restart_path);
+                None
+            }
+            Err(_) => None,
+        };
         Self(Mutex::new(Inner {
             state: UpdateState::Idle,
             last_checked_epoch,
@@ -634,8 +646,16 @@ impl UpdateManager {
         let snapshot = match inner.restart_state.take() {
             Some(s) => Some(s),
             None => match &disk_path {
-                Some(path) => read_json::<RestartState>(path)
-                    .map_err(|e| format!("Failed to read update restart snapshot: {e}"))?,
+                Some(path) => match read_json::<RestartState>(path) {
+                    Ok(state) => state,
+                    Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                        let _ = fs::remove_file(path);
+                        None
+                    }
+                    Err(e) => {
+                        return Err(format!("Failed to read update restart snapshot: {e}"));
+                    }
+                },
                 None => None,
             },
         };
@@ -1210,5 +1230,72 @@ mod tests {
         assert!(!relaunched.has_restart_snapshot());
         assert_eq!(relaunched.take_restart_snapshot().unwrap(), None);
         assert!(!dir.path().join(RESTART_STATE_FILE).exists());
+    }
+
+    #[test]
+    fn semver_overflow_uppercase_sha_permissions_0600_and_corrupt_json_recovery() {
+        // SemVer overflow and boundary identifiers
+        assert!(SemVer::parse(&format!("{}.0.0", u64::MAX)).is_ok());
+        assert!(SemVer::parse("18446744073709551616.0.0").is_err());
+        assert!(SemVer::parse("1.0.0-18446744073709551616").is_err());
+        assert!(SemVer::parse("1.0.0-0").is_ok());
+        assert!(SemVer::parse("1.0.0-00").is_err());
+        assert!(SemVer::parse("1.0.0-0a").is_ok());
+        assert!(SemVer::parse("1.0.0+001").is_ok());
+        assert!(SemVer::parse("1.0.0+a+b").is_err());
+        assert!(is_newer("1.0.0-alpha.1", "1.0.0-alpha.beta").unwrap());
+
+        let dir = tempfile::tempdir().unwrap();
+        let manager = UpdateManager::open(dir.path().to_path_buf());
+
+        // Uppercase SHA-256 in both manifest and mark_downloaded works case-insensitively.
+        let upper_manifest = sample_manifest("0.2.0").replace(VALID_SHA, &VALID_SHA.to_ascii_uppercase());
+        manager
+            .apply_manifest_for_target(
+                "0.1.0",
+                &upper_manifest,
+                UpdateTarget::MacosArm64,
+                1_700_000_000,
+            )
+            .unwrap();
+        manager
+            .mark_downloaded(dir.path().join("Bip.tar.gz"), &VALID_SHA.to_ascii_uppercase())
+            .unwrap();
+        manager.prepare_restart(None, None).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let restart_mode = fs::metadata(dir.path().join(RESTART_STATE_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let meta_mode = fs::metadata(dir.path().join(META_STATE_FILE))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(restart_mode, 0o600);
+            assert_eq!(meta_mode, 0o600);
+        }
+
+        // Corrupt JSON before open() is cleaned up cleanly.
+        let restart_path = dir.path().join(RESTART_STATE_FILE);
+        let meta_path = dir.path().join(META_STATE_FILE);
+        fs::write(&restart_path, b"{truncated").unwrap();
+        fs::write(&meta_path, b"not-json").unwrap();
+        let recovered = UpdateManager::open(dir.path().to_path_buf());
+        assert!(!recovered.has_restart_snapshot());
+        assert_eq!(recovered.last_checked_epoch(), None);
+        assert_eq!(recovered.take_restart_snapshot().unwrap(), None);
+        assert!(!restart_path.exists());
+        assert!(!meta_path.exists());
+
+        // Corrupt JSON written after open() is also recovered cleanly on take_restart_snapshot().
+        fs::write(&restart_path, b"{bad-json").unwrap();
+        assert_eq!(recovered.take_restart_snapshot().unwrap(), None);
+        assert!(!recovered.has_restart_snapshot());
+        assert!(!restart_path.exists());
     }
 }

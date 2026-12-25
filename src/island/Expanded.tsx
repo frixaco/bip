@@ -3,7 +3,7 @@ import { Button } from "nsh/base";
 import { Menu, revealPath } from "nsh/desktop";
 import { Bip, ExtensionSurface, FileDragSource } from "bip-native";
 import { limitStatus, resetTime, type Limit } from "../state/limits";
-import { poll, type SharedFeed, type Track } from "../state/media";
+import { poll, type SharedFeed } from "../state/media";
 import { power, runPower } from "../state/power";
 import { profile } from "../state/profile";
 import { Icon, IconButton, Ring, type IconName } from "../ui";
@@ -82,10 +82,14 @@ export function layoutRows(
   modules: readonly string[],
   visible: Record<IslandModuleId, boolean>,
 ): IslandModuleId[][] {
-  const active = modules.filter(
-    (id): id is IslandModuleId =>
-      (id === "ai_limits" || id === "servers" || id === "shelf") && visible[id],
-  );
+  const seen = new Set<IslandModuleId>();
+  const active: IslandModuleId[] = [];
+  for (const id of modules) {
+    if ((id === "ai_limits" || id === "servers" || id === "shelf") && visible[id] && !seen.has(id)) {
+      seen.add(id);
+      active.push(id);
+    }
+  }
   const rows: IslandModuleId[][] = [];
   for (const id of active) {
     const last = rows[rows.length - 1];
@@ -364,7 +368,7 @@ function ShelfTile(p: {
   return (
     <View
       testID="island-tile-shelf"
-      class={`w-full rounded-[16px] border px-3.5 py-2.5 gap-2 ${
+      class={`flex-1 min-w-0 w-full rounded-[16px] border px-3.5 py-2.5 gap-2 ${
         p.dragOver ? "bg-primary-soft border-primary" : "bg-island-tile border-island-border"
       }`}
     >
@@ -442,10 +446,10 @@ function ShelfTile(p: {
               accessibilityHint="Drag out or click to copy all shelved files; right-click for stack actions"
               onPress={() => p.dragAll(list())}
               onContextMenu={e => stackMenu(e.pagePosition)}
-              class="h-8 px-3 rounded-[10px] bg-primary flex-row items-center gap-1.5 shrink-0 hover:opacity-90 active:opacity-80 focus-visible:opacity-90"
+              class="h-8 px-3 rounded-[10px] bg-primary-soft border border-primary-border flex-row items-center gap-1.5 shrink-0 hover:bg-primary/20 active:opacity-80 focus-visible:border-primary"
             >
-              <Icon name="drag" size={13} tone="on-blackout" />
-              <Text class="text-[12px] font-medium text-primary-foreground tabular-nums">
+              <Icon name="drag" size={13} tone="primary" />
+              <Text class="text-[12px] font-medium text-primary tabular-nums">
                 {`Drag All (${count()})`}
               </Text>
             </Button>
@@ -464,9 +468,8 @@ export function Expanded(p: {
   usageEnabled: () => boolean;
   close: () => void;
   settings: () => void;
-  track?: Track;
-  media: (action: string) => void;
   providers: Provider[];
+  hud?: JSX.Element;
   perform: (action: Promise<unknown>) => void;
   modules?: readonly string[];
   showAwake?: boolean;
@@ -639,7 +642,7 @@ export function Expanded(p: {
               class="h-6 px-2 rounded-[7px] items-center justify-center hover:bg-primary-soft focus-visible:bg-primary-soft disabled:opacity-50"
             >
               <Text class="text-[12px] font-medium text-primary tabular-nums line-clamp-1">
-                {`Awake · ${power().label}`}
+                {power().paused ? "Awake · Paused" : `Awake · ${power().label}`}
               </Text>
             </Button>
           </If>
@@ -655,16 +658,29 @@ export function Expanded(p: {
         </View>
       </View>
 
+      {p.hud}
+
       <Each of={rows()} key={row => row.join("+")}>
         {row => (
           <View
             testID={`island-row-${row().join("-")}`}
-            class={row().length > 1 ? "flex-row gap-3" : "w-full"}
+            class={row().length > 1 ? "flex-row gap-3" : "flex-row w-full"}
           >
             <Each of={row()} key={id => id}>{id => renderTile(id())}</Each>
           </View>
         )}
       </Each>
+
+      <If when={rows().length === 0 && (profile()?.values.island?.widgets ?? []).length === 0}>
+        <Button
+          testID="island-empty-modules"
+          accessibilityLabel="No modules enabled, open Island settings"
+          onPress={openSettings}
+          class={`h-11 w-full rounded-[14px] bg-island-tile border border-island-border items-center justify-center hover:bg-on-blackout/10 ${feedback}`}
+        >
+          <Text class="text-[12px] text-on-blackout/55">No modules enabled · Open Settings</Text>
+        </Button>
+      </If>
 
       <If when={(profile()?.values.island?.widgets ?? []).length > 0}>
         <View class="gap-2">

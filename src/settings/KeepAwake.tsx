@@ -97,7 +97,10 @@ function Session() {
   const statusSuffix = () => {
     const state = power();
     if (!state.active) return "";
-    if (state.paused) return "Paused";
+    if (state.paused) {
+      if (state.remaining !== null) return state.label;
+      return state.source && state.source !== "Manual" ? state.source : "";
+    }
     if (state.remaining !== null) return state.label;
     return state.source && state.source !== "Manual" ? state.source : "Until stopped";
   };

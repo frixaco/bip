@@ -36,8 +36,9 @@ const MIXER_SHORTCUTS: readonly ShortcutHint[] = [
   { label: "Back", keys: "Esc" },
 ];
 
-function speakerIcon(muted: boolean | null, value: number | null, allowBoost: boolean): { name: IconName; tone: IconTone } {
+export function speakerIcon(muted: boolean | null, value: number | null, allowBoost: boolean): { name: IconName; tone: IconTone } {
   if (muted) return { name: "volume-mute", tone: "destructive" };
+  if (value !== null && value <= 0) return { name: "volume-mute", tone: "muted" };
   if (allowBoost && (value ?? 0) > 100) return { name: "volume-boost", tone: "primary" };
   return { name: "volume", tone: "secondary" };
 }
@@ -148,7 +149,7 @@ export function Mixer(p: { back: () => void }) {
   const blocked = () => busy() || !!readError();
   const retrying = signal(false);
   const optInTarget = signal<MixerApp | null>(null);
-  const optedInBundles = signal<string[]>([]);
+  const helpOpen = signal(false);
   let disposed = false;
   let refreshing = false;
   let revision = 0;
@@ -200,23 +201,33 @@ export function Mixer(p: { back: () => void }) {
   }
 
   async function confirmOptIn(app: MixerApp) {
-    const bundle = app.bundle || app.id;
+    const bundle = app.bundle?.trim();
     optInTarget.set(null);
-    if (disposed || busy() || !bundle) return;
+    if (disposed || blocked() || !bundle) return;
     revision++;
     busy.set(true);
     error.set("");
     try {
-      const values = profile()?.values as { mixer?: { allow_excluded?: string[] } } | undefined;
-      const existing = new Set<string>([
-        ...(values?.mixer?.allow_excluded ?? []),
-        ...optedInBundles(),
-      ]);
+      const current = profile();
+      const existing = new Set<string>(current?.values.mixer?.allow_excluded ?? []);
       existing.add(bundle);
       const nextList = Array.from(existing);
-      await Bip.edit("mixer", "allow_excluded", nextList);
+      const updated = await Bip.edit("mixer", "allow_excluded", nextList) as
+        | Partial<NonNullable<ReturnType<typeof profile>>>
+        | undefined;
       if (disposed) return;
-      optedInBundles.set(nextList);
+      if (updated && typeof updated === "object" && updated.values) {
+        profile.set(
+          current
+            ? { ...current, ...updated, values: { ...current.values, ...updated.values } }
+            : (updated as NonNullable<ReturnType<typeof profile>>),
+        );
+      } else if (current) {
+        profile.set({
+          ...current,
+          values: { ...current.values, mixer: { ...current.values.mixer, allow_excluded: nextList } },
+        });
+      }
       const next = await Bip.audio("snapshot", "", 0) as MixerSnapshot;
       if (!disposed) {
         snapshot.set(next);
@@ -245,7 +256,12 @@ export function Mixer(p: { back: () => void }) {
   });
 
   effect(() => {
-    if (!optInTarget()) keymap.bind("escape", () => p.back(), { when: "always" });
+    if (!optInTarget()) {
+      keymap.bind("escape", () => {
+        if (helpOpen()) helpOpen.set(false);
+        else p.back();
+      }, { when: "always" });
+    }
   });
 
   const devices = computed<DropdownOption[]>(() =>
@@ -255,6 +271,7 @@ export function Mixer(p: { back: () => void }) {
     })) ?? [],
   );
   const selected = () => snapshot()?.selected?.toString() ?? null;
+  const selectedDevice = computed(() => snapshot()?.outputs.find(d => d.id === snapshot()?.selected));
   const message = computed(() =>
     (readError() && snapshot() ? "Levels out of date. " : "") + (readError() || error()).replace(/^Error: /, ""),
   );
@@ -319,17 +336,24 @@ export function Mixer(p: { back: () => void }) {
             </View>
 
             <If when={state().apps.some(app => !app.excluded)}>
-              <View testID="mixer-scale" class="px-3.5 flex-row items-center gap-3">
+              <View testID="mixer-scale" class="px-3.5 border border-transparent flex-row items-center gap-3">
                 <View class="size-7" />
                 <View class="w-32" />
-                <View class="flex-1 flex-row items-center">
-                  <View class="flex-1" />
-                  <Text class="text-[10px] font-medium text-muted-foreground tabular-nums">100%</Text>
-                  <View class="flex-1 items-end">
-                    <Text class="text-[10px] font-medium text-primary tabular-nums">200%</Text>
+                <View class="flex-1 flex-row items-center gap-2.5">
+                  <View class="flex-1 flex-row items-center">
+                    <View class="flex-1" />
+                    <Text testID="mixer-scale-100" class="text-[10px] font-medium text-muted-foreground tabular-nums">100%</Text>
+                    <View class="flex-1 items-end">
+                      <Text
+                        testID="mixer-scale-200"
+                        class={`text-[10px] font-medium tabular-nums ${state().apps.some(app => !app.excluded && app.can_mix) ? "text-primary" : "text-muted-foreground"}`}
+                      >
+                        200%
+                      </Text>
+                    </View>
                   </View>
+                  <View class="w-9" />
                 </View>
-                <View class="w-9" />
                 <View class="w-7" />
               </View>
             </If>
@@ -353,6 +377,11 @@ export function Mixer(p: { back: () => void }) {
                   <If when={!selected()}>
                     <Text class="text-center text-[12px] text-muted-foreground">
                       {devices().length ? "Choose an output above." : "Connect speakers or headphones to adjust volume."}
+                    </Text>
+                  </If>
+                  <If when={selectedDevice()?.bluetooth && !state().warning}>
+                    <Text class="text-center text-[12px] text-muted-foreground">
+                      Per-app mixing is disabled on Bluetooth outputs.
                     </Text>
                   </If>
                 </View>
@@ -431,7 +460,7 @@ export function Mixer(p: { back: () => void }) {
       </If>
 
       <View class="px-4 pb-3 flex-row justify-end">
-        <HelpButton id="mixer-help" shortcuts={MIXER_SHORTCUTS} />
+        <HelpButton id="mixer-help" shortcuts={MIXER_SHORTCUTS} open={helpOpen()} onOpenChange={helpOpen.set} />
       </View>
 
       <If when={optInTarget()}>

@@ -147,6 +147,7 @@ fn parse(name: &str, source: &str) -> Result<Manifest, String> {
 
 pub(super) fn root() -> Result<PathBuf, String> {
     std::env::var_os("BIP_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::home_dir().map(|home| home.join(".config/bip")))
         .map(|config| config.join("extensions"))
@@ -189,8 +190,8 @@ pub(super) fn read_access(root: &Path, name: &str) -> Result<Access, String> {
     Ok(manifest(&dir, name)?.access)
 }
 
-/// Safely remove only `<root>/<name>`, refusing invalid slugs and symlinks.
-pub(super) fn remove_dir(root: &Path, name: &str) -> Result<(), String> {
+/// Verify `<root>/<name>` exists and is a real, non-symlinked directory.
+pub(super) fn check_removable_dir(root: &Path, name: &str) -> Result<Dir, String> {
     if !slug(name) {
         return Err("Invalid extension name".into());
     }
@@ -201,6 +202,12 @@ pub(super) fn remove_dir(root: &Path, name: &str) -> Result<(), String> {
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err("Refusing to remove non-directory or symlinked extension folder".into());
     }
+    Ok(root)
+}
+
+/// Safely remove only `<root>/<name>`, refusing invalid slugs and symlinks.
+pub(super) fn remove_dir(root: &Path, name: &str) -> Result<(), String> {
+    let root = check_removable_dir(root, name)?;
     root.remove_dir_all(name).map_err(|e| e.to_string())
 }
 

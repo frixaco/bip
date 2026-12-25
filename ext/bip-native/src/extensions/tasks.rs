@@ -246,6 +246,18 @@ fn ensure_reaper() {
     let (tx, rx) = async_channel::bounded(1);
     *REAPER_WAKE.lock().unwrap() = Some(tx);
     spawn(async move {
+        struct ReaperGuard {
+            released: bool,
+        }
+        impl Drop for ReaperGuard {
+            fn drop(&mut self) {
+                if !self.released {
+                    *REAPER_WAKE.lock().unwrap() = None;
+                    REAPER_ACTIVE.store(false, Ordering::Release);
+                }
+            }
+        }
+        let mut guard = ReaperGuard { released: false };
         loop {
             let (done_tx, done_rx) = async_channel::bounded::<()>(1);
             let done_tick = done_tx.clone();
@@ -261,7 +273,7 @@ fn ensure_reaper() {
             let _ = done_rx.recv().await;
             timer_task.cancel();
             wake_task.cancel();
-            let done = run_on_main_thread(|| {
+            let done = match run_on_main_thread(|| {
                 let _ = reap_idle_with(IDLE_TIMEOUT);
                 let empty = SLOTS.with_borrow(|slots| slots.is_empty());
                 if empty {
@@ -271,7 +283,14 @@ fn ensure_reaper() {
                 empty
             })
             .await
-            .unwrap_or(true);
+            {
+                Ok(true) => {
+                    guard.released = true;
+                    true
+                }
+                Ok(false) => false,
+                Err(_) => true,
+            };
             if done {
                 break;
             }
@@ -332,7 +351,11 @@ pub(super) async fn invoke(route: String, query: String) -> Result<JsonValue, St
     let (kind, path) = route.split_once(':').ok_or("Invalid task")?;
     let (owner, id) = path.split_once('/').ok_or("Invalid task ID")?;
     let search = kind == "search";
-    if !matches!(kind, "action" | "background" | "search") || query.len() > 256 {
+    if !matches!(kind, "action" | "background" | "search")
+        || !manifest::slug(owner)
+        || !manifest::slug(id)
+        || query.len() > 256
+    {
         return Err("Invalid extension request".into());
     }
     super::record_call(owner);

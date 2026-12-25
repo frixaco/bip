@@ -34,9 +34,10 @@ export function General() {
     return entry
       ? keymap.label(
           entry[0]
-            .replace(/\b(cmd|command)\b/gi, "mod")
+            .replace(/\b(cmd|command|meta|super)\b/gi, "mod")
             .replace(/\b(opt|option)\b/gi, "alt")
-            .replace(/\bcontrol\b/gi, "ctrl"),
+            .replace(/\bcontrol\b/gi, "ctrl")
+            .replace(/\breturn\b/gi, "enter"),
         )
       : "Not set";
   };
@@ -96,6 +97,14 @@ export function General() {
             <Field id="currency" label="ISO code" value={currency()} set={currency.set} submit={apply} />
           </View>
           <Control id="apply-currency" label="Set" press={apply} />
+        </Option>
+        <Option title="Automatic updates" note="How Bip handles new releases." configPath={overridePath("updates.mode")}>
+          <Choices
+            id="updates-mode"
+            options={{ install: "Install", ask: "Ask", off: "Off" }}
+            value={values()?.updates?.mode ?? "ask"}
+            set={v => save("updates", "mode", v)}
+          />
         </Option>
       </View>
 

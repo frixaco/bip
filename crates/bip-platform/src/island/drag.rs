@@ -4,10 +4,7 @@
 //! writers so single files and multi-file stacks can be dragged straight from
 //! Bip into Finder or any other application.
 
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::PathBuf};
 
 /// Pointer movement in points required before starting a file drag session.
 pub const DRAG_THRESHOLD_PT: f64 = 4.0;
@@ -47,6 +44,9 @@ pub fn normalize_drag_paths(paths: &[String]) -> Vec<PathBuf> {
         } else {
             trimmed.to_owned()
         };
+        if candidate.contains('\0') {
+            continue;
+        }
         let path = PathBuf::from(candidate);
         if !path.is_absolute() {
             continue;
@@ -107,6 +107,26 @@ fn hex_val(byte: u8) -> Option<u8> {
     }
 }
 
+/// Drag operations allowed for the given AppKit `NSDraggingContext`.
+///
+/// External apps (`context == 0`) receive `Copy | Generic` so both Finder/Mail
+/// copy targets and editor/browser/Terminal open/attach targets accept the drop
+/// without ever permitting destructive `Move` or `Delete` operations on shelf
+/// references. Within Bip (`context != 0`), returns `None` (`0`) so dragging a
+/// chip out of the File Shelf does not trigger the island's own drop target.
+pub fn source_operation_mask_for_context(context: isize) -> usize {
+    const NS_DRAG_OPERATION_NONE: usize = 0;
+    const NS_DRAG_OPERATION_COPY: usize = 1;
+    const NS_DRAG_OPERATION_GENERIC: usize = 4;
+    const NS_DRAGGING_CONTEXT_OUTSIDE_APP: isize = 0;
+
+    if context == NS_DRAGGING_CONTEXT_OUTSIDE_APP {
+        NS_DRAG_OPERATION_COPY | NS_DRAG_OPERATION_GENERIC
+    } else {
+        NS_DRAG_OPERATION_NONE
+    }
+}
+
 /// Start a native OS file drag session for the given paths.
 ///
 /// Must be called on the main UI thread while a primary mouse drag is active.
@@ -145,9 +165,6 @@ mod macos {
 
     const NS_EVENT_TYPE_LEFT_MOUSE_DOWN: usize = 1;
     const NS_EVENT_TYPE_LEFT_MOUSE_DRAGGED: usize = 6;
-    const NS_DRAG_OPERATION_COPY: usize = 1;
-    const NS_DRAG_OPERATION_GENERIC: usize = 4;
-    const NS_DRAGGING_CONTEXT_OUTSIDE_APP: isize = 0;
     const NS_DRAGGING_FORMATION_PILE: isize = 3;
 
     unsafe extern "C-unwind" fn source_operation_mask(
@@ -156,11 +173,7 @@ mod macos {
         _session: *mut AnyObject,
         context: isize,
     ) -> usize {
-        if context == NS_DRAGGING_CONTEXT_OUTSIDE_APP {
-            NS_DRAG_OPERATION_COPY
-        } else {
-            NS_DRAG_OPERATION_COPY | NS_DRAG_OPERATION_GENERIC
-        }
+        source_operation_mask_for_context(context)
     }
 
     unsafe extern "C-unwind" fn ignore_modifier_keys(
@@ -243,18 +256,27 @@ mod macos {
                 }
             }
             let windows: Retained<NSArray<AnyObject>> = msg_send![app, windows];
-            for i in (0..windows.count()).rev() {
+            let mut best: Option<(isize, Retained<AnyObject>)> = None;
+            for i in 0..windows.count() {
                 let win = windows.objectAtIndex(i);
                 let visible: bool = msg_send![&*win, isVisible];
                 if !visible {
                     continue;
                 }
                 let frame: NSRect = msg_send![&*win, frame];
-                if point_in_rect(screen_loc, frame) {
-                    return Some(win);
+                if !point_in_rect(screen_loc, frame) {
+                    continue;
+                }
+                let level: isize = msg_send![&*win, level];
+                if best.as_ref().is_none_or(|(best_level, _)| level >= *best_level) {
+                    best = Some((level, win));
                 }
             }
-            msg_send![app, keyWindow]
+            if let Some((_, win)) = best {
+                return Some(win);
+            }
+            let key: Option<Retained<AnyObject>> = msg_send![app, keyWindow];
+            key.filter(|win| msg_send![&**win, isVisible])
         }
     }
 
@@ -282,6 +304,10 @@ mod macos {
                     ev
                 }
                 _ => {
+                    let pressed: usize = msg_send![class!(NSEvent), pressedMouseButtons];
+                    if pressed & 1 == 0 {
+                        return Err("Primary mouse button is no longer pressed".into());
+                    }
                     let win_point: NSPoint =
                         msg_send![&*window, convertPointFromScreen: screen_loc];
                     let mods: usize = msg_send![class!(NSEvent), modifierFlags];
@@ -313,17 +339,27 @@ mod macos {
             let items: Retained<AnyObject> =
                 msg_send![class!(NSMutableArray), arrayWithCapacity: paths.len()];
             let workspace = NSWorkspace::sharedWorkspace();
-            for (index, path) in paths.iter().enumerate() {
+            let mut attached = 0usize;
+            for path in paths {
                 let ns_path = NSString::from_str(&path.to_string_lossy());
-                let url = NSURL::fileURLWithPath(&ns_path);
+                let url = NSURL::fileURLWithPath_isDirectory(&ns_path, path.is_dir());
                 let alloc: Allocated<AnyObject> = msg_send![class!(NSDraggingItem), alloc];
-                let item: Retained<AnyObject> = msg_send![alloc, initWithPasteboardWriter: &*url];
+                let Some(item): Option<Retained<AnyObject>> =
+                    msg_send![alloc, initWithPasteboardWriter: &*url]
+                else {
+                    continue;
+                };
                 let icon: Retained<NSImage> = workspace.iconForFile(&ns_path);
                 icon.setSize(NSSize::new(DRAG_ICON_SIZE_PT, DRAG_ICON_SIZE_PT));
-                let [x, y, w, h] = stack_item_frame((anchor.x, anchor.y), index, DRAG_ICON_SIZE_PT);
+                let [x, y, w, h] =
+                    stack_item_frame((anchor.x, anchor.y), attached, DRAG_ICON_SIZE_PT);
                 let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
                 let _: () = msg_send![&*item, setDraggingFrame: frame, contents: &*icon];
                 let _: () = msg_send![&*items, addObject: &*item];
+                attached += 1;
+            }
+            if attached == 0 {
+                return Err("Could not prepare files for dragging".into());
             }
 
             let delegate = drag_delegate(mtm);
@@ -335,20 +371,17 @@ mod macos {
             ];
             let session = session.ok_or("macOS declined to start the file drag session")?;
             let _: () = msg_send![&*session, setAnimatesToStartingPositionsOnCancelOrFail: true];
-            if paths.len() > 1 {
+            if attached > 1 {
                 let _: () = msg_send![&*session, setDraggingFormation: NS_DRAGGING_FORMATION_PILE];
             }
-            Ok(paths.len())
+            Ok(attached)
         })
     }
 }
 
 /// Convenience check used by callers to verify whether any path is eligible for drag-out.
 pub fn has_draggable_paths(paths: &[String]) -> bool {
-    paths.iter().any(|p| {
-        let trimmed = p.trim();
-        !trimmed.is_empty() && Path::new(trimmed).is_absolute() && Path::new(trimmed).exists()
-    })
+    !validate_drag_paths(paths).is_empty()
 }
 
 #[cfg(test)]
@@ -374,6 +407,9 @@ mod tests {
             "/tmp/alpha.txt".into(),
             "file:///tmp/alpha.txt".into(),
             "file://localhost/tmp/my%20report%20%231.pdf".into(),
+            "file:///tmp/nul%00byte.txt".into(),
+            "/tmp/raw\0nul.txt".into(),
+            "file://remote-host/share/secret.txt".into(),
             "/tmp/beta.png".into(),
         ]);
         assert_eq!(
@@ -384,6 +420,15 @@ mod tests {
                 PathBuf::from("/tmp/beta.png"),
             ]
         );
+    }
+
+    #[test]
+    fn source_operation_mask_allows_external_copy_and_generic_but_blocks_internal_self_drop() {
+        let outside = source_operation_mask_for_context(0);
+        assert_eq!(outside, 1 | 4); // NSDragOperationCopy | NSDragOperationGeneric
+        assert_eq!(outside & 16, 0); // Never NSDragOperationMove
+        assert_eq!(outside & 32, 0); // Never NSDragOperationDelete
+        assert_eq!(source_operation_mask_for_context(1), 0); // NSDragOperationNone within app
     }
 
     #[test]
@@ -403,6 +448,10 @@ mod tests {
         assert!(has_draggable_paths(&[existing
             .to_string_lossy()
             .into_owned()]));
+        assert!(has_draggable_paths(&[format!(
+            "file://{}",
+            existing.to_string_lossy()
+        )]));
         assert!(!has_draggable_paths(&[missing
             .to_string_lossy()
             .into_owned()]));

@@ -586,3 +586,108 @@ fn png_paste_preserves_each_item_and_never_substitutes_an_unrelated_format() {
     assert!(service.paste_png(row.id).is_err());
     assert_eq!(board.0.lock().unwrap().paste_attempts, 1);
 }
+
+#[test]
+fn fts5_special_characters_and_empty_queries_are_safe() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let samples = [
+        "quote \"hello\" world",
+        "glob *match* pattern",
+        "flag --dry-run -x",
+        "parens (alpha) && (beta)",
+        "colon body:value key:val",
+        "boolean NOT OR AND NEAR",
+    ];
+    for (i, sample) in samples.iter().enumerate() {
+        store.capture(&text(sample), i as i64 + 1).unwrap();
+    }
+    assert_eq!(store.search("", None, 20).unwrap().len(), samples.len());
+    assert_eq!(store.search("   ", None, 20).unwrap().len(), samples.len());
+    for (query, expected) in [
+        ("\"hello\"", "quote \"hello\" world"),
+        ("*match*", "glob *match* pattern"),
+        ("--dry-run", "flag --dry-run -x"),
+        ("(alpha)", "parens (alpha) && (beta)"),
+        ("body:value", "colon body:value key:val"),
+        ("NOT OR", "boolean NOT OR AND NEAR"),
+    ] {
+        let rows = store.search(query, None, 10).unwrap();
+        assert_eq!(rows.len(), 1, "query={query}");
+        assert_eq!(rows[0].preview, expected, "query={query}");
+    }
+    for hostile in ["\"\"\"", "***", "---", "(((", ")))", ":::", "body:*", "a\"b*c(d):e"] {
+        assert!(store.search(hostile, None, 10).is_ok(), "hostile={hostile}");
+    }
+}
+
+#[test]
+fn source_app_is_captured_migrated_and_updated_on_unpinned_recopy() {
+    let dir = tempdir().unwrap();
+    let board = Board::default();
+    board.0.lock().unwrap().allowed = true;
+    let service = Clipboard::open(board.clone(), dir.path(), Filters::default()).unwrap();
+    service.start().unwrap();
+
+    board.copy(&service, "com.frixaco.rex", text("from rex"));
+    let mut sourced = text("from custom source");
+    sourced[0].push(("org.nspasteboard.source".into(), b"com.figma.Desktop".to_vec()));
+    board.copy(&service, "com.apple.Safari", sourced);
+
+    let rows = service.search("", None, 10).unwrap();
+    assert_eq!(rows[0].source.as_deref(), Some("com.figma.Desktop"));
+    assert_eq!(rows[1].source.as_deref(), Some("com.frixaco.rex"));
+
+    // Recopying unpinned entry from another app updates its source; pinned keeps original.
+    service.pin(rows[0].id, true).unwrap();
+    board.copy(&service, "com.apple.Terminal", text("from rex"));
+    let rows = service.search("", None, 10).unwrap();
+    assert_eq!(rows[0].source.as_deref(), Some("com.figma.Desktop"));
+    assert_eq!(rows[1].source.as_deref(), Some("com.apple.Terminal"));
+
+    // Simulate pre-v4 DB (user_version = 3) reopening cleanly.
+    drop(service);
+    rusqlite::Connection::open(dir.path().join("clipboard/history.sqlite3"))
+        .unwrap()
+        .execute_batch("PRAGMA user_version=3;")
+        .unwrap();
+    let reopened = Clipboard::open(board, dir.path(), Filters::default()).unwrap();
+    let rows = reopened.search("", None, 10).unwrap();
+    assert_eq!(rows[0].source.as_deref(), Some("com.figma.Desktop"));
+    assert_eq!(rows[1].source.as_deref(), Some("com.apple.Terminal"));
+}
+
+#[test]
+fn empty_items_and_missing_or_multi_file_targets_fail_cleanly() {
+    assert!(format::describe(&[]).is_err());
+    assert!(format::describe(&[vec![]]).is_err());
+
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        store.restore(999).unwrap_err().to_string(),
+        "Clipboard entry no longer available"
+    );
+    assert_eq!(
+        store.target(999).unwrap_err().to_string(),
+        "Clipboard entry no longer available"
+    );
+
+    let paths = [dir.path().join("a.txt"), dir.path().join("b.txt")];
+    let items: Vec<_> = paths
+        .iter()
+        .map(|p| {
+            fs::write(p, "x").unwrap();
+            vec![(
+                "public.file-url".into(),
+                Url::from_file_path(p).unwrap().as_str().as_bytes().to_vec(),
+            )]
+        })
+        .collect();
+    store.capture(&items, 1).unwrap();
+    let id = store.search("", Some("files"), 1).unwrap()[0].id;
+    assert_eq!(
+        store.target(id).unwrap_err().to_string(),
+        "Expected a link, image or single file"
+    );
+}

@@ -19,7 +19,7 @@ export const commands: Record<string, { label: string; mac?: string }> = {
   uninstall: { label: "Uninstall…" },
   info: { label: "Get Info", mac: "shift+mod+i" },
   "open-with": { label: "Open With…", mac: "alt+mod+o" },
-  "copy-file": { label: "Copy File" },
+  "copy-file": { label: "Copy File", mac: "shift+mod+c" },
   "paste-file": { label: "Paste File", mac: "shift+mod+v" },
   share: { label: "Share…" },
   "save-link": { label: "Save as Quicklink…" },
@@ -39,7 +39,7 @@ export const commands: Record<string, { label: string; mac?: string }> = {
   reveal: { label: "Show in Finder" },
   name: { label: "Copy Name", mac: "ctrl+mod+c" },
   path: { label: "Copy Path", mac: "alt+mod+c" },
-  bundle: { label: "Copy Bundle ID" },
+  bundle: { label: "Copy Bundle ID", mac: "shift+mod+c" },
   favorite: { label: "Add to Favorites", mac: "mod+f" },
   unfavorite: { label: "Remove from Favorites", mac: "mod+f" },
   copy: { label: "Copy Answer" },
@@ -55,9 +55,13 @@ export const commands: Record<string, { label: string; mac?: string }> = {
 };
 
 export function actions(ids: string[]) {
-  return ids.map((id, index) => ({
-    id,
-    label: commands[id].label,
-    shortcut: !index ? "enter" : id === "reveal" || id === "open" || id === "link" ? "mod+enter" : commands[id].mac,
-  }));
+  return ids.flatMap((id, index) => {
+    const command = commands[id];
+    if (!command) return [];
+    return [{
+      id,
+      label: command.label,
+      shortcut: !index ? "enter" : id === "reveal" || id === "open" || id === "link" ? "mod+enter" : command.mac,
+    }];
+  });
 }

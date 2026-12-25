@@ -1,10 +1,10 @@
-import { Image, Text, View, computed, effect, keymap, resource, signal, untracked } from "nsh";
-import { Button } from "nsh/base";
+import { Image, Text, View, computed, effect, keymap, linkedSignal, resource, signal, untracked } from "nsh";
+import { Button, Command } from "nsh/base";
 import { Bip, type ResultRow } from "bip-native";
 import { providerResults } from "../features/extensions";
 import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
-import { suppressConflictingActions } from "../state/hotkeys";
+import { isClaimedByGlobalHotkey, suppressConflictingActions } from "../state/hotkeys";
 import { fileRevision, message, profile, save, widgets } from "../state/profile";
 import {
   ActionPanel,
@@ -14,16 +14,17 @@ import {
   Control,
   Dropdown,
   HelpButton,
+  ICON_PATHS,
   Icon,
   LENSES,
   LensStrip,
-  Results,
   Toast,
   type CommandRef,
   type DropdownOption,
+  type IconName,
   type LensId,
 } from "../ui";
-import { cardSurface, dividerLine, sectionHeader, unfocusedRow } from "../ui/tokens";
+import { cardSurface, compactRow, dividerLine, row as resultRow, searchBar, searchText, sectionHeader, unfocusedRow } from "../ui/tokens";
 import { Widgets } from "./Widgets";
 
 type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
@@ -42,28 +43,205 @@ function fileSize(bytes?: number) {
 }
 
 function scopeName(root: string) {
-  if (root === "~") return "Home";
   const trimmed = root.replace(/\/+$/, "");
+  if (trimmed === "~") return "Home";
   return trimmed.split("/").at(-1) || trimmed;
 }
 
-function matchesRoot(target: string, root: string) {
-  if (root === "all") return true;
-  if (root === "~") return true;
-  if (root.startsWith("~/")) {
-    const suffix = `/${root.slice(2).replace(/\/+$/, "")}`;
-    return target.includes(`${suffix}/`) || target.endsWith(suffix);
-  }
-  const normalized = root.replace(/\/+$/, "");
-  return target === normalized || target.startsWith(`${normalized}/`);
+function homePrefix(target: string): string | null {
+  const match = target.match(/^(\/(?:Users|home|var\/home)\/[^/]+|\/root|[A-Za-z]:\/Users\/[^/]+)(?=\/|$)/);
+  return match ? match[1] : null;
 }
 
-function rowLabel(row: ResultRow) {
-  const icon = row.icon?.trim();
-  if (icon && /[^\x00-\x7F]/.test(icon) && !icon.includes("/")) {
-    return `${icon} ${row.label}`;
+export function matchesRoot(target: string, root: string) {
+  if (root === "all") return true;
+  const normTarget = target.replace(/\/+$/, "") || (target.startsWith("/") ? "/" : target);
+  const normRoot = root.replace(/\/+$/, "") || (root.startsWith("/") ? "/" : root);
+  if (normRoot === "~" || normRoot.startsWith("~/")) {
+    if (normTarget === "~" || normTarget.startsWith("~/")) {
+      return normTarget === normRoot || normTarget.startsWith(`${normRoot}/`);
+    }
+    const home = homePrefix(normTarget);
+    if (!home) return false;
+    const expanded = normRoot === "~" ? home : `${home}/${normRoot.slice(2)}`;
+    return normTarget === expanded || normTarget.startsWith(`${expanded}/`);
   }
-  return row.label;
+  if (normRoot === "/") return normTarget.startsWith("/");
+  return normTarget === normRoot || normTarget.startsWith(`${normRoot}/`);
+}
+
+export type ScriptIconSpec =
+  | { kind: "image"; src: string }
+  | { kind: "emoji"; text: string }
+  | { kind: "icon"; name: IconName };
+
+const SCRIPT_ICON_ALIASES: Record<string, IconName> = {
+  network: "globe",
+  internet: "globe",
+  web: "globe",
+  safari: "globe",
+  browser: "globe",
+  rocket: "sparkles",
+  wand: "sparkles",
+  magic: "sparkles",
+  star: "star",
+  shell: "terminal",
+  script: "terminal",
+  code: "terminal",
+  command: "keyboard",
+  shortcut: "keyboard",
+  gearshape: "gear",
+  cog: "gear",
+  settings: "gear",
+  wrench: "gear",
+  hammer: "gear",
+  doc: "file",
+  document: "file",
+  note: "file",
+  directory: "folder",
+  bolt: "power",
+  flash: "power",
+  bell: "alert",
+  warning: "alert",
+  clock: "refresh",
+  timer: "refresh",
+  sync: "refresh",
+  speaker: "volume",
+  audio: "volume",
+  music: "volume",
+  photo: "image",
+  picture: "image",
+  camera: "image",
+  envelope: "mail",
+  email: "mail",
+  magnifyingglass: "search",
+  find: "search",
+  link: "link",
+  chain: "link",
+  trash: "trash",
+  delete: "trash",
+  pencil: "edit",
+  clip: "clipboard",
+  calc: "calculator",
+  math: "calculator",
+  cup: "coffee",
+  awake: "coffee",
+  shield: "lock",
+  key: "lock",
+  questionmark: "help",
+  info: "info",
+  eye: "eye",
+  preview: "eye",
+  play: "play",
+  run: "play",
+  stop: "stop",
+  plus: "plus",
+  minus: "minus",
+  checkmark: "check",
+  xmark: "x",
+  arrow: "external-link",
+  download: "download",
+  share: "share",
+  square: "grid",
+  puzzlepiece: "puzzle",
+  paintbrush: "palette",
+  color: "palette",
+  sun: "sun",
+  moon: "moon",
+  slider: "sliders",
+  pin: "pin",
+  number: "hash",
+  tag: "hash",
+};
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|svg|icns|gif|ico)$/i;
+
+export function resolveScriptIcon(raw?: string | null): ScriptIconSpec | null {
+  const icon = raw?.trim();
+  if (!icon) return null;
+  if (icon.startsWith("data:image/") || icon.startsWith("/") || icon.includes("/") || IMAGE_EXT_RE.test(icon)) {
+    return { kind: "image", src: icon };
+  }
+  if (/[^\x00-\x7F]/.test(icon)) {
+    return { kind: "emoji", text: icon };
+  }
+  const lower = icon.toLowerCase();
+  if (lower in ICON_PATHS) {
+    return { kind: "icon", name: lower as IconName };
+  }
+  if (lower in SCRIPT_ICON_ALIASES) {
+    return { kind: "icon", name: SCRIPT_ICON_ALIASES[lower] };
+  }
+  const base = lower.split(/[._-]/)[0];
+  if (base in ICON_PATHS) {
+    return { kind: "icon", name: base as IconName };
+  }
+  if (base in SCRIPT_ICON_ALIASES) {
+    return { kind: "icon", name: SCRIPT_ICON_ALIASES[base] };
+  }
+  return { kind: "icon", name: "terminal" };
+}
+
+function recentQuery(item: ResultRow) {
+  const suffix = ` = ${item.target}`;
+  return item.target && item.label.endsWith(suffix)
+    ? item.label.slice(0, -suffix.length)
+    : item.label;
+}
+
+function RowIcon(p: { id: string; kind: string; group: string; icon?: string | null }) {
+  const scriptSpec = () => p.group !== "Files" ? resolveScriptIcon(p.icon) : null;
+  const image = resource(
+    () => {
+      if (p.kind === "Application" || p.kind === "System Settings") return p.id;
+      const spec = scriptSpec();
+      if (spec?.kind === "image" && !spec.src.startsWith("data:")) return p.id;
+      return null;
+    },
+    id => Bip.icon(id),
+  );
+  const failedImage = linkedSignal(() => { p.id; p.icon; return false; });
+  return <>
+    <If when={(p.kind === "Application" || p.kind === "System Settings") && image.state() === "ready" ? image() : null}>
+      {src => <Image src={src()} class="size-5" />}
+    </If>
+    <If when={p.group === "Files"}>
+      <Icon
+        testID={`file-icon-${p.id}`}
+        name={p.kind === "Folder" ? "folder" : "file"}
+        size={15}
+        tone="secondary"
+      />
+    </If>
+    <If when={scriptSpec()}>
+      {spec => {
+        const value = spec();
+        if (value.kind === "emoji") {
+          return <Text testID={`script-icon-emoji-${p.id}`} class="w-5 text-center text-[15px]">{value.text}</Text>;
+        }
+        if (value.kind === "image") {
+          const resolvedSrc = () => value.src.startsWith("data:") ? value.src : (image.state() === "ready" ? image() : null);
+          return (
+            <If
+              when={!failedImage() ? resolvedSrc() : null}
+              else={<Icon testID={`script-icon-fallback-${p.id}`} name="terminal" size={15} tone="secondary" />}
+            >
+              {src => (
+                <Image
+                  testID={`script-icon-image-${p.id}`}
+                  src={src()}
+                  class="size-5 rounded-[4px]"
+                  style={{ objectFit: "contain" }}
+                  onError={() => failedImage.set(true)}
+                />
+              )}
+            </If>
+          );
+        }
+        return <Icon testID={`script-icon-name-${p.id}`} name={value.name} size={15} tone="secondary" />;
+      }}
+    </If>
+  </>;
 }
 
 function Preview(p: { row: ResultRow; query: string; hidden: boolean; top: number; quickLook: () => void }) {
@@ -137,12 +315,19 @@ export function Search(p: {
   settings: (section: string) => void; run: (item?: ResultRow, action?: string, args?: string[]) => void;
 }) {
   let field: CommandRef | undefined;
-  const highlight = signal<string | null>(null);
-  const panel = signal(false);
-  const handlers = signal<{ row: ResultRow; apps: { id: string; label: string }[] }>();
-  const scope = signal("all");
+  const highlight = linkedSignal<string | null>(() => { p.page; p.revision; return null; });
+  const panel = linkedSignal<boolean>(() => { p.page; p.revision; return false; });
+  const handlers = linkedSignal<{ row: ResultRow; apps: { id: string; label: string }[] } | undefined>(() => {
+    p.page; p.revision;
+    return undefined;
+  });
+  const scope = linkedSignal<string>(() => {
+    p.page; p.revision;
+    profile()?.values.files?.roots;
+    return "all";
+  });
   let opening: object | undefined;
-  const card = signal(-1);
+  const card = linkedSignal<number>(() => { p.page; p.revision; return -1; });
   const browse = () => p.page === "files.search";
   const history = () => p.page === "calc.history";
   const web = () => p.page === "web.search";
@@ -199,9 +384,10 @@ export function Search(p: {
   const rateError = () => rates.state() === "errored" && missingRate(matches()[0]) && rates.error();
   const isCalcHero = computed(() => !p.page && (matches()[0]?.id === "calc" || matches()[0]?.id === "translate"));
   const recentCalcs = resource(
-    () => (isCalcHero() && matches()[0]?.id === "calc" ? p.revision : null),
+    () => (isCalcHero() && matches()[0]?.id === "calc" ? p.revision + 1 : null),
     () => Bip.calculations(""),
   );
+  const recentList = () => recentCalcs.state() === "ready" ? (recentCalcs() ?? []) : [];
 
   const request = computed(() => {
     const state = profile();
@@ -233,6 +419,7 @@ export function Search(p: {
     }
     return matches().concat(hits, suggestions());
   });
+  const rowMap = computed(() => new Map(rows().map(item => [item.id, item])));
   const selected = computed(() => rows().find(r => r.id === highlight()) ?? rows()[0]);
   let controls: (id: string) => CardAction[];
   const widget = computed(() => cards().flat()[card()] ? cardActions(cards(), card(), card.set,
@@ -301,27 +488,25 @@ export function Search(p: {
   }
   effect(() => {
     p.page; p.revision;
-    card.set(-1);
-    highlight.set(null);
-    scope.set("all");
+    opening = undefined;
     untracked(() => {
       const first = rows()[0];
       if (first && !isCalcHero()) field?.highlight(first.id);
-      close();
+      field?.focus();
     });
   });
   keymap.bind("mod+k", toggle, { when: "always" });
   effect(() => {
-    if (handlers()) return;
-    if (isCalcHero() && !panel()) {
+    if (panel() || handlers()) return;
+    if (isCalcHero()) {
       keymap.bind("enter", () => run(selected()), { when: "always", overFocused: true });
     }
-    if (showLenses() && !panel() && card() < 0) {
+    if (showLenses() && card() < 0) {
       keymap.bind("tab", () => cycleLens(1), { when: "always", overFocused: true });
       keymap.bind("shift+tab", () => cycleLens(-1), { when: "always", overFocused: true });
     }
     // A dotfile may be the only match, or sit below a selected app.
-    if (request() && !history() && !panel() && !selected()?.actions.includes("hidden")) {
+    if (request() && !history() && !selected()?.actions.includes("hidden") && !isClaimedByGlobalHotkey("shift+mod+.")) {
       keymap.bind("shift+mod+.", p.toggleHidden, { when: "always" });
     }
     if (active() && card() < 0 && selected() === rows()[0]) {
@@ -329,7 +514,7 @@ export function Search(p: {
     }
     for (const choice of choices().slice(1)) {
       if (choice.shortcut) keymap.bind(choice.shortcut, () => run(selected(), choice.id), { when: "always" });
-      if (choice.shortcut === "mod+." && selected()?.kind === "Quicklink") {
+      if (choice.shortcut === "mod+." && selected()?.kind === "Quicklink" && !isClaimedByGlobalHotkey("mod+f")) {
         keymap.bind("mod+f", () => run(selected(), choice.id), { when: "always" });
       }
     }
@@ -357,9 +542,23 @@ export function Search(p: {
   }
   return <>
     <View class="flex-1" onTouchStartCapture={e => pointAt(e.pageY)}>
-      <Results ref={ref => field = ref} query={p.query} placeholder={placeholder()} loadIcon={Bip.icon}
+      <Command
+        ref={ref => field = ref}
+        autoFocus
+        filterable={false}
+        separator={false}
+        testID="palette"
+        accessibilityLabel="Bip results"
+        searchAccessibilityLabel={placeholder()}
+        query={p.query}
+        placeholder={placeholder()}
+        class="flex-1"
+        searchBarClass={searchBar}
+        searchClass={searchText}
+        listClass="flex-1 px-2 py-1"
+        groupClass={sectionHeader}
         onMouseMove={widget() ? e => pointAt(e.pagePosition.y) : undefined}
-        itemClass={widget() ? unfocusedRow : undefined}
+        itemClass={widget() ? unfocusedRow : !p.query ? compactRow : resultRow}
         searchPrefix={
           browse() ? (
             <View class="flex-row items-center gap-2">
@@ -380,7 +579,15 @@ export function Search(p: {
               label="Search scope"
               options={scopeOptions()}
               value={scope()}
-              set={value => { scope.set(value); highlight.set(null); }}
+              set={value => {
+                scope.set(value);
+                highlight.set(null);
+                untracked(() => {
+                  const first = rows()[0];
+                  if (first) field?.highlight(first.id);
+                });
+                field?.focus();
+              }}
               class="max-w-[144px]"
             />
             <Chip
@@ -399,17 +606,51 @@ export function Search(p: {
         loading={!profile() || (!matches().length && loading())}
         items={isCalcHero() ? [] : rows().map(r => ({
           id: r.id,
-          label: rowLabel(r),
+          label: r.label,
           group: r.group,
           keywords: r.group === "Files" ? [r.kind, r.target.split("/").at(-2) || "/", r.target] : [r.kind],
           checked: r.actions.includes("unfavorite"),
           disabled: !r.actions.length,
         }))}
+        renderItem={entry => {
+          const item = rowMap().get(entry.id);
+          return (
+            <View class="flex-1 flex-row items-center gap-2">
+              <RowIcon
+                id={entry.id === "translating" ? "translate" : entry.id}
+                kind={entry.keywords[0] ?? ""}
+                group={entry.group ?? ""}
+                icon={item?.icon}
+              />
+              <If
+                when={entry.group === "Files"}
+                else={<Text style={{ numberOfLines: 1 }} class="flex-1 text-[14px] text-foreground">{entry.label}</Text>}
+              >
+                <View class="flex-1">
+                  <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="flex-1 text-[14px] text-foreground">
+                    {entry.label}
+                  </Text>
+                  <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="text-[11px] text-muted-foreground">
+                    {entry.keywords[1]}
+                  </Text>
+                </View>
+              </If>
+              <If when={entry.checked}><Text class="text-[11px] text-muted-foreground">★</Text></If>
+              <If when={entry.group !== "Suggestions" && entry.group !== "Favorites" && entry.group !== "Files"}>
+                <Text class="max-w-[180px] line-clamp-1 text-[12px] text-muted-foreground">{entry.keywords[0]}</Text>
+              </If>
+            </View>
+          );
+        }}
         empty={isCalcHero() ? <View /> : browse() ? <View class="pt-16 items-center gap-2.5">
           <Text class="text-[14px] text-muted-foreground">{emptyFiles() ? "Choose which folders to search" :
             response.error() ? "Couldn’t search these folders" : "No matching files or folders"}</Text>
           <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
-        </View> : undefined}
+        </View> : (
+          <View class="pt-16 items-center">
+            <Text class="text-[14px] text-muted-foreground">No results</Text>
+          </View>
+        )}
         onQueryChange={e => change(e.query)}
         onHighlightChange={e => highlight.set(e.highlighted)} onCancel={p.back}
         onSelect={e => run(rows().find(r => r.id === e.id))} />
@@ -440,21 +681,24 @@ export function Search(p: {
                 </Text>
               </View>
             </Button>
-            <If when={answer().id === "calc" && (recentCalcs()?.length ?? 0) > 0}>
-              <View testID="calc-recent" class="gap-1">
+            <If when={answer().id === "calc" && recentList().length > 0}>
+              <View testID="calc-recent" class={panel() ? "gap-1 mr-[264px]" : "gap-1"}>
                 <Text class={sectionHeader}>Recent</Text>
-                <Each of={(recentCalcs() ?? []).slice(0, 5)} key={item => item.id}>
-                  {item => (
-                    <Button
-                      testID={`calc-recent-${item().id}`}
-                      accessibilityLabel={`${item().label} equals ${item().target}`}
-                      onPress={() => { change(item().target); field?.focus(); }}
-                      class="h-9 px-2.5 rounded-[8px] flex-row items-center justify-between gap-3 hover:bg-secondary focus-visible:bg-accent"
-                    >
-                      <Text class="flex-1 text-[13px] text-foreground line-clamp-1">{item().label}</Text>
-                      <Text class="text-[13px] tabular-nums text-muted-foreground line-clamp-1">{item().target}</Text>
-                    </Button>
-                  )}
+                <Each of={recentList().slice(0, 5)} key={item => item.id}>
+                  {item => {
+                    const expr = () => recentQuery(item());
+                    return (
+                      <Button
+                        testID={`calc-recent-${item().id}`}
+                        accessibilityLabel={`${expr()} equals ${item().target}`}
+                        onPress={() => { change(item().target); field?.focus(); }}
+                        class="h-9 px-2.5 rounded-[8px] flex-row items-center justify-between gap-3 hover:bg-secondary focus-visible:bg-accent"
+                      >
+                        <Text class="flex-1 text-[13px] text-foreground line-clamp-1">{expr()}</Text>
+                        <Text class="text-[13px] tabular-nums text-muted-foreground line-clamp-1">{item().target}</Text>
+                      </Button>
+                    );
+                  }}
                 </Each>
               </View>
             </If>

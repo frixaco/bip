@@ -33,6 +33,7 @@ pub struct Entry {
     pub missing: bool,
     pub pinned: bool,
     pub copied_at: i64,
+    pub source: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -358,7 +359,7 @@ impl State {
         let Some(items) = items else { return Ok(()) };
         if current.is_none()
             || current != self.count
-            || self.board.frontmost_bundle_id() != Some(app)
+            || self.board.frontmost_bundle_id().as_deref() != Some(app.as_str())
             || !recordable(&items, self.filters.max_item)
             || items.iter().flatten().any(|(ty, bytes)| {
                 ty == "org.nspasteboard.source"
@@ -367,7 +368,21 @@ impl State {
         {
             return Ok(());
         }
-        self.store.capture(&items, now).map_err(message)?;
+        let source = items
+            .iter()
+            .flatten()
+            .find_map(|(ty, bytes)| {
+                (ty == "org.nspasteboard.source")
+                    .then(|| std::str::from_utf8(bytes).ok())
+                    .flatten()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or(app);
+        self.store
+            .capture_from(&items, now, Some(&source))
+            .map_err(message)?;
         self.warning = None;
         Ok(())
     }

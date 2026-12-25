@@ -175,8 +175,32 @@ function formatMeta(entry: Entry): string {
   }
 }
 
+const GENERIC_BUNDLE_SEGMENTS = new Set(["app", "client", "desktop", "helper", "macos", "main", "ui"]);
+
+function hexColor(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("#")) return null;
+  const hex = trimmed.slice(1);
+  if (![3, 4, 6, 8].includes(hex.length)) return null;
+  return /^[0-9a-fA-F]+$/.test(hex) ? trimmed : null;
+}
+
+function formatSource(source: string): string {
+  const trimmed = source.trim();
+  if (!trimmed) return "";
+  if (!trimmed.includes(".") || /\s/.test(trimmed)) return trimmed;
+  const parts = trimmed.split(".").filter(Boolean);
+  if (parts.length < 2) return trimmed;
+  let pick = parts.at(-1)!;
+  if (GENERIC_BUNDLE_SEGMENTS.has(pick.toLowerCase()) && parts.length >= 3) {
+    pick = parts.at(-2)!;
+  }
+  return pick === pick.toLowerCase() ? pick[0].toUpperCase() + pick.slice(1) : pick;
+}
+
 function sourceMeta(entry: Entry): string {
-  if (entry.source) return entry.source;
+  const formatted = entry.source ? formatSource(entry.source) : "";
+  if (formatted) return formatted;
   if (entry.kind === "files") return "Finder";
   return "Clipboard";
 }
@@ -224,6 +248,7 @@ function Editor(p: { draft: Draft; close: (saved: boolean) => void }) {
       <Input
         testID="history-draft"
         accessibilityLabel={multiline ? "Clipboard text" : "Entry name"}
+        autoFocus
         value={value()}
         onChange={e => { value.set(e.value); error.set(""); }}
         multiline={multiline}
@@ -281,18 +306,27 @@ function Preview(p: {
           when={p.entry.kind === "image"}
           else={
             <Scroll class="flex-1" testID="history-content" accessibilityLabel="Clipboard contents">
-              <If when={p.entry.kind === "color"}>
-                <View
-                  testID="history-color-swatch"
-                  class="h-16 mb-3 rounded-[10px] border border-border"
-                  style={{ backgroundColor: p.entry.preview.trim() }}
-                />
+              <If when={p.entry.kind === "color" ? hexColor(p.entry.preview) : null}>
+                {color => (
+                  <View
+                    testID="history-color-swatch"
+                    class="h-16 mb-3 rounded-[10px] border border-border"
+                    style={{ backgroundColor: color() }}
+                  />
+                )}
               </If>
               <Text class="text-[13px] text-foreground">{contents()}</Text>
             </Scroll>
           }
         >
-          <If when={p.entry.missing ? null : p.entry.image}>
+          <If
+            when={!p.entry.missing && failed() !== p.entry.id ? p.entry.image : null}
+            else={
+              <View testID="history-image-fallback" class="flex-1 items-center justify-center">
+                <Text class="text-[12px] text-muted-foreground">Preview unavailable</Text>
+              </View>
+            }
+          >
             {path => (
               <Image
                 src={path()}
@@ -302,11 +336,6 @@ function Preview(p: {
                 onError={() => failed.set(p.entry.id)}
               />
             )}
-          </If>
-          <If when={failed() === p.entry.id}>
-            <View class="flex-1 items-center justify-center">
-              <Text class="text-[12px] text-muted-foreground">Preview unavailable</Text>
-            </View>
           </If>
         </If>
       </View>
@@ -326,22 +355,10 @@ function Preview(p: {
         </View>
       </View>
 
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-1.5">
-          <If when={!p.entry.missing}>
-            <Control id="history-paste" label="Paste" press={() => p.onRun("paste", p.entry.id)} />
-            <Control id="history-copy" label="Copy" press={() => p.onRun("copy", p.entry.id)} />
-          </If>
-          <If when={!p.entry.missing && p.entry.kind === "image" && p.entry.image}>
-            <Control id="history-ocr" label="Text" press={() => p.onRun("copy-image-text", p.entry.id)} />
-          </If>
-          <Control
-            id="history-pin-toggle"
-            label={p.entry.pinned ? "Unpin" : "Pin"}
-            selected={p.entry.pinned}
-            press={() => p.onRun(p.entry.pinned ? "unpin" : "pin", p.entry.id)}
-          />
-        </View>
+      <View class="flex-row items-center justify-end gap-2">
+        <If when={!p.entry.missing && p.entry.kind === "image" && p.entry.image}>
+          <Control id="history-ocr" label="Copy Text" press={() => p.onRun("copy-image-text", p.entry.id)} />
+        </If>
         <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
       </View>
     </View>
@@ -361,7 +378,8 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
   const panel = signal<"actions" | "filter" | "range" | null>(null);
   const draft = signal<Draft | null>(null);
   const confirming = signal(false);
-  const message = signal<{ text: string; id?: number }>();
+  const message = signal<{ text: string; id?: number; error?: boolean }>();
+  const failedThumbs = signal<Record<string, boolean>>({});
   const prompted = signal(false);
   const status = resource(() => Bip.clipboard("status", 0, "", "") as Promise<Status>);
   cleanup(currentWindow().on("focusChange", ({ focused }) => { if (focused) status.refetch(); }));
@@ -487,11 +505,12 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
     const row = rows().find(entry => entry.id === id);
     if (needsEntry && (!row || entries.loading() || (output && row.missing))) return;
 
-    function report(text: string) {
-      if (!needsEntry || selected()?.id === id) message.set({ text, id: needsEntry ? id : undefined });
+    function report(text: string, error = false) {
+      if (!needsEntry || selected()?.id === id) message.set({ text, id: needsEntry ? id : undefined, error });
     }
 
     busy = true;
+    let askedConfirm = false;
     try {
       if (row && (action === "edit" || action === "rename")) {
         const value = action === "edit" ? await Bip.clipboard("text", row.id, "", "") as string : row.name;
@@ -502,6 +521,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       if (bulk || (action === "delete" && row?.pinned)) {
         const all = action === "delete-all";
         if (!searchParams() || (bulk && !all && !Object.hasOwn(RANGES, range))) return;
+        askedConfirm = true;
         confirming.set(true);
         const answer = await AlertDialog.show({
           title: !bulk
@@ -534,11 +554,12 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       report(result);
       if (output && !result && action !== "keep") p.hide();
     } catch (e) {
-      if (!disposed) report(String(e));
+      if (!disposed) report(String(e), true);
     } finally {
       busy = false;
       if (!disposed) {
         confirming.set(false);
+        if (askedConfirm && searchParams()) field?.focus();
         if (!output && !draft()) status.refetch();
       }
     }
@@ -562,6 +583,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
   const noticeText = computed(() =>
     message()?.text || (status.error() ? String(status.error()) : "") || (entries.error() ? String(entries.error()) : "") || status()?.warning || "",
   );
+  const noticeIsError = computed(() => !!(message()?.error || status.error() || entries.error()));
 
   return (
     <View class="flex-1">
@@ -669,14 +691,45 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
               const row = () => rowMap().get(entry.id);
               const kindName = () => row()?.kind ?? entry.keywords[0] ?? "text";
               const missing = () => !!row()?.missing;
+              const swatch = () => (kindName() === "color" ? hexColor(row()?.preview ?? "") : null);
+              const thumb = () => (kindName() === "image" && !missing() && !failedThumbs()[entry.id] ? row()?.image ?? null : null);
               return (
                 <View testID={`history-${entry.id}`} class="flex-1 flex-row items-center gap-2">
-                  <Icon
-                    name={kindIcon(kindName())}
-                    size={14}
-                    tone={missing() ? "destructive" : entry.checked ? "primary" : "secondary"}
-                    testID={`history-kind-${entry.id}`}
-                  />
+                  <If
+                    when={swatch()}
+                    else={
+                      <If
+                        when={thumb()}
+                        else={
+                          <Icon
+                            name={kindIcon(kindName())}
+                            size={14}
+                            tone={missing() ? "destructive" : entry.checked ? "primary" : "secondary"}
+                            testID={`history-kind-${entry.id}`}
+                          />
+                        }
+                      >
+                        {src => (
+                          <Image
+                            testID={`history-kind-${entry.id}`}
+                            src={src()}
+                            accessibilityLabel="Image thumbnail"
+                            class="size-4 rounded-[4px] border border-divider"
+                            style={{ objectFit: "cover" }}
+                            onError={() => failedThumbs.update(m => ({ ...m, [entry.id]: true }))}
+                          />
+                        )}
+                      </If>
+                    }
+                  >
+                    {color => (
+                      <View
+                        testID={`history-kind-${entry.id}`}
+                        class="size-3.5 rounded-[4px] border border-border"
+                        style={{ backgroundColor: color() }}
+                      />
+                    )}
+                  </If>
                   <Text
                     class="flex-1 line-clamp-1 text-[13px] text-foreground"
                     style={{ textOverflow: kindName() === "files" ? "ellipsis-middle" : "ellipsis" }}
@@ -727,10 +780,10 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
           <View testID="history-notice" class="absolute left-3 bottom-3 right-14">
             <Toast
               id="history-toast"
-              icon={status.error() || entries.error() ? "alert" : "info"}
-              tone={status.error() || entries.error() ? "destructive" : "default"}
+              icon={noticeIsError() ? "alert" : "info"}
+              tone={noticeIsError() ? "destructive" : "default"}
               message={notice()}
-              onDismiss={() => message.set(undefined)}
+              onDismiss={message()?.text ? () => message.set(undefined) : undefined}
             />
           </View>
         )}

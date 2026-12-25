@@ -651,7 +651,11 @@ impl<P: Platform> Kernel<P> {
         if let Some(cached) = self.icons.read().unwrap().get(&path) {
             return cached.clone();
         }
-        let rendered = self.platform.icon(&path);
+        let rendered = if id.starts_with("cmd:") {
+            encode_script_image_icon(&path).or_else(|| self.platform.icon(&path))
+        } else {
+            self.platform.icon(&path)
+        };
         self.icons.write().unwrap().insert(path, rendered.clone());
         rendered
     }
@@ -941,4 +945,57 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn encodes_validated_script_image_icons_as_data_uris() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("icon.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let uri = encode_script_image_icon(&png).expect("png data uri");
+        assert!(uri.starts_with("data:image/png;base64,"));
+        let svg = dir.path().join("badge.svg");
+        std::fs::write(&svg, b"<svg/>").unwrap();
+        assert_eq!(
+            encode_script_image_icon(&svg).as_deref(),
+            Some("data:image/svg+xml;base64,PHN2Zy8+")
+        );
+        let huge = dir.path().join("huge.png");
+        std::fs::write(&huge, vec![0u8; 300 * 1024]).unwrap();
+        assert!(encode_script_image_icon(&huge).is_none());
+    }
+}
+
+fn encode_script_image_icon(path: &Path) -> Option<String> {
+    const MAX_BYTES: u64 = 256 * 1024;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    };
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    Some(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3f) as usize] as char } else { '=' });
+    }
+    out
 }

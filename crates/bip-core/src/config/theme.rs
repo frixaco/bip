@@ -153,4 +153,60 @@ mod tests {
         let bad_val = parse_theme(Path::new("theme.toml"), "[dark]\nprimary = true\n");
         assert!(bad_val.unwrap_err().contains("must be a string or finite number"));
     }
+
+    #[test]
+    fn real_theme_json_has_light_dark_parity_and_merges_cleanly() {
+        let base_json = include_str!("../../../../theme.json");
+        let parsed_base: JsonValue = serde_json::from_str(base_json).unwrap();
+        let light = parsed_base["cssVars"]["light"].as_object().unwrap();
+        let dark = parsed_base["cssVars"]["dark"].as_object().unwrap();
+
+        let light_keys: std::collections::BTreeSet<_> = light.keys().collect();
+        let dark_keys: std::collections::BTreeSet<_> = dark.keys().collect();
+        assert_eq!(light_keys, dark_keys, "light and dark token sets must match");
+
+        for required in [
+            "background",
+            "foreground",
+            "secondary-foreground",
+            "muted",
+            "muted-foreground",
+            "surface",
+            "surface-opaque",
+            "surface-subtle",
+            "card",
+            "popover",
+            "popover-foreground",
+            "primary",
+            "primary-foreground",
+            "primary-soft",
+            "primary-border",
+            "secondary",
+            "accent",
+            "border",
+            "divider",
+            "input",
+            "ring",
+            "keycap",
+            "blackout",
+            "on-blackout",
+            "island-tile",
+            "island-border",
+            "destructive",
+        ] {
+            assert!(light.contains_key(required), "missing light token: {required}");
+            assert!(dark.contains_key(required), "missing dark token: {required}");
+        }
+
+        let overrides = parse_theme(
+            Path::new("theme.toml"),
+            "[theme]\nradius = 14\n[dark]\nprimary = \"#38bdf8\"\n",
+        )
+        .unwrap();
+        let merged = merge_theme(base_json, &overrides).unwrap();
+        assert_eq!(merged["cssVars"]["theme"]["radius"], 14);
+        assert_eq!(merged["cssVars"]["dark"]["primary"], "#38bdf8");
+        assert_eq!(merged["cssVars"]["dark"]["surface-opaque"], "#18191c");
+        assert_eq!(merged["cssVars"]["light"]["primary"], "#d97706");
+    }
 }

@@ -264,6 +264,9 @@ impl Extensions {
 
     /// Disable live views and commands until enabled again or Bip quits.
     pub fn set_enabled(name: String, enabled: bool) {
+        if !manifest::slug(&name) {
+            return;
+        }
         {
             let mut map = STATUS.lock().unwrap();
             let entry = map.entry(name).or_default();
@@ -281,6 +284,9 @@ impl Extensions {
 
     /// Replace every mounted copy, even if its source has not changed.
     pub fn reload(name: String) {
+        if !manifest::slug(&name) {
+            return;
+        }
         let current = status(&name);
         let mut map = STATUS.lock().unwrap();
         let entry = map.entry(name).or_insert(current);
@@ -308,6 +314,9 @@ impl Extensions {
 
     /// Revoke an extension's `[access]` grant and stop it.
     pub async fn revoke(name: String) -> Result<(), String> {
+        if !manifest::slug(&name) {
+            return Err("Invalid extension name".into());
+        }
         let owner = name.clone();
         blocking(move || {
             let k = crate::kernel()?;
@@ -330,18 +339,30 @@ impl Extensions {
         if !manifest::slug(&name) {
             return Err("Invalid extension name".into());
         }
-        {
+        // Validate the target directory before mutating runtime status or stopping engines,
+        // so removing a non-existent or symlinked path never pollutes STATUS.
+        let check_name = name.clone();
+        blocking(move || {
+            let root = manifest::root()?;
+            manifest::check_removable_dir(&root, &check_name).map(|_| ())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let prev_status = {
             let mut map = STATUS.lock().unwrap();
+            let prev = map.get(&name).cloned();
             let entry = map.entry(name.clone()).or_default();
             entry.disabled = true;
             entry.revision += 1;
-        }
-        let owner = name.clone();
-        let _ = run_on_main_thread(move || tasks::stop_owner(&owner)).await;
-        runtime::clear_state(&name);
-        blocking(move || {
+            prev
+        };
+        let stop_owner = name.clone();
+        let rollback_name = name.clone();
+        let _ = run_on_main_thread(move || tasks::stop_owner(&stop_owner)).await;
+        let result = blocking(move || {
             let root = manifest::root()?;
             manifest::remove_dir(&root, &name)?;
+            runtime::clear_state(&name);
             if let Ok(k) = crate::kernel() {
                 bip_core::extensions::revoke(&k.state_db, &name)?;
                 let _ = bip_core::extensions::call(
@@ -356,7 +377,19 @@ impl Extensions {
             Ok(())
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        if result.is_err() {
+            let mut map = STATUS.lock().unwrap();
+            match prev_status {
+                Some(prev) => {
+                    map.insert(rollback_name, prev);
+                }
+                None => {
+                    map.remove(&rollback_name);
+                }
+            }
+        }
+        result
     }
 
     /// Observe launcher notifications emitted by extension `bip.launcher.*` calls.
@@ -452,6 +485,12 @@ async fn watch(
         .map_err(|e| e.to_string())?;
         previous = Some(snapshot);
         if let Some(result) = change {
+            if result
+                .as_ref()
+                .is_err_and(|msg| msg == "Extension folder unavailable")
+            {
+                return Err("Extension removed".into());
+            }
             let message = result.as_ref().err().cloned();
             {
                 let mut map = STATUS.lock().unwrap();

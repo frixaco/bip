@@ -141,15 +141,18 @@ test("hotkey registration conflicts are reported in Settings and Palette and str
   expect(texts).toContain(conflictMessage);
   expect(texts).toContain(clipConflictMessage);
 
-  // State helper exposes structured conflicts cleanly and also parses legacy bindings strings.
+  // State helper exposes structured conflicts cleanly, deduplicates spelling variants, and parses legacy / raw messages.
   expect(hotkeyConflicts({
-    hotkeyConflicts: structuredConflicts,
+    hotkeyConflicts: [
+      ...structuredConflicts,
+      { action: "bip.toggle", chord: "Command+Space", reason: "already in use by another app or system shortcut" },
+    ],
     bindings: [conflictMessage],
     shortcutError: conflictMessage,
   })).toEqual(structuredConflicts);
 
   expect(hotkeyConflicts({
-    bindings: [clipConflictMessage],
+    bindings: [clipConflictMessage, "Register hotkeys on the main thread"],
     shortcutError: conflictMessage,
     values: {
       hotkeys: {
@@ -157,7 +160,10 @@ test("hotkey registration conflicts are reported in Settings and Palette and str
         "cmd+shift+c": "clipboard.history",
       },
     },
-  })).toEqual(structuredConflicts);
+  })).toEqual([
+    ...structuredConflicts,
+    { action: "", chord: "", reason: "Register hotkeys on the main thread" },
+  ]);
 });
 
 test("global [hotkeys] claims suppress colliding ⌘K action shortcuts while keeping the actions in the panel", () => {

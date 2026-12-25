@@ -1,4 +1,4 @@
-import { List, cleanup, computed, effect, resource, signal, Text, View } from "nsh";
+import { List, Scroll, cleanup, computed, effect, resource, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { Extensions, ExtensionSurface, type ExtensionCommand, type ExtensionInfo, type ResultRow } from "bip-native";
 import { commands } from "../../state/commands";
@@ -215,6 +215,12 @@ export function ManageExtensions(p: {
     try {
       await Extensions.remove(target.name);
       removing.set(undefined);
+      expandedLogs.update(prev => {
+        if (!(target.name in prev)) return prev;
+        const next = { ...prev };
+        delete next[target.name];
+        return next;
+      });
       await p.onChange?.();
       if (!disposed) catalog.refetch();
     } catch (e) {
@@ -388,22 +394,24 @@ export function ManageExtensions(p: {
               <If when={logsOpen()}>
                 <View
                   testID={`logs-drawer-${row().name}`}
-                  class="px-2.5 py-2 rounded-[8px] bg-secondary border border-divider gap-1"
+                  class="px-2.5 py-2 rounded-[8px] bg-secondary border border-divider"
                 >
                   <If
                     when={logs().length > 0}
                     else={<Text class="text-[11px] text-muted-foreground">No runtime logs yet</Text>}
                   >
-                    <Each of={logs()}>
-                      {(line, idx) => (
-                        <Text
-                          testID={`log-line-${row().name}-${idx()}`}
-                          class="text-[11px] text-secondary-foreground select-text"
-                        >
-                          {line()}
-                        </Text>
-                      )}
-                    </Each>
+                    <Scroll class="max-h-36" contentClass="gap-1">
+                      <Each of={logs()}>
+                        {(line, idx) => (
+                          <Text
+                            testID={`log-line-${row().name}-${idx()}`}
+                            class="text-[11px] text-secondary-foreground select-text"
+                          >
+                            {line()}
+                          </Text>
+                        )}
+                      </Each>
+                    </Scroll>
                   </If>
                 </View>
               </If>
@@ -470,12 +478,13 @@ export function ManageExtensions(p: {
         title={`Remove ${removing()?.title ?? "extension"}?`}
         description={`This permanently deletes "${removing()?.name ?? ""}" from your extensions folder, stops its runtime, and revokes its permissions.`}
         destructive
-        onClose={() => removing.set(undefined)}
+        onClose={() => { if (!pending()) removing.set(undefined); }}
         actions={
           <>
             <Control
               id="remove-extension-cancel"
               label="Cancel"
+              disabled={busy()}
               press={() => removing.set(undefined)}
             />
             <Button

@@ -12,6 +12,28 @@ use std::{
     time::Duration,
 };
 
+/// Pro-audio DAWs and meeting apps that must never be tapped or opted in.
+pub const HARD_EXCLUDED_BUNDLES: &[&str] = &[
+    "com.apple.logic10",
+    "com.apple.garageband10",
+    "com.apple.mainstage3",
+    "com.ableton.live",
+    "com.avid.ProTools",
+    "com.cockos.reaper",
+    "com.steinberg.cubase",
+    "com.image-line.flstudio",
+    "com.presonus.studioone2",
+    "com.bitwig.studio",
+    "us.zoom.xos",
+    "com.apple.FaceTime",
+    "com.cisco.webexmeetingsapp",
+    "com.tinyspeck.slackmacgap",
+];
+
+pub fn is_hard_excluded_bundle(bundle: &str) -> bool {
+    HARD_EXCLUDED_BUNDLES.contains(&bundle)
+}
+
 /// Call/screen-share apps excluded by default to protect call audio.
 /// Users may explicitly opt individual bundle IDs in via `[mixer].allow_excluded`.
 pub const OPT_IN_EXCLUDED_BUNDLES: &[&str] = &[
@@ -82,6 +104,9 @@ struct Route {
 }
 
 fn exclusion_policy(app: &Process, allow_excluded: &HashSet<String>) -> (bool, bool) {
+    if is_hard_excluded_bundle(&app.bundle) {
+        return (true, false);
+    }
     if is_opt_in_excluded_bundle(&app.bundle) {
         if allow_excluded.contains(&app.bundle) {
             return (!app.mixable, false);
@@ -96,6 +121,9 @@ fn eligibility(
     output: &Output,
     allow_excluded: &HashSet<String>,
 ) -> Result<(), String> {
+    if is_hard_excluded_bundle(&app.bundle) {
+        return Err("This app or audio route is not supported for mixing".into());
+    }
     if is_opt_in_excluded_bundle(&app.bundle) && !allow_excluded.contains(&app.bundle) {
         return Err(
             "Excluded by default to protect call audio; enable in Mixer settings to opt in".into(),
@@ -251,12 +279,25 @@ impl Mixer {
         &self,
         bundles: impl IntoIterator<Item = String>,
     ) -> Result<(), String> {
-        let mut state = self.lock()?;
-        state.allow_excluded = bundles.into_iter().collect();
-        let allowed = state.allow_excluded.clone();
-        state.routes.retain(|_, route| {
-            !is_opt_in_excluded_bundle(&route.app.bundle) || allowed.contains(&route.app.bundle)
-        });
+        let notify = {
+            let mut state = self.lock()?;
+            let was_adjusted = state.routes.values().any(|r| r.volume != 100 || r.muted);
+            state.allow_excluded = bundles
+                .into_iter()
+                .filter(|b| is_opt_in_excluded_bundle(b))
+                .collect();
+            let allowed = state.allow_excluded.clone();
+            state.routes.retain(|_, route| {
+                !is_opt_in_excluded_bundle(&route.app.bundle) || allowed.contains(&route.app.bundle)
+            });
+            let is_adjusted = state.routes.values().any(|r| r.volume != 100 || r.muted);
+            (was_adjusted != is_adjusted)
+                .then(|| state.on_change.clone())
+                .flatten()
+        };
+        if let Some(notify) = notify {
+            notify();
+        }
         Ok(())
     }
 
@@ -315,6 +356,9 @@ impl Mixer {
     }
 
     pub fn set_volume(&self, id: u32, percent: u16) -> Result<(), String> {
+        if percent > 100 {
+            return Err("Master volume must be 0–100%".into());
+        }
         self.lock()?.audio.set_volume(id, percent)
     }
 
@@ -700,5 +744,108 @@ mod tests {
         let snap = mixer.snapshot().unwrap();
         let discord = snap.apps.iter().find(|a| a.id == "discord").unwrap();
         assert!(!discord.tapped && !discord.can_mix && discord.excluded && discord.opt_in_available);
+    }
+
+    #[test]
+    fn hard_excluded_daws_and_zoom_cannot_opt_in_and_revoke_notifies_on_change() {
+        struct MixedApps(Arc<Fixture>);
+        impl Audio for MixedApps {
+            fn outputs(&self) -> Result<Outputs, String> {
+                Fake(self.0.clone()).outputs()
+            }
+            fn set_output(&self, _: u32) -> Result<(), String> {
+                unreachable!()
+            }
+            fn set_volume(&self, _: u32, _: u16) -> Result<(), String> {
+                Ok(())
+            }
+            fn set_muted(&self, _: u32, _: bool) -> Result<(), String> {
+                unreachable!()
+            }
+            fn processes(&self) -> Result<Vec<Process>, String> {
+                Ok(vec![
+                    Process {
+                        id: "discord".into(),
+                        pid: 10,
+                        name: "Discord".into(),
+                        bundle: "com.hnc.Discord".into(),
+                        playing: true,
+                        objects: vec![101],
+                        mixable: true,
+                    },
+                    // Even if a platform marked Zoom or FaceTime mixable=true, bip-core enforces hard exclusion.
+                    Process {
+                        id: "zoom".into(),
+                        pid: 11,
+                        name: "zoom.us".into(),
+                        bundle: "us.zoom.xos".into(),
+                        playing: true,
+                        objects: vec![102],
+                        mixable: true,
+                    },
+                    Process {
+                        id: "facetime".into(),
+                        pid: 12,
+                        name: "FaceTime".into(),
+                        bundle: "com.apple.FaceTime".into(),
+                        playing: true,
+                        objects: vec![103],
+                        mixable: true,
+                    },
+                ])
+            }
+            fn alive(&self, _: &Process) -> bool {
+                true
+            }
+            fn recording_allowed(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn start(
+                &self,
+                _: &Process,
+                _: &Output,
+                percent: u16,
+            ) -> Result<Box<dyn Stream>, String> {
+                self.0.starts.fetch_add(1, Relaxed);
+                self.0.gain.store(percent, Relaxed);
+                Ok(Box::new(Replay(self.0.clone())))
+            }
+        }
+
+        let f = Arc::<Fixture>::default();
+        let notifications = Arc::new(AtomicUsize::new(0));
+        let notify_count = notifications.clone();
+        let mixer = Mixer::with_notify(MixedApps(f.clone()), move || {
+            notify_count.fetch_add(1, Relaxed);
+        });
+
+        // Master volume rejects >100% directly in bip-core.
+        assert!(mixer.set_volume(7, 101).is_err());
+        assert!(mixer.set_volume(7, 100).is_ok());
+
+        // Attempting to opt in Zoom/FaceTime has zero effect; Discord opts in cleanly.
+        mixer
+            .set_allow_excluded([
+                "com.hnc.Discord".into(),
+                "us.zoom.xos".into(),
+                "com.apple.FaceTime".into(),
+            ])
+            .unwrap();
+        let snap = mixer.snapshot().unwrap();
+        let zoom = snap.apps.iter().find(|a| a.id == "zoom").unwrap();
+        let facetime = snap.apps.iter().find(|a| a.id == "facetime").unwrap();
+        assert!(!zoom.can_mix && zoom.excluded && !zoom.opt_in_available);
+        assert!(!facetime.can_mix && facetime.excluded && !facetime.opt_in_available);
+        assert!(mixer.set_app_volume("zoom", 80).is_err());
+        assert!(mixer.set_app_volume("facetime", 80).is_err());
+
+        // Adjusting Discord then revoking drops the active tap and fires on_change immediately.
+        mixer.set_app_volume("discord", 70).unwrap();
+        assert!(mixer.adjusted().unwrap());
+        assert_eq!(notifications.load(Relaxed), 0);
+        mixer.set_allow_excluded(Vec::<String>::new()).unwrap();
+        assert!(!mixer.adjusted().unwrap());
+        assert_eq!(f.stops.load(Relaxed), 1);
+        assert_eq!(notifications.load(Relaxed), 1);
     }
 }

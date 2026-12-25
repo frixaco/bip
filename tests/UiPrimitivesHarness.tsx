@@ -28,9 +28,12 @@ mount(() => {
   const volume = signal(80);
   const choice = signal("a");
   const showActions = signal(false);
+  const showEmptyActions = signal(false);
   const lastAction = signal("");
   const showDialog = signal(false);
   const toastVisible = signal(true);
+  const helpEvents = signal(0);
+  const volumeMuted = signal(false);
 
   const actionItems = [
     { id: "open", label: "Open", shortcut: "enter" },
@@ -55,6 +58,11 @@ mount(() => {
           <Icon name="trash" size={16} tone="destructive" testID="icon-trash" />
           <Ring percent={72} size={36} strokeWidth={3} tone="primary" label="72%" testID="ring-quota" />
           <Ring percent={12} size={32} strokeWidth={3} tone="destructive" testID="ring-low" />
+          <Ring percent={0} size={24} strokeWidth={2} tone="secondary" label="0%" testID="ring-zero" />
+          <Ring percent={150} size={24} strokeWidth={2} tone="foreground" testID="ring-over" />
+          <Ring percent={-25} size={24} strokeWidth={2} tone="primary" testID="ring-negative" />
+          <Ring percent={Number.NaN} size={6} strokeWidth={4} tone="muted" testID="ring-tiny-nan" />
+          <Ring percent={50} size={0} strokeWidth={3} tone="primary" testID="ring-empty-size" />
           <Chip id="chip-tag" label="Boost" icon="volume-boost" tone="primary" />
           <IconButton id="icon-btn-refresh" icon="refresh" label="Refresh" press={() => lastAction.set("refreshed")} />
         </View>
@@ -81,14 +89,17 @@ mount(() => {
         </View>
 
         <View class="flex-row items-center gap-2">
-          <VolumeSlider id="vol-slider" label="App volume" value={volume()} set={volume.set} max={200} />
+          <VolumeSlider id="vol-slider" label="App volume" value={volume()} set={volume.set} max={200} muted={volumeMuted()} />
           <Control id="boost-btn" label="Set 150%" press={() => volume.set(150)} />
           <Control id="normal-btn" label="Set 60%" press={() => volume.set(60)} />
+          <Control id="nan-btn" label="Set NaN" press={() => volume.set(Number.NaN)} />
+          <Control id="mute-btn" label="Toggle Mute" press={() => volumeMuted.set(!volumeMuted())} />
         </View>
 
         <View class="flex-row items-center gap-2">
           <ConfigGear id="gear-standalone" path="~/.config/bip/hosts/mac.toml" delay={0} />
           <Control id="open-actions" label="Open Actions" press={() => showActions.set(true)} />
+          <Control id="open-empty-actions" label="Empty Actions" press={() => showEmptyActions.set(true)} />
           <Control id="open-dialog" label="Open Dialog" press={() => showDialog.set(true)} />
           <HudPill id="hud-demo" icon="check" message="Copied" />
           <Text testID="last-action">{`Last: ${lastAction()}`}</Text>
@@ -99,14 +110,17 @@ mount(() => {
             id="toast-demo"
             icon="info"
             message="Config reloaded"
+            actionLabel="Undo"
+            onAction={() => lastAction.set("toast-undo")}
             onDismiss={() => toastVisible.set(false)}
           />
         </If>
 
         <View class="flex-1" />
 
-        <View class="flex-row justify-end">
-          <HelpButton id="help-btn" />
+        <View class="flex-row items-center justify-end gap-2">
+          <Text testID="help-events">{`Help events: ${helpEvents()}`}</Text>
+          <HelpButton id="help-btn" onOpenChange={() => helpEvents.set(helpEvents() + 1)} />
         </View>
 
         <If when={showActions()}>
@@ -117,6 +131,14 @@ mount(() => {
               lastAction.set(id);
               showActions.set(false);
             }}
+          />
+        </If>
+
+        <If when={showEmptyActions()}>
+          <ActionPanel
+            items={[]}
+            close={() => showEmptyActions.set(false)}
+            run={() => showEmptyActions.set(false)}
           />
         </If>
 

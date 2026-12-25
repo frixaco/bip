@@ -1,4 +1,4 @@
-import { Scroll, Text, View, effect, keymap, signal, type InputRef } from "nsh";
+import { Scroll, Text, View, effect, keymap, linkedSignal, signal, type InputRef, type ScrollRef } from "nsh";
 import { Window, displays } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { Control, Field, HudPill, Icon } from "../ui";
@@ -23,7 +23,10 @@ function hudOrigin(width: number) {
     : undefined) ?? all.find(d => d.primary) ?? all[0];
   const area = screen?.visibleBounds;
   return area
-    ? { x: Math.round(area.origin.x + (area.size.width - width) / 2), y: Math.round(area.origin.y + area.size.height - 140) }
+    ? {
+      x: Math.round(area.origin.x + (area.size.width - width) / 2),
+      y: Math.max(area.origin.y, Math.round(area.origin.y + area.size.height - 140)),
+    }
     : "center" as const;
 }
 
@@ -32,6 +35,8 @@ export function ScriptHud() {
   const origin = hudOrigin(width);
   effect(() => {
     hud();
+    const next = hudOrigin(width);
+    if (next !== "center") Window.get("hud")?.setBounds({ origin: next });
     const timer = setTimeout(() => hud.set(""), 2000);
     return () => clearTimeout(timer);
   });
@@ -51,9 +56,10 @@ export type Outcome = { kind: "arguments"; labels: string[] } | { kind: "confirm
 export function Prompt(p: {
   title: string; result: Outcome; error: string; back: () => void; submit: (args?: string[], token?: string) => void;
 }) {
-  const labels = () => p.result.kind === "arguments" ? p.result.labels : [];
-  const args = signal(labels().map(() => ""));
+  const labels = () => p.result.kind === "arguments" ? p.result.labels.slice(0, 3) : [];
+  const args = linkedSignal(() => labels().map(() => ""));
   const fields: InputRef[] = [];
+  let body: ScrollRef | undefined;
   const missing = () => args().findIndex(arg => !arg.trim());
   const send = () => {
     if (missing() < 0) p.submit(args());
@@ -66,6 +72,11 @@ export function Prompt(p: {
     p.result.kind === "arguments" ? "" : p.result.output || (done() && !p.error ? "No output" : "");
   keymap.bind("escape", p.back, { when: "always" });
   effect(() => { if (done()) keymap.bind("enter", p.back, { when: "always" }); });
+  effect(() => {
+    if (p.result.kind === "running" && p.result.output) {
+      body?.scrollToEnd?.({ animated: false });
+    }
+  });
   return <View class="flex-1 p-5 gap-3.5">
     <View class="flex-row items-center gap-2.5" desktop={{ windowDrag: true }}>
       <Icon
@@ -81,12 +92,12 @@ export function Prompt(p: {
       </If>
     </View>
     <View class={dividerLine} />
-    <Scroll testID="prompt-body" accessibilityLabel={p.title} class={`flex-1 ${cardSurface} p-3.5`} contentClass="gap-2.5" keyboardShouldPersistTaps="always">
+    <Scroll ref={ref => body = ref} testID="prompt-body" accessibilityLabel={p.title} class={`flex-1 ${cardSurface} p-3.5`} contentClass="gap-2.5" keyboardShouldPersistTaps="always">
       <If when={content()}><Text style={{ userSelect: "text" }} class="text-[13px] text-foreground">{content()}</Text></If>
       <Each of={labels()} key="index">{(label, index) => <View class="flex-row">
-        <Field id={`arg-${index()}`} label={label()} example="" value={args()[index()]} focus={index() === 0}
+        <Field id={`arg-${index()}`} label={label()} example="" value={args()[index()] ?? ""} focus={index() === 0}
           inputRef={ref => fields[index()] = ref} invalid={!!args()[index()] && !args()[index()].trim()}
-          submit={() => index() + 1 < fields.length ? fields[index() + 1].focus() : send()}
+          submit={() => index() + 1 < labels().length ? fields[index() + 1]?.focus() : send()}
           set={v => args.update(a => a.map((s, i) => i === index() ? v : s))} />
       </View>}</Each>
       <If when={p.error}>

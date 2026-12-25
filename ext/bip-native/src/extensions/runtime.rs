@@ -264,18 +264,19 @@ pub(super) fn connect(channel: &HostChannel, name: &str, access: Access) {
         }
         if method.starts_with("bip.launcher.") {
             return launcher_call_with(owner, method, args, |route| {
-                let exists = k
+                let is_view = k
                     .catalog
                     .read()
                     .map_err(|_| "Catalog unavailable".to_string())?
                     .find(&route)
-                    .is_some();
-                if exists {
-                    k.emit(Event::Run {
-                        id: route,
-                        args: vec![],
-                    });
+                    .is_some_and(|row| row.actions.first() == Some(&"view"));
+                if !is_view {
+                    return Err("Unknown extension view command".into());
                 }
+                k.emit(Event::Run {
+                    id: route,
+                    args: vec![],
+                });
                 Ok(())
             });
         }
@@ -338,11 +339,18 @@ fn validate_rel_path(path: &str) -> Result<Vec<&str>, String> {
     if path.is_empty() || path.len() > 512 {
         return Err("Expected a non-empty relative path (max 512 chars)".into());
     }
-    if path.starts_with(['/', '\\']) || path.contains('\\') || path.contains('\0') {
+    if path.starts_with(['/', '\\'])
+        || path.contains('\\')
+        || path.chars().any(char::is_control)
+    {
         return Err("Path must be relative and use '/' separators".into());
     }
     let segments: Vec<&str> = path.split('/').collect();
-    if segments.len() > 16 || segments.iter().any(|s| matches!(*s, "" | "." | "..")) {
+    if segments.len() > 16
+        || segments
+            .iter()
+            .any(|s| matches!(*s, "" | "." | "..") || s.trim().is_empty())
+    {
         return Err("Path escapes extension sandbox".into());
     }
     Ok(segments)
@@ -514,15 +522,15 @@ pub(super) fn fs_call(
             } else {
                 serde_json::from_value(args).map_err(|e| e.to_string())?
             };
-            let target_rel = path
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty() && *p != ".");
+            let target_rel = path.as_deref().filter(|p| !p.is_empty() && *p != ".");
             let segments = match target_rel {
                 Some(rel) => Some(validate_rel_path(rel)?),
                 None => None,
             };
             let Some(sandbox) = ensure_sandbox_dir(data_dir, owner, false)? else {
+                if target_rel.is_some() {
+                    return Err("Directory not found".into());
+                }
                 return Ok(JsonValue::Array(vec![]));
             };
             let dir = match (target_rel, segments) {
@@ -627,9 +635,7 @@ struct PushViewArg {
 
 fn valid_ui_text(text: &str, max_len: usize) -> bool {
     let trimmed = text.trim();
-    !trimmed.is_empty()
-        && text.len() <= max_len
-        && !text.chars().any(|c| c.is_control() && c != '\n')
+    !trimmed.is_empty() && text.len() <= max_len && !text.chars().any(char::is_control)
 }
 
 pub(super) fn launcher_call_with(
@@ -704,13 +710,13 @@ pub(super) fn launcher_call_with(
             } else {
                 return Err("Invalid extension command".into());
             };
+            emit_run(route.clone())?;
             super::record_log(owner, format!("launcher.pushView: {route}"));
             emit_launcher_event(json!({
                 "kind": "push-view",
                 "owner": owner,
                 "command": route,
             }));
-            emit_run(route)?;
             Ok(JsonValue::Null)
         }
         _ => Err("Unsupported launcher operation".into()),
@@ -765,7 +771,11 @@ pub(super) fn audio_call_with(
         "bip.audio.set_app_volume" => {
             let AudioVolumeArg { id, percent } =
                 serde_json::from_value(args).map_err(|e| e.to_string())?;
-            if id.is_empty() || id.len() > 128 || percent > 200 {
+            if id.trim().is_empty()
+                || id.len() > 128
+                || id.chars().any(char::is_control)
+                || percent > 200
+            {
                 return Err("Invalid audio app id or volume percent (0–200)".into());
             }
             audio_fn("app-volume", &id, percent)
@@ -773,7 +783,7 @@ pub(super) fn audio_call_with(
         "bip.audio.set_app_muted" => {
             let AudioMuteArg { id, muted } =
                 serde_json::from_value(args).map_err(|e| e.to_string())?;
-            if id.is_empty() || id.len() > 128 {
+            if id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
                 return Err("Invalid audio app id".into());
             }
             audio_fn("app-mute", &id, u16::from(muted))

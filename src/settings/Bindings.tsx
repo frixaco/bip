@@ -1,6 +1,7 @@
 import { Text, View, cleanup, computed, effect, keymap, openUrl, signal, type InputRef, type KeyEvent, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { Bip } from "bip-native";
+import { canonicalChord, hotkeyConflicts } from "../state/hotkeys";
 import { assignment, message, profile, save } from "../state/profile";
 import { Control, Dropdown, Field, Option } from "../ui/Controls";
 import { Icon } from "../ui/Icons";
@@ -8,7 +9,11 @@ import { cardSurface } from "../ui/tokens";
 
 const values = () => profile()?.values;
 
-export const recordingShortcut = signal(false);
+const activeRecorder = signal<symbol | null>(null);
+export const recordingShortcut = computed(() => activeRecorder() !== null);
+export function clearRecording() {
+  if (activeRecorder() !== null) activeRecorder.set(null);
+}
 
 const MODIFIER_ONLY_KEYS = new Set([
   "shift", "control", "ctrl", "alt", "option", "meta", "super", "command", "cmd",
@@ -45,7 +50,14 @@ const KEY_MAP: Record<string, string> = {
   spacebar: "space",
   enter: "enter",
   return: "enter",
+  numpadenter: "enter",
   tab: "tab",
+  backspace: "backspace",
+  delete: "delete",
+  up: "up",
+  down: "down",
+  left: "left",
+  right: "right",
   arrowup: "up",
   arrowdown: "down",
   arrowleft: "left",
@@ -99,27 +111,13 @@ const COMMAND_PRESETS = [
 ];
 
 export function normalizeChord(raw: string): string {
-  const parts = raw.trim().toLowerCase().split("+").map(s => s.trim()).filter(Boolean);
-  if (parts.length === 0) return "";
-  const rawKey = parts.pop()!;
-  const key = KEY_MAP[rawKey] ?? rawKey;
-  const mods: string[] = [];
-  for (const part of parts) {
-    let mod = part;
-    if (part === "command" || part === "meta" || part === "super" || part === "mod") mod = "cmd";
-    else if (part === "control") mod = "ctrl";
-    else if (part === "option" || part === "opt") mod = "alt";
-    if (!mods.includes(mod)) mods.push(mod);
-  }
-  const order: Record<string, number> = { ctrl: 0, alt: 1, shift: 2, cmd: 3 };
-  mods.sort((a, b) => (order[a] ?? 9) - (order[b] ?? 9));
-  return [...mods, key].join("+");
+  return canonicalChord(raw);
 }
 
 export function formatChordParts(raw: string): string[] {
   const normalized = normalizeChord(raw);
   if (!normalized) return [];
-  return normalized.split("+").map(part => DISPLAY_KEYS[part] ?? (part.length === 1 ? part.toUpperCase() : part.toUpperCase()));
+  return normalized.split("+").map(part => DISPLAY_KEYS[part] ?? part.toUpperCase());
 }
 
 export function keyEventToChord(e: KeyEvent): { chord?: string; cancelled?: boolean; cleared?: boolean; error?: string } {
@@ -154,10 +152,15 @@ export function keyEventToChord(e: KeyEvent): { chord?: string; cancelled?: bool
 
   if (!key) return { error: "Unsupported key. Try a letter, number, Space, or function key." };
   const isFunctionKey = /^f([1-9]|1[0-9]|20)$/.test(key);
-  if (mods.length === 0 && !isFunctionKey) {
-    return { error: "Include a modifier key like ⌘, ⌥, ⌃, or ⇧." };
+  const hasPrimaryModifier = mods.some(m => m === "cmd" || m === "alt" || m === "ctrl");
+  if (!hasPrimaryModifier && !isFunctionKey) {
+    return { error: "Include a modifier key (⌘, ⌥, or ⌃) or use a function key." };
   }
-  return { chord: [...mods, key].join("+") };
+  const chord = [...mods, key].join("+");
+  if (chord === "cmd+tab" || chord === "shift+cmd+tab") {
+    return { error: "⌘Tab is reserved for the App Switcher." };
+  }
+  return { chord };
 }
 
 export function Keycaps(p: { chord: string; id?: string }) {
@@ -176,19 +179,22 @@ export function Keycaps(p: { chord: string; id?: string }) {
 }
 
 const PLATFORM_RESERVED_KEYSTROKES = new Set([
-  "mod+q", "mod+h", "mod+m", "alt+mod+h", "ctrl+mod+f", "ctrl+q", "alt+f4", "f11",
+  "mod+q", "mod+h", "mod+m", "mod+tab", "shift+mod+tab",
+  "alt+mod+h", "ctrl+mod+f", "ctrl+q", "alt+f4", "f11",
 ]);
 const RECORDABLE_KEYS = [
-  "space", "enter", "tab", "up", "down", "left", "right",
-  "minus", "plus", ",", ".", "/", "[", "]", ";", "'", "`", "\\",
+  "space", "enter", "tab", "backspace", "delete", "up", "down", "left", "right",
+  "minus", "plus", "=", ",", ".", "/", "[", "]", ";", "'", "`", "\\",
   ..."abcdefghijklmnopqrstuvwxyz0123456789".split(""),
-  "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+  "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10",
+  "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20",
 ];
 const RECORDABLE_MODS = [
   "mod", "alt", "ctrl",
   "shift+mod", "alt+mod", "ctrl+mod",
   "ctrl+alt", "shift+alt", "ctrl+shift",
   "ctrl+alt+mod", "ctrl+shift+mod", "alt+shift+mod",
+  "ctrl+alt+shift", "ctrl+alt+shift+mod",
 ];
 
 function buildRecordableKeystrokes(): string[] {
@@ -199,7 +205,10 @@ function buildRecordableKeystrokes(): string[] {
       if (!PLATFORM_RESERVED_KEYSTROKES.has(stroke)) strokes.push(stroke);
     }
   }
-  for (let i = 1; i <= 12; i++) strokes.push(`f${i}`);
+  for (let i = 1; i <= 20; i++) {
+    const stroke = `f${i}`;
+    if (!PLATFORM_RESERVED_KEYSTROKES.has(stroke)) strokes.push(stroke);
+  }
   return strokes;
 }
 
@@ -212,7 +221,8 @@ export function ChordRecorder(p: {
   onClear?: () => void;
   idleLabel?: string;
 }) {
-  const active = signal(false);
+  const token = Symbol(p.id ?? "chord-recorder");
+  const active = () => activeRecorder() === token;
   const hint = signal("");
   let captureRef: ViewRef | undefined;
 
@@ -227,6 +237,10 @@ export function ChordRecorder(p: {
   function finishChord(raw: string) {
     const normalized = normalizeChord(raw);
     if (!normalized) return;
+    if (normalized === "cmd+tab" || normalized === "shift+cmd+tab") {
+      hint.set("⌘Tab is reserved for the App Switcher.");
+      return;
+    }
     hint.set("");
     setRecording(false);
     p.onRecord(normalized);
@@ -255,12 +269,19 @@ export function ChordRecorder(p: {
   });
 
   cleanup(() => {
-    if (active()) recordingShortcut.set(false);
+    if (activeRecorder() === token) {
+      queueMicrotask(() => {
+        if (activeRecorder() === token) activeRecorder.set(null);
+      });
+    }
   });
 
   function setRecording(next: boolean) {
-    active.set(next);
-    recordingShortcut.set(next);
+    if (next) {
+      activeRecorder.set(token);
+    } else if (activeRecorder() === token) {
+      activeRecorder.set(null);
+    }
   }
 
   function start() {
@@ -351,8 +372,10 @@ export async function openKeyboardSettings() {
     const direct = await Promise.resolve(Bip.find("com.apple.Keyboard-Settings.extension"));
     const pane = direct?.id
       ? direct
-      : (await Promise.resolve(Bip.search("Keyboard"))).find(
-          row => row.kind === "System Settings" && row.target.includes("Keyboard"),
+      : (await Promise.resolve(Bip.search("Keyboard")))?.find(
+          row =>
+            row.kind === "System Settings"
+            && (row.target.toLowerCase().includes("keyboard") || row.label.toLowerCase().includes("keyboard")),
         );
     if (pane?.id) {
       await Bip.perform(pane.id, "", "open", false, false, []);
@@ -364,9 +387,7 @@ export async function openKeyboardSettings() {
   try {
     await openUrl("x-apple.systempreferences:com.apple.Keyboard-Settings.extension");
   } catch {
-    await Bip.provider("keyboard").catch(() => {
-      message.set("Open System Settings → Keyboard → Keyboard Shortcuts → Spotlight to unbind ⌘Space.");
-    });
+    message.set("Open System Settings → Keyboard → Keyboard Shortcuts → Spotlight to unbind ⌘Space.");
   }
 }
 
@@ -444,13 +465,7 @@ export function Bindings(p: { links: boolean }) {
   const tried = signal(false);
   let editor: ViewRef | undefined, keyField: InputRef | undefined, targetField: InputRef | undefined;
 
-  const conflicts = () => {
-    const items = [...(profile()?.bindings ?? [])];
-    if (profile()?.shortcutError && !items.includes(profile()!.shortcutError!)) {
-      items.unshift(profile()!.shortcutError!);
-    }
-    return items;
-  };
+  const conflicts = () => hotkeyConflicts(profile());
 
   // TOML keys are case-sensitive, even when two hotkey spellings mean the same chord.
   const name = () => key().trim().toLowerCase() === editing().toLowerCase() ? editing() : key().trim().toLowerCase();
@@ -519,7 +534,11 @@ export function Bindings(p: { links: boolean }) {
             <Text class="text-[12px] font-medium text-destructive">Shortcut registration conflict</Text>
           </View>
           <Each of={conflicts()}>
-            {item => <Text class="text-[12px] text-secondary-foreground">{item()}</Text>}
+            {item => (
+              <Text class="text-[12px] text-secondary-foreground">
+                {item().chord ? `${item().chord}: ${item().reason}` : item().reason}
+              </Text>
+            )}
           </Each>
         </View>
       </If>

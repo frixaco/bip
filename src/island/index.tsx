@@ -28,7 +28,7 @@ type ParsedHud =
   | { kind: "level"; icon: IconName; percent: number; value: string; label: string }
   | { kind: "notice"; icon: IconName; title: string; detail: string; label: string };
 
-const frame = { width: islandWidth, height: 368 };
+const frame = { width: islandWidth, height: 412 };
 const usageEnabled = () => profile()?.values.launcher?.usage === true;
 
 const notice = signal<Notice>();
@@ -125,10 +125,19 @@ function provider(id: string, name: string, allow: () => boolean): Provider {
   const reset = signal(false);
   let previous: Limit[] = [];
   let resetActive = false;
+  let generation = 0;
+  let disposed = false;
+  cleanup(() => { disposed = true; generation++; });
+  function setResetDeferred(value: boolean, gen: number) {
+    queueMicrotask(() => {
+      if (!disposed && gen === generation) reset.set(value);
+    });
+  }
   effect(() => {
+    const gen = ++generation;
     if (resetActive) {
       resetActive = false;
-      reset.set(false);
+      setResetDeferred(false, gen);
     }
     if (!enabled()) { previous = []; return; }
     if (limits.state() !== "ready") return;
@@ -143,8 +152,9 @@ function provider(id: string, name: string, allow: () => boolean): Provider {
     previous = current;
     if (!changed) return;
     resetActive = true;
-    reset.set(true);
+    setResetDeferred(true, gen);
     const timer = setTimeout(() => {
+      if (disposed || gen !== generation) return;
       resetActive = false;
       reset.set(false);
     }, 5000);
@@ -249,6 +259,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
   }
   function resize(open: boolean) {
     cancel();
+    if (!open) leaveDrag();
     if (expanded() === open) return;
     if (open) tick(true);
     expanded.set(open);
@@ -276,6 +287,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     action.catch(e => { if (!disposed) message.set(String(e)); });
   }
   function enterDrag(count: number) {
+    cancel();
     dragOver.set(true);
     dragCount.set(count);
   }
@@ -371,7 +383,9 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
           style={surfaceStyle()}
           onMouseEnter={() => hover(true)}
           onMouseLeave={() => hover(false)}
-          onFileDragEnter={e => enterDrag(e.uris.length || e.links.length)}
+          onFileDragEnter={e => {
+            if (e.uris.length > 0 || e.links.length === 0) enterDrag(e.uris.length);
+          }}
           onFileDragLeave={leaveDrag}
           onDragEnter={e => enterDrag(Array.isArray(e.value) ? e.value.length : 0)}
           onDragOver={e => { if (!dragOver()) enterDrag(Array.isArray(e.value) ? e.value.length : 0); }}
@@ -379,6 +393,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
           onDrop={leaveDrag}
           onFileDrop={({ uris }) => {
             leaveDrag();
+            if (!uris.length) return;
             open();
             perform(Bip.request({ method: "shelf.add", uris }));
           }}
@@ -421,20 +436,24 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
               </If>
             }
           >
-            <If when={activeHud()}>
-              {hud => (
-                <View class="h-9 border-b border-island-border">
-                  <HudBar hud={hud()} />
-                </View>
-              )}
-            </If>
             <Expanded
               revision={p.revision}
               items={items() ?? []}
               message={String(message() || items.error() || "")}
               usageEnabled={usageEnabled}
-              media={() => {}}
               providers={providers()}
+              hud={
+                <If when={activeHud()}>
+                  {hud => (
+                    <View
+                      testID="island-expanded-hud"
+                      class="h-9 rounded-[12px] bg-island-tile border border-island-border"
+                    >
+                      <HudBar hud={hud()} />
+                    </View>
+                  )}
+                </If>
+              }
               modules={p.context.modules ?? DEFAULT_MODULES}
               showAwake={showAwake()}
               showAiLimits={showAiLimits()}

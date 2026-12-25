@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { speakerIcon } from "../src/features/mixer";
 
 test("Clipboard History (C2): clean header dropdown, split view with icons/pin, 3-row metadata footer, color preview, ? help, and icon-driven ⌘K", async () => {
   const now = Math.floor(Date.now() / 1000);
@@ -339,6 +340,133 @@ test("Volume Mixer (C3 + M4-31b): Master card at top, 100%/200% boost slider, ou
   await app.waitFor("Studio Display");
   await app.press("Studio Display");
   await app.waitUntil(() => audioCalls.some(c => c.action === "output" && c.id === "2"));
+
+  // Scale 100% label aligns cleanly over the 100% notch on app sliders
+  const scale100 = app.layout("id:mixer-scale-100")!;
+  const notch = app.layout("id:mixer-volume-app-spotify-notch")!;
+  expect(Math.abs((scale100.x + scale100.width / 2) - (notch.x + notch.width / 2))).toBeLessThanOrEqual(4);
+
+  // Help popover (?) closes on Escape WITHOUT navigating back; second Escape navigates back
+  await app.press("id:mixer-help");
+  await app.waitFor("id:shortcuts-popover");
+  await app.keyboard.press("Escape");
+  await app.waitUntil(() => !app.shows("id:shortcuts-popover"));
+  expect(app.texts()).not.toContain("mixer:back");
+  await app.keyboard.press("Escape");
+  await app.waitFor("text:mixer:back");
+});
+
+test("Volume Mixer (C3): speakerIcon states, Reset to 100%, Bluetooth disabled state, and empty-output / Audio Privacy prompt", async () => {
+  // 1. Consistent speakerIcon across muted, 0%, 1-100%, and 101-200% boost states
+  expect(speakerIcon(true, 130, true)).toEqual({ name: "volume-mute", tone: "destructive" });
+  expect(speakerIcon(false, 0, true)).toEqual({ name: "volume-mute", tone: "muted" });
+  expect(speakerIcon(false, 0, false)).toEqual({ name: "volume-mute", tone: "muted" });
+  expect(speakerIcon(false, 85, true)).toEqual({ name: "volume", tone: "secondary" });
+  expect(speakerIcon(false, 100, true)).toEqual({ name: "volume", tone: "secondary" });
+  expect(speakerIcon(false, 130, true)).toEqual({ name: "volume-boost", tone: "primary" });
+  expect(speakerIcon(false, 130, false)).toEqual({ name: "volume", tone: "secondary" });
+
+  // 2. Reset restores 100%, Bluetooth dims 200% scale & disables app sliders, and Audio Privacy button works
+  let mode: "wired" | "bluetooth" | "empty-privacy" = "wired";
+  let spotifyVol = 140;
+  let spotifyTapped = true;
+  const providers: string[] = [];
+
+  const makeSnap = () => {
+    if (mode === "empty-privacy") {
+      return {
+        outputs: [],
+        selected: null,
+        volume: null,
+        can_set_volume: false,
+        muted: null,
+        can_mute: false,
+        warning: "System Audio Recording is not confirmed for this build",
+        apps: [],
+      };
+    }
+    const bt = mode === "bluetooth";
+    return {
+      outputs: [
+        { id: 1, name: "MacBook Pro Speakers", bluetooth: false },
+        { id: 3, name: "AirPods Pro", bluetooth: true },
+      ],
+      selected: bt ? 3 : 1,
+      volume: 65,
+      can_set_volume: true,
+      muted: false,
+      can_mute: true,
+      warning: null,
+      apps: [
+        {
+          id: "spotify",
+          name: "Spotify",
+          bundle: "com.spotify.client",
+          playing: true,
+          volume: bt ? 100 : spotifyVol,
+          muted: false,
+          tapped: bt ? false : spotifyTapped,
+          can_mix: !bt,
+          excluded: false,
+          optInAvailable: false,
+          warning: bt ? "Bluetooth mixing awaits the latency trial" : null,
+        },
+      ],
+    };
+  };
+
+  const app = await open("./FeatureViewsHarness.tsx", {
+    platform: "macos",
+    colorScheme: "dark",
+    width: 748,
+    height: 476,
+    modules: {
+      "bip-native": {
+        "Bip.clipboard": (action: string) =>
+          action === "status"
+            ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
+            : [],
+        "Bip.audio": (action: string, id: string) => {
+          if (action === "reset" && id === "spotify") {
+            spotifyVol = 100;
+            spotifyTapped = false;
+          } else if (action === "output" && id === "3") {
+            mode = "bluetooth";
+          }
+          return makeSnap();
+        },
+        "Bip.provider": (name: string) => {
+          providers.push(name);
+        },
+      },
+    },
+  });
+
+  await app.press("id:tab-mixer");
+  await app.waitFor("id:mixer-reset-spotify");
+  expect(app.texts()).toContain("140%");
+
+  // Reset restores 100% and removes the reset icon button
+  await app.press("id:mixer-reset-spotify");
+  await app.waitUntil(() => !app.shows("id:mixer-reset-spotify"));
+  expect(app.texts()).toContain("100%");
+
+  // Switching to Bluetooth disables per-app slider/mute and dims 200% scale out of amber
+  await app.press("id:mixer-output");
+  await app.waitFor("AirPods Pro · Bluetooth");
+  await app.press("AirPods Pro · Bluetooth");
+  await app.waitFor("text:Bluetooth mixing awaits the latency trial");
+  expect(app.spanStyle("id:mixer-scale-200 >> text:200%").color).not.toBe("#f59e0bff");
+
+  // Empty output list + System Audio Recording warning shows No outputs, Volume unavailable, and Audio Privacy… button
+  mode = "empty-privacy";
+  await app.press("id:tab-clipboard");
+  await app.press("id:tab-mixer");
+  await app.waitFor("id:mixer-privacy");
+  expect(app.texts()).toContain("No outputs");
+  expect(app.texts()).toContain("Volume unavailable");
+  await app.press("id:mixer-privacy");
+  await app.waitUntil(() => providers.includes("audio"));
 });
 
 test("Cleaning Mode (C7): pure-black minimal overlay with keyboard icon, 5 progress dots, Esc × 5, Unlock, and compact corner mode", async () => {
@@ -399,6 +527,90 @@ test("Cleaning Mode (C7): pure-black minimal overlay with keyboard icon, 5 progr
   await app.press(`id:cleaning-unlock-${displayId}`);
   await app.waitFor("text:cleaning:closed");
   expect(stopped).toBe(true);
+});
+
+test("Cleaning Mode (C7): fails open cleanly on Secure Input rejection, mid-session tap disable, stop retry, and unmount", async () => {
+  let scenario: "secure-input" | "tap-disabled" | "stop-retry" | "unmount" = "secure-input";
+  let stopCalls = 0;
+  let stopShouldFailOnce = false;
+  let statusPolls = 0;
+
+  const app = await open("./FeatureViewsHarness.tsx", {
+    platform: "macos",
+    width: 748,
+    height: 476,
+    clock: {},
+    modules: {
+      "bip-native": {
+        "Bip.clipboard": (action: string) =>
+          action === "status"
+            ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
+            : [],
+        "Bip.cleaning": (action: string) => {
+          if (action === "stop") {
+            stopCalls++;
+            if (stopShouldFailOnce) {
+              stopShouldFailOnce = false;
+              return { active: true, progress: 0, warning: null };
+            }
+            return { active: false, progress: 0, warning: null };
+          }
+          if (action === "start") {
+            statusPolls = 0;
+            if (scenario === "secure-input") {
+              throw new Error("Cleaning mode is unavailable while Secure Input is on");
+            }
+            return { active: true, progress: 0, warning: null };
+          }
+          statusPolls++;
+          if (scenario === "tap-disabled" && statusPolls >= 1) {
+            return { active: false, progress: 0, warning: "macOS disabled the cleaning input guard" };
+          }
+          return { active: true, progress: Math.min(4, statusPolls), warning: null };
+        },
+      },
+    },
+  });
+
+  // 1. Secure Input rejection fails open immediately with clean error (no "Error: " prefix)
+  await app.press("id:tab-cleaning");
+  await app.clock!.runFor(150);
+  await app.waitFor("text:cleaning:closed:Cleaning mode is unavailable while Secure Input is on");
+  expect(stopCalls).toBeGreaterThanOrEqual(1);
+
+  // 2. Mid-session tap disable closes automatically with kernel warning
+  scenario = "tap-disabled";
+  await app.press("id:tab-cleaning");
+  await app.clock!.runFor(350);
+  await app.waitFor("text:cleaning:closed:macOS disabled the cleaning input guard");
+
+  // 3. Failed stop keeps overlay open, shows problem, and lets Unlock retry succeed
+  scenario = "stop-retry";
+  stopShouldFailOnce = true;
+  await app.press("id:tab-cleaning");
+  await app.clock!.runFor(150);
+  const winId = app.windowIds().find(id => id.startsWith("cleaning-"))!;
+  const displayId = winId.slice("cleaning-".length);
+  await app.waitFor(`id:cleaning-unlock-${displayId}`);
+  await app.press(`id:cleaning-unlock-${displayId}`);
+  await app.waitFor("text:The keyboard is still locked");
+  // Toggle compact mode and back while locked
+  await app.press(`id:cleaning-visibility-${displayId}`);
+  await app.waitFor(`id:cleaning-compact-${displayId}`);
+  await app.press(`id:cleaning-visibility-${displayId}`);
+  await app.waitFor(`id:cleaning-overlay-${displayId}`);
+  // Second Unlock succeeds
+  await app.press(`id:cleaning-unlock-${displayId}`);
+  await app.waitFor("text:cleaning:closed");
+
+  // 4. Unmounting Cleaning while active fails open by calling Bip.cleaning("stop")
+  scenario = "unmount";
+  const stopsBeforeUnmount = stopCalls;
+  await app.press("id:tab-cleaning");
+  await app.clock!.runFor(150);
+  await app.waitFor(`id:cleaning-overlay-${displayId}`);
+  await app.press("id:tab-clipboard");
+  await app.waitUntil(() => stopCalls > stopsBeforeUnmount);
 });
 
 test("Manage Extensions: V5 cards, Toggle enable/disable, [access] capability chips, Approve / Revoke / Reload, and error badges", async () => {

@@ -92,6 +92,12 @@ pub fn search(
         })
         .map_err(|e| e.to_string())?;
     let query = query.trim().to_lowercase();
+    let query_symbol = emojis::get(&query).map(|e| {
+        e.skin_tones()
+            .and_then(|mut s| s.next())
+            .unwrap_or(e)
+            .as_str()
+    });
     let covered = platform.emoji_coverage();
     let mut rows = Vec::new();
     let mut pins = Vec::new();
@@ -100,6 +106,7 @@ pub fn search(
         let (pin, keywords) = custom.remove(symbol).unwrap_or_default();
         if !query.is_empty()
             && symbol != query
+            && query_symbol != Some(symbol)
             && !emoji.name_lower.contains(&query)
             && !emoji.shortcodes.iter().any(|s| s.contains(&query))
             && !emoji.category.contains(&query)
@@ -182,10 +189,17 @@ mod tests {
     fn names_shortcodes_symbols_and_categories_are_searchable_without_customization() {
         let dir = tempfile::tempdir().unwrap();
         let db = StateDb::open(dir.path()).unwrap();
-        for (query, symbol) in [("FOX", "🦊"), ("+1", "👍"), ("🫖", "🫖"), ("flAgS", "🇿🇦")]
-        {
+        for (query, symbol) in [
+            ("FOX", "🦊"),
+            ("+1", "👍"),
+            ("👍🏽", "👍"),
+            ("❤", "❤️"),
+            ("🫖", "🫖"),
+            ("flAgS", "🇿🇦"),
+        ] {
             let rows = search(&Mac, &db, query).unwrap();
             assert!(rows.iter().any(|r| r.0.target == symbol), "{query}");
         }
+        assert!(!search(&Mac, &db, "   ").unwrap().is_empty());
     }
 }

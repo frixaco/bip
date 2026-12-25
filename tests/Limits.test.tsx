@@ -49,3 +49,31 @@ test("both usage providers show remaining rings beside each other and ⌘2 opens
   await app.keyboard.press("mod+2");
   expect(opened).toEqual(["antigravity"]);
 });
+
+test("AI limits rings floor 0.4% used to 99%, never round up, and have zero decorative dots", async () => {
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: { launcher: { usage: true } }, bindings: [] },
+        "Bip.widget": (source: string) => {
+          if (source === "codex") return [{ name: "5h", used: 85, reset: 1893456000 }];
+          if (source === "antigravity") return [{ name: "5h", used: 0.4, reset: 1893542400 }];
+          throw new Error("No current player");
+        },
+      },
+    },
+  });
+  await app.waitFor("Suggestions");
+  await app.waitFor("5h 99.6%");
+  const texts = app.texts();
+  expect(texts).toContain("15%");
+  expect(texts).toContain("99%");
+  expect(texts).not.toContain("100%");
+  expect(texts.includes("•")).toBe(false);
+  expect(texts.includes("○")).toBe(false);
+  const codexRing = app.layout("id:widget-codex-ring")!;
+  const agyRing = app.layout("id:widget-antigravity-ring")!;
+  expect(codexRing.clipped || agyRing.clipped).toBe(false);
+  expect(codexRing.x + codexRing.width < agyRing.x).toBe(true);
+});

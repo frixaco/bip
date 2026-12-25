@@ -47,11 +47,14 @@ private final class AppSwitcher {
     private let panel = SwitcherPanel()
     private let workspace = NSWorkspace.shared
     private var port: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
     private var observer: NSObjectProtocol?
     private var monitor: Timer?
     private var recent: [pid_t] = []
     private var windows: [BipWindow] = []
     private var updating = false
+    private var pendingWindowRefresh = false
+    private var drawScheduled = false
     private var apps: [NSRunningApplication] = []
     private var selection = 0
     private var swallowed = Set<Int>()
@@ -87,6 +90,7 @@ private final class AppSwitcher {
                 return Unmanaged.passUnretained(event)
             }, userInfo: nil), let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return false }
         port = tap
+        runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         observer = workspace.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
             object: nil, queue: .main) { [weak self] note in
@@ -96,18 +100,38 @@ private final class AppSwitcher {
         }
         if let front = workspace.frontmostApplication { record(front) }
         updateWindows()
-        monitor = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if !self.apps.isEmpty && (IsSecureEventInputEnabled() || !self.available) { self.cancel() }
-            if !self.listening && self.available, let port = self.port { CGEvent.tapEnable(tap: port, enable: true) }
+            let secureInput = IsSecureEventInputEnabled()
+            if !self.apps.isEmpty && (secureInput || !self.available) { self.cancel() }
+            if !self.listening && !secureInput && self.available, let port = self.port {
+                CGEvent.tapEnable(tap: port, enable: true)
+            }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        monitor = timer
         return true
     }
 
     func stop() {
-        if let port { CFMachPortInvalidate(port) }
-        if let observer { workspace.notificationCenter.removeObserver(observer) }
+        if let port {
+            CGEvent.tapEnable(tap: port, enable: false)
+            CFMachPortInvalidate(port)
+            self.port = nil
+        }
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            runLoopSource = nil
+        }
+        if let observer {
+            workspace.notificationCenter.removeObserver(observer)
+            self.observer = nil
+        }
         monitor?.invalidate()
+        monitor = nil
+        swallowed.removeAll()
+        pendingWindowRefresh = false
+        drawScheduled = false
         cancel()
     }
 
@@ -120,15 +144,23 @@ private final class AppSwitcher {
     }
 
     private func updateWindows() {
-        guard !updating else { return }
+        if updating {
+            pendingWindowRefresh = true
+            return
+        }
         updating = true
+        pendingWindowRefresh = false
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let snapshot = bipWindows()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.updating = false
                 self.windows = snapshot
-                if !self.apps.isEmpty { self.draw() }
+                if !self.apps.isEmpty { self.scheduleDraw() }
+                if self.pendingWindowRefresh {
+                    self.pendingWindowRefresh = false
+                    self.updateWindows()
+                }
             }
         }
     }
@@ -148,8 +180,19 @@ private final class AppSwitcher {
         }.sorted { rank($0) < rank($1) }
         guard !apps.isEmpty else { return false }
         let front = workspace.frontmostApplication
-        selection = Int(initial(Int32(apps.count), apps.first == front, backwards))
+        let frontIsFirst = front != nil && apps.first?.processIdentifier == front?.processIdentifier
+        selection = Int(initial(Int32(apps.count), frontIsFirst, backwards))
         return true
+    }
+
+    private func scheduleDraw() {
+        guard !drawScheduled else { return }
+        drawScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.drawScheduled = false
+            self.draw()
+        }
     }
 
     private func draw() {
@@ -183,6 +226,9 @@ private final class AppSwitcher {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput || IsSecureEventInputEnabled() {
             swallowed.removeAll()
             if !apps.isEmpty { cancel() }
+            if type == .tapDisabledByTimeout, available, !IsSecureEventInputEnabled(), let port {
+                CGEvent.tapEnable(tap: port, enable: true)
+            }
             return false
         }
         let flags = event.flags
@@ -200,9 +246,10 @@ private final class AppSwitcher {
         if repeating && swallowed.contains(key) && apps.isEmpty { return true }
         if !repeating { swallowed.remove(key) }
 
-        // Arrow keys on Mac keyboards set .maskSecondaryFn automatically; allow it for arrows.
-        let arrow = key == kVK_LeftArrow || key == kVK_RightArrow || key == kVK_UpArrow || key == kVK_DownArrow
-        let forbidden: CGEventFlags = arrow
+        // Arrow keys and Fn+Return (Keypad Enter) set .maskSecondaryFn automatically on Mac keyboards.
+        let allowsFn = key == kVK_LeftArrow || key == kVK_RightArrow || key == kVK_UpArrow
+            || key == kVK_DownArrow || key == kVK_ANSI_KeypadEnter
+        let forbidden: CGEventFlags = allowsFn
             ? [.maskAlternate, .maskControl]
             : [.maskAlternate, .maskControl, .maskSecondaryFn]
         guard flags.contains(.maskCommand), flags.intersection(forbidden).isEmpty else { return false }
@@ -210,23 +257,42 @@ private final class AppSwitcher {
         switch decide(!apps.isEmpty, Int32(key), flags.contains(.maskShift), repeating) {
         case 1:
             guard begin(backwards: false) else { return false }
+            swallowed.insert(key)
+            scheduleDraw()
+            return true
         case 2:
             guard begin(backwards: true) else { return false }
+            swallowed.insert(key)
+            scheduleDraw()
+            return true
         case 3:
             guard !apps.isEmpty else { return false }
             selection = Int(step(Int32(apps.count), Int32(selection), false, repeating))
+            swallowed.insert(key)
+            scheduleDraw()
+            return true
         case 4:
             guard !apps.isEmpty else { return false }
             selection = Int(step(Int32(apps.count), Int32(selection), true, repeating))
+            swallowed.insert(key)
+            scheduleDraw()
+            return true
         case 5:
             commit(selection)
+            swallowed.insert(key)
+            return true
         case 6:
             cancel()
+            swallowed.insert(key)
+            return true
         default:
+            // While the switcher overlay is open, swallow unrecognized ⌘+<key> chords
+            // (including H/Q from muscle memory) so they never leak to and quit/hide the frontmost app.
+            if !apps.isEmpty {
+                swallowed.insert(key)
+                return true
+            }
             return false
         }
-        swallowed.insert(key)
-        DispatchQueue.main.async { [weak self] in self?.draw() }
-        return true
     }
 }

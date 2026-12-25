@@ -377,4 +377,12 @@ mod tests {
         assert_eq!(pane_name("Privacy & Security"), "Privacy & Security");
         assert_eq!(pane_name("Settings"), "Settings");
     }
+
+    #[test]
+    fn pointer_location_returns_finite_coordinates_or_none() {
+        use super::{Desktop, Mac};
+        if let Some((x, y)) = Mac.pointer_location() {
+            assert!(x.is_finite() && y.is_finite());
+        }
+    }
 }

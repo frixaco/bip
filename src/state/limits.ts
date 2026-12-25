@@ -46,7 +46,7 @@ export function limitLabel(limit: Limit, compact: boolean) {
 }
 
 export function resetTime(seconds: number | null) {
-  if (seconds === null) return "Not started";
+  if (seconds === null || !Number.isFinite(seconds)) return "Not started";
   const date = new Date(seconds * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;

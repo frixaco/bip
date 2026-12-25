@@ -88,23 +88,32 @@ test("Manage Extensions (M3-24b): live engine status, call count, 256 MB limit, 
   await app.waitFor("id:logs-drawer-scratch-pad");
   expect(app.texts()).toContain("No runtime logs yet");
 
-  // Destructive Remove opens confirmation DialogBox; Cancel keeps the extension
+  // Destructive Remove opens confirmation DialogBox; Escape cancels without removing
   expect(app.shows("id:remove-scratch-pad")).toBe(true);
   await app.press("id:remove-scratch-pad");
   await app.waitFor("id:remove-extension-dialog");
   expect(app.texts()).toContain("Remove Scratch Pad?");
+  await app.keyboard.press("Escape");
+  await app.waitUntil(() => !app.shows("id:remove-extension-dialog"));
+  expect(removed).toEqual([]);
+  expect(app.shows("id:extension-card-scratch-pad")).toBe(true);
+
+  // Cancel button also keeps the extension
+  await app.press("id:remove-scratch-pad");
+  await app.waitFor("id:remove-extension-dialog");
   await app.press("id:remove-extension-cancel");
   await app.waitUntil(() => !app.shows("id:remove-extension-dialog"));
   expect(removed).toEqual([]);
   expect(app.shows("id:extension-card-scratch-pad")).toBe(true);
 
-  // Confirming Remove invokes Extensions.remove and updates the list
+  // Confirming Remove invokes Extensions.remove, updates the list, and clears stale state
   await app.press("id:remove-scratch-pad");
   await app.waitFor("id:remove-extension-dialog");
   await app.press("id:remove-extension-confirm");
   await app.waitUntil(() => !app.shows("id:extension-card-scratch-pad"));
   expect(removed).toEqual(["scratch-pad"]);
   expect(app.shows("id:extension-card-ai-usage")).toBe(true);
+  expect(app.shows("id:logs-drawer-scratch-pad")).toBe(false);
 });
 
 test("Manage Extensions (M3-24b): surfaces host error when Extensions.remove fails", async () => {

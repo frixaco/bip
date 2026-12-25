@@ -140,8 +140,8 @@ export function Toggle(p: {
       checked={p.checked}
       disabled={p.disabled}
       onChange={e => p.set(e.checked)}
-      trackClass="w-9 h-5 p-0.5 rounded-full flex-row items-center border border-border bg-keycap checked:bg-primary checked:border-primary checked:justify-end disabled:opacity-50"
-      thumbClass="size-3.5 rounded-full bg-on-blackout"
+      trackClass="w-9 h-5 p-0.5 rounded-full flex-row items-center border border-border bg-keycap checked:bg-primary checked:border-primary checked:justify-end focus-visible:border-ring disabled:opacity-50"
+      thumbClass="size-3.5 rounded-full bg-secondary-foreground checked:bg-primary-foreground"
     />
   );
 }
@@ -161,7 +161,7 @@ export function Choices(p: {
             accessibilityLabel={p.options[key()]}
             onPress={() => p.set(key())}
             selected={p.value === key()}
-            class={`h-6 px-2.5 rounded-[7px] items-center justify-center focus-visible:bg-accent ${p.value === key() ? "bg-popover border border-border" : "hover:bg-accent/50"}`}
+            class={`h-6 px-2.5 rounded-[7px] items-center justify-center focus-visible:bg-accent ${p.value === key() ? "bg-popover border border-border" : "border border-transparent hover:bg-accent/50"}`}
           >
             <Text class={`text-[12px] line-clamp-1 ${p.value === key() ? "text-foreground font-medium" : "text-secondary-foreground"}`}>
               {p.options[key()]}
@@ -341,29 +341,37 @@ export function VolumeSlider(p: {
 }) {
   const min = () => p.min ?? 0;
   const max = () => p.max ?? 200;
-  const boosted = () => !p.muted && p.value > 100;
+  const safeValue = () =>
+    Number.isFinite(p.value) ? Math.max(min(), Math.min(max(), p.value)) : min();
+  const boosted = () => !p.muted && safeValue() > 100;
   const showNotch = () => max() > 100 && min() < 100;
-  const notchPercent = (): `${number}%` => `${Math.round(((100 - min()) / (max() - min())) * 100)}%`;
+  const notchPercent = (): `${number}%` => `${((100 - min()) / (max() - min())) * 100}%`;
   const rangeClass = () =>
     p.muted
       ? "rounded-full bg-muted-foreground"
       : boosted()
         ? "rounded-full bg-primary"
         : "rounded-full bg-foreground";
+  const thumbClass = () =>
+    boosted()
+      ? "size-3.5 rounded-full border bg-primary border-primary focus-visible:scale-110"
+      : p.muted
+        ? "size-3.5 rounded-full border bg-muted-foreground border-border focus-visible:scale-110"
+        : "size-3.5 rounded-full border bg-foreground border-background focus-visible:scale-110";
   return (
     <View class="flex-1 flex-row items-center gap-2.5">
       <View class="flex-1 justify-center">
         <If when={showNotch()}>
           <View
             testID={`${p.id}-notch`}
-            style={{ position: "absolute", left: notchPercent(), top: "50%", marginTop: -5, width: 1, height: 10 }}
+            style={{ position: "absolute", left: notchPercent(), marginLeft: -0.5, top: "50%", marginTop: -5, width: 1, height: 10 }}
             class="bg-border"
           />
         </If>
         <Slider
           testID={p.id}
           accessibilityLabel={p.label}
-          value={p.value}
+          value={safeValue()}
           min={min()}
           max={max()}
           step={p.step ?? 1}
@@ -374,7 +382,7 @@ export function VolumeSlider(p: {
           trackClass="h-5 justify-center"
           indicatorClass="h-1.5 rounded-full bg-keycap"
           rangeClass={rangeClass()}
-          thumbClass={`size-3.5 rounded-full border ${boosted() ? "bg-primary border-primary" : "bg-on-blackout border-border"} focus-visible:scale-110`}
+          thumbClass={thumbClass()}
         />
       </View>
       <If when={p.showValue !== false}>
@@ -382,7 +390,7 @@ export function VolumeSlider(p: {
           testID={`${p.id}-value`}
           class={`w-9 text-right text-[11px] font-medium ${p.muted ? "text-muted-foreground" : boosted() ? "text-primary" : "text-secondary-foreground"}`}
         >
-          {`${Math.round(p.value)}%`}
+          {`${Math.round(safeValue())}%`}
         </Text>
       </If>
     </View>
@@ -483,8 +491,8 @@ export function HelpButton(p: {
   const internalOpen = signal(false);
   const isOpen = () => (p.open !== undefined ? p.open : internalOpen());
   const setOpen = (next: boolean) => {
-    if (p.onOpenChange) p.onOpenChange(next);
-    else internalOpen.set(next);
+    if (p.open === undefined) internalOpen.set(next);
+    p.onOpenChange?.(next);
   };
   return (
     <Popover

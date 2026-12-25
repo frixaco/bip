@@ -58,14 +58,17 @@ function formatRemaining(pct: number): string {
   const left = clampRemaining(pct);
   if (left <= 0) return "0%";
   if (left < 0.1) return "<0.1%";
-  return `${Math.floor(left * 10 + 1e-9) / 10}%`;
+  if (left >= 100) return "100%";
+  const tenths = Math.min(999, Math.floor(left * 10 + 1e-12));
+  return `${tenths / 10}%`;
 }
 
 function formatRing(pct: number): string {
   const left = clampRemaining(pct);
   if (left <= 0) return "0%";
   if (left < 1) return "<1%";
-  return `${Math.floor(left + 1e-9)}%`;
+  if (left >= 100) return "100%";
+  return `${Math.min(99, Math.floor(left + 1e-12))}%`;
 }
 
 function formatReset(seconds: number | null): string {
@@ -261,18 +264,18 @@ async function fetchAntigravity(): Promise<ProviderReport> {
 }
 
 async function fetchClaude(): Promise<ProviderReport> {
-  const apiKey = await bip.secrets.get(CLAUDE_SECRET_KEY);
-  if (!apiKey || !apiKey.trim()) {
-    return {
-      id: "claude",
-      name: "Claude",
-      windows: [],
-      status: "Not configured",
-      error: null,
-      configured: false,
-    };
-  }
   try {
+    const apiKey = await bip.secrets.get(CLAUDE_SECRET_KEY);
+    if (!apiKey || !apiKey.trim()) {
+      return {
+        id: "claude",
+        name: "Claude",
+        windows: [],
+        status: "Not configured",
+        error: null,
+        configured: false,
+      };
+    }
     const response = await fetch("https://api.anthropic.com/v1/models", {
       method: "GET",
       headers: {
@@ -292,9 +295,12 @@ async function fetchClaude(): Promise<ProviderReport> {
     }
     const windows: LimitWindow[] = [];
     const readQuota = (label: string, remKey: string, limKey: string, resetKey: string) => {
-      const rem = Number(response.headers.get(remKey));
-      const lim = Number(response.headers.get(limKey));
-      if (Number.isFinite(rem) && Number.isFinite(lim) && lim > 0) {
+      const remRaw = response.headers.get(remKey);
+      const limRaw = response.headers.get(limKey);
+      if (!remRaw || !limRaw || !remRaw.trim() || !limRaw.trim()) return;
+      const rem = Number(remRaw);
+      const lim = Number(limRaw);
+      if (Number.isFinite(rem) && Number.isFinite(lim) && rem >= 0 && lim > 0) {
         windows.push({
           name: label,
           remaining: clampRemaining((rem / lim) * 100),
@@ -407,18 +413,24 @@ function AiUsageApp() {
 
   const claudeConfigured = computed(() => providers().some(p => p.id === "claude" && p.configured));
 
+  let disposed = false;
+
   async function loadCached() {
-    const cached = await bip.storage.get<StoredSnapshot>("snapshot");
-    if (cached && Array.isArray(cached.providers) && cached.providers.length > 0) {
-      providers.set(cached.providers);
-      if (typeof cached.updatedAt === "number") {
-        await updatedAt.set(cached.updatedAt);
+    try {
+      const cached = await bip.storage.get<StoredSnapshot>("snapshot");
+      if (!disposed && cached && Array.isArray(cached.providers) && cached.providers.length > 0) {
+        providers.set(cached.providers);
+        if (typeof cached.updatedAt === "number") {
+          await updatedAt.set(cached.updatedAt);
+        }
       }
+    } catch {
+      // Ignore unreadable cache and proceed with live refresh.
     }
   }
 
   async function refresh() {
-    if (loading()) return;
+    if (disposed || loading()) return;
     loading.set(true);
     feedback.set(null);
     await syncState.set("refreshing");
@@ -428,6 +440,7 @@ function AiUsageApp() {
         fetchAntigravity(),
         fetchClaude(),
       ]);
+      if (disposed) return;
       const previous = providers();
       const merged = [codex, antigravity, claude].map(next => {
         if (next.windows.length > 0 || !next.error) return next;
@@ -443,10 +456,10 @@ function AiUsageApp() {
       await bip.storage.set("snapshot", { updatedAt: now, providers: merged });
       await syncState.set("ready");
     } catch (error) {
-      feedback.set(String(error));
+      if (!disposed) feedback.set(String(error));
       await syncState.set("error");
     } finally {
-      loading.set(false);
+      if (!disposed) loading.set(false);
     }
   }
 
@@ -487,6 +500,7 @@ function AiUsageApp() {
     void refresh();
   }, POLL_MS);
   cleanup(() => {
+    disposed = true;
     clearInterval(intervalId);
     stopPress();
   });

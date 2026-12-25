@@ -58,7 +58,7 @@ impl Store {
                 PRAGMA user_version=1;
                 COMMIT;",
             )?,
-            1..=3 => (),
+            1..=4 => (),
             _ => return Err("Unsupported clipboard history schema".into()),
         }
         // Names are sparse. Keep the original full-text index intact during migration.
@@ -92,6 +92,20 @@ impl Store {
                 [],
             )?;
             tx.pragma_update(None, "user_version", 3)?;
+            tx.commit()?;
+        }
+        if version < 4 {
+            let has_col: bool = db
+                .prepare("SELECT 1 FROM pragma_table_info('entries') WHERE name='source'")?
+                .exists([])?;
+            let tx = db.transaction()?;
+            if !has_col {
+                tx.execute(
+                    "ALTER TABLE entries ADD COLUMN source TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            tx.pragma_update(None, "user_version", 4)?;
             tx.commit()?;
         }
         // A crash between SQLite commit/rollback and file cleanup can leave orphan images.
@@ -134,13 +148,20 @@ impl Store {
         Ok(None)
     }
 
+    #[cfg(test)]
     pub fn capture(&mut self, items: &[Item], now: i64) -> Result<()> {
+        self.capture_from(items, now, None)
+    }
+
+    pub fn capture_from(&mut self, items: &[Item], now: i64, source: Option<&str>) -> Result<()> {
+        let source = source.map(str::trim).unwrap_or("");
         let fingerprint = fingerprint(items);
         if let Some(id) = self.duplicate(items, fingerprint)? {
             self.db.execute(
-                "UPDATE entries SET copied=?1, position=(SELECT MAX(position)+1 FROM entries)
+                "UPDATE entries SET copied=?1, position=(SELECT MAX(position)+1 FROM entries),
+                    source=CASE WHEN ?3 != '' THEN ?3 ELSE source END
                 WHERE id=?2 AND pin IS NULL",
-                (now, id),
+                (now, id, source),
             )?;
             return Ok(());
         }
@@ -153,15 +174,16 @@ impl Store {
         let preview: String = text.chars().take(2048).collect();
         let tx = self.db.transaction()?;
         tx.execute(
-            "INSERT INTO entries(fingerprint, kind, preview, files, copied, position, has_png)
-            VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM entries),?)",
+            "INSERT INTO entries(fingerprint, kind, preview, files, copied, position, has_png, source)
+            VALUES(?,?,?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM entries),?,?)",
             params![
                 fingerprint,
                 kind,
                 preview,
                 serde_json::to_string(&files)?,
                 now,
-                has_png
+                has_png,
+                source
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -234,9 +256,11 @@ impl Store {
     }
 
     pub fn restore(&self, id: i64) -> Result<Vec<Item>> {
-        let files: String =
-            self.db
-                .query_row("SELECT files FROM entries WHERE id=?", [id], |r| r.get(0))?;
+        let files: String = self
+            .db
+            .query_row("SELECT files FROM entries WHERE id=?", [id], |r| r.get(0))
+            .optional()?
+            .ok_or("Clipboard entry no longer available")?;
         if serde_json::from_str::<Vec<PathBuf>>(&files)?
             .iter()
             .any(|p| !p.exists())
@@ -266,11 +290,15 @@ impl Store {
     }
 
     pub fn target(&self, id: i64) -> Result<String> {
-        let (kind, image, files): (String, Option<String>, String) = self.db.query_row(
-            "SELECT kind, image, files FROM entries WHERE id=?",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let (kind, files): (String, String) = self
+            .db
+            .query_row(
+                "SELECT kind, files FROM entries WHERE id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or("Clipboard entry no longer available")?;
         let path = match kind.as_str() {
             "link" => {
                 let url = self.text(id)?;
@@ -279,13 +307,13 @@ impl Store {
                 }
                 return Ok(url.trim().into());
             }
-            "image" => self
-                .images
-                .join(id.to_string())
-                .join(image.ok_or("Missing image")?),
+            "image" => self.image_path(id)?,
             "files" => {
-                let [file]: [PathBuf; 1] = serde_json::from_str(&files)?;
-                file
+                let mut list: Vec<PathBuf> = serde_json::from_str(&files)?;
+                if list.len() != 1 {
+                    return Err("Expected a link, image or single file".into());
+                }
+                list.remove(0)
             }
             _ => return Err("Expected a link, image or single file".into()),
         };
@@ -379,7 +407,7 @@ impl Store {
         };
         let mut stmt = self.db.prepare_cached(&format!(
             "SELECT id, kind, preview, files, image, copied, pin IS NOT NULL,
-                COALESCE((SELECT name FROM names WHERE entry=id), ''), has_png
+                COALESCE((SELECT name FROM names WHERE entry=id), ''), has_png, source
             FROM entries WHERE ({condition} OR id IN (SELECT entry FROM names WHERE instr(folded,?4)>0))
             AND (?2 IS NULL OR kind=?2)
             ORDER BY pin ASC NULLS LAST, position DESC LIMIT ?3"
@@ -392,6 +420,7 @@ impl Store {
             let image = row
                 .get::<_, Option<String>>(4)?
                 .map(|name| self.images.join(id.to_string()).join(name));
+            let source: String = row.get(9)?;
             results.push(Entry {
                 id,
                 kind: row.get(1)?,
@@ -404,6 +433,7 @@ impl Store {
                 pinned: row.get(6)?,
                 name: row.get(7)?,
                 has_png: row.get(8)?,
+                source: (!source.is_empty()).then_some(source),
             });
         }
         Ok(results)
@@ -439,11 +469,11 @@ impl Store {
 
     pub fn delete_range(&self, range: &str, now: i64) -> Result<usize> {
         let (start, end) = match range {
-            "5m" => (now - 300, now),
-            "15m" => (now - 900, now),
-            "30m" => (now - 1800, now),
-            "1h" => (now - 3600, now),
-            "24h" => (now - 86_400, now),
+            "5m" => (now.saturating_sub(300), now),
+            "15m" => (now.saturating_sub(900), now),
+            "30m" => (now.saturating_sub(1800), now),
+            "1h" => (now.saturating_sub(3600), now),
+            "24h" => (now.saturating_sub(86_400), now),
             "all" => (i64::MIN, i64::MAX),
             _ => return Err("Invalid clipboard deletion range".into()),
         };
@@ -463,7 +493,7 @@ impl Store {
 
     pub fn expire(&self, days: Option<u32>, now: i64) -> Result<()> {
         let Some(days) = days else { return Ok(()) };
-        let cutoff = now - i64::from(days) * 86_400;
+        let cutoff = now.saturating_sub(i64::from(days).saturating_mul(86_400));
         let deleted = self
             .db
             .prepare_cached(
@@ -471,12 +501,13 @@ impl Store {
             )?
             .query_map([cutoff], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut result = Ok(());
         for (id, image) in deleted {
-            if image {
-                self.remove_images(id)?;
+            if image && let Err(error) = self.remove_images(id) {
+                result = Err(error);
             }
         }
-        Ok(())
+        result
     }
 
     pub fn disk_usage(&self) -> Result<u64> {

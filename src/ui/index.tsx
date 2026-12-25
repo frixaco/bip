@@ -16,6 +16,7 @@ const DESTRUCTIVE_ACTIONS = new Set([
   "delete-link",
   "delete",
   "delete-all",
+  "range",
   "clear-history",
   "empty-trash",
   "remove",
@@ -24,6 +25,7 @@ const DESTRUCTIVE_ACTIONS = new Set([
 const ACTION_ICONS: Record<string, IconName> = {
   copy: "copy",
   "copy-file": "copy",
+  "copy-image-text": "copy",
   name: "copy",
   path: "copy",
   bundle: "copy",
@@ -34,19 +36,28 @@ const ACTION_ICONS: Record<string, IconName> = {
   "duplicate-link": "copy",
   "copy-raw": "hash",
   unformatted: "hash",
+  "paste-plain": "hash",
+  code: "hash",
   paste: "paste",
   "paste-file": "paste",
+  keep: "paste",
+  "paste-png": "image",
+  "paste-tone": "palette",
+  "copy-tone": "palette",
   open: "external-link",
   view: "external-link",
   "open-with": "external-link",
+  globe: "globe",
   "save-link": "link",
   run: "play",
   start: "play",
+  enable: "play",
   extension: "play",
-  extend: "play",
+  extend: "plus",
   play: "play",
   reveal: "folder",
   contents: "folder",
+  files: "folder",
   "quick-look": "eye",
   hidden: "eye",
   "show-widgets": "eye",
@@ -56,6 +67,8 @@ const ACTION_ICONS: Record<string, IconName> = {
   unfavorite: "star",
   edit: "edit",
   "edit-link": "edit",
+  rename: "edit",
+  keywords: "edit",
   share: "share",
   restart: "refresh",
   "restart-app": "refresh",
@@ -66,11 +79,16 @@ const ACTION_ICONS: Record<string, IconName> = {
   quit: "stop",
   "quit-app": "stop",
   stop: "stop",
+  pause: "stop",
+  disable: "power",
   terminal: "terminal",
   info: "info",
   assign: "keyboard",
   settings: "gear",
+  permissions: "gear",
+  request: "unlock",
   toggle: "sliders",
+  filter: "sliders",
   use: "search",
   fill: "search",
   insert: "search",
@@ -82,6 +100,17 @@ const ACTION_ICONS: Record<string, IconName> = {
   smaller: "minus",
   "move-up": "sliders",
   "move-down": "sliders",
+  up: "sliders",
+  down: "sliders",
+  left: "arrow-left",
+  right: "chevron-right",
+  previous: "arrow-left",
+  next: "chevron-right",
+  all: "grid",
+  text: "file",
+  email: "mail",
+  image: "image",
+  color: "palette",
 };
 
 const NORMAL_GROUP = "__bip_actions";
@@ -100,10 +129,11 @@ export function orderActions(items: readonly CommandItem[]): CommandItem[] {
   const normal: CommandItem[] = [];
   const danger: CommandItem[] = [];
   for (const item of items) {
+    const clean: CommandItem = { ...item, shortcut: undefined };
     if (isDestructiveAction(item.id)) {
-      danger.push({ ...item, group: DESTRUCTIVE_GROUP });
+      danger.push({ ...clean, group: DESTRUCTIVE_GROUP });
     } else {
-      normal.push({ ...item, group: item.group ?? NORMAL_GROUP });
+      normal.push({ ...clean, group: item.group ?? NORMAL_GROUP });
     }
   }
   return normal.concat(danger);
@@ -251,8 +281,11 @@ export function ActionPanel(p: {
 }) {
   let field: CommandRef | undefined;
   const query = signal("");
-  const search = p.apps ? "Search applications" : "Search actions";
-  const ordered = () => (p.apps ? (p.items ?? []) : orderActions(p.items ?? []));
+  const search = () => (p.apps ? "Search applications" : "Search actions");
+  const ordered = () =>
+    p.apps
+      ? (p.items ?? []).map(item => ({ ...item, shortcut: undefined }))
+      : orderActions(p.items ?? []);
   return (
     <View class="absolute inset-0">
       <Button testID="dismiss" accessibilityLabel="Dismiss actions" class="absolute inset-0" onPress={p.close} />
@@ -261,12 +294,12 @@ export function ActionPanel(p: {
         testID="action-panel"
         autoFocus
         separator={!p.apps}
-        placeholder={`${search}…`}
+        placeholder={`${search()}…`}
         ref={ref => { field = ref; }}
         query={query()}
         onQueryChange={e => query.set(e.query)}
         accessibilityLabel={p.apps ? "Open With" : "Actions"}
-        searchAccessibilityLabel={search}
+        searchAccessibilityLabel={search()}
         onSelect={({ id }) => p.run(id)}
         onCancel={p.close}
         style={frosted()}
@@ -300,14 +333,16 @@ export function ActionPanel(p: {
         empty={
           <View class="flex-row items-center justify-center gap-2 py-2.5">
             <Text class="text-[12px] text-muted-foreground">{p.apps ? "No applications" : "No actions"}</Text>
-            <Button
-              testID="clear-actions"
-              accessibilityLabel="Clear filter"
-              class="px-2 py-0.5 rounded-[6px] border border-border hover:bg-secondary"
-              onPress={() => { query.set(""); field?.focus(); }}
-            >
-              <Text class="text-[12px] text-foreground">Clear filter</Text>
-            </Button>
+            <If when={query().length > 0}>
+              <Button
+                testID="clear-actions"
+                accessibilityLabel="Clear filter"
+                class="px-2 py-0.5 rounded-[6px] border border-border hover:bg-secondary"
+                onPress={() => { query.set(""); field?.focus(); }}
+              >
+                <Text class="text-[12px] text-foreground">Clear filter</Text>
+              </Button>
+            </If>
           </View>
         }
         renderItem={entry => {
