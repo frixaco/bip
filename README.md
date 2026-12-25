@@ -4,7 +4,27 @@ Bip is a personal tool. I build it for my own daily use first and publish it so 
 
 It is a keyboard launcher and desktop utility for macOS, Windows and Linux. You open it with a hotkey and type a few letters to launch an app, find a file, do some math, paste from clipboard history or run one of your scripts. Around the launcher it brings the small tools people (mostly, devs) usually install one by one: keep awake, a per-app volume mixer, cleaning mode, an app switcher and a dynamic island. You extend it with widgets written in TSX that change on screen as you save the file.
 
-`main` ships the complete macOS Apple silicon kernel (M1–M4) with the locked **V5 Clean Pass** visual system (`UI-01`–`UI-08`), first-party `@bip/api` extensions (`ai-usage`, `amp`), auto-updater core, and `scripts/prove` / `scripts/bench` verification. See [TODO.md](TODO.md) for remaining hardware/VM checks and Windows/Linux milestones.
+`main` ships the complete macOS Apple silicon kernel (M1–M4) with the locked **V5 Clean Pass** visual system (`UI-01`–`UI-08`), first-run onboarding & live permission checks, first-party `@bip/api` extensions (`ai-usage`, `amp`), NSH 0.11 signed OTA patched updates, and `scripts/prove` (22 checks: 261 Rust + 84 UI tests) / `scripts/bench` verification. See [TODO.md](TODO.md) for remaining hardware/VM checks and Windows/Linux milestones.
+
+## Screenshots
+
+All screenshots below are rendered on macOS with a synthetic demo profile (`scripts/demo`) containing zero personal data.
+
+<p align="center">
+  <img src="docs/screenshots/palette.png" alt="Bip Home Palette with 5-lens strip, AI Limits remaining rings, and Keep Awake card" width="748" />
+</p>
+
+| Calculator & Recent History | Reversed 64/36 File Search |
+| :---: | :---: |
+| <img src="docs/screenshots/calculator.png" alt="Bip natural-language Calculator and Recent calculations" width="380" /> | <img src="docs/screenshots/files.png" alt="Bip File Search with 64/36 split and Quick Look preview" width="380" /> |
+
+| Clipboard History Split View | Per-App Volume Mixer (up to 200% Boost) |
+| :---: | :---: |
+| <img src="docs/screenshots/clipboard.png" alt="Bip Clipboard History split view with color swatches and metadata" width="380" /> | <img src="docs/screenshots/mixer.png" alt="Bip per-app Volume Mixer with 100%/200% amber boost sliders" width="380" /> |
+
+<p align="center">
+  <img src="docs/screenshots/island.png" alt="Bip Dynamic Island with AI Limits, Dev Servers, and draggable File Shelf" width="620" />
+</p>
 
 ## Build and run on macOS
 
@@ -27,7 +47,7 @@ To push TSX/UI changes straight into an already-installed `~/Applications/Bip.ap
 
 Rust/Swift changes still require rebuilding with `BIP_SIGN_IDENTITY="…" ./scripts/package out` (using the same Developer ID Team ID keeps macOS permissions intact).
 
-Bind `bip.toggle` in **Settings → Hotkeys** (or `[hotkeys]` in `~/.config/bip/config.toml`) to toggle the palette with any global shortcut. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
+Bind `bip.toggle` in **Settings → Hotkeys** (or `[hotkeys]` in `~/.config/bip/config.toml`) to toggle the palette with any global shortcut. On first launch, Bip opens a clean onboarding window to configure your shortcut, macOS permissions (Accessibility, Screen Recording, System Audio Recording, Clipboard History), and Start at Login — all of which remain accessible in **Settings → Permissions**. Switch between the 5 palette lenses (`All`, `Clipboard`, `Mixer`, `Files`, `Servers`) with `Tab` / `⇧Tab` or by clicking the strip directly below the search bar. Type an app or System Settings pane, use ↑ and ↓ to select it, and press Return to open it. ⌘K searches the selected row’s actions. ⌘F toggles a favorite. Escape clears the text before it dismisses the window. Search for `Quit Bip` to exit.
 
 Try a control name like `low power mode` or `screen saver`. Bip shows the matching control beside its System Settings pane when macOS supplies that title. Return opens the pane. Type `lock screen settings` to open the pane instead of locking the Mac. For Bip's own preferences, try `Widget Settings`, `File Search Settings` or `Clipboard Settings`.
 
@@ -39,7 +59,7 @@ Try `15% tip on $8` for the total or `25% off $75 split 3` for each person's sha
 
 With a widget selected, use ⌘K to resize it, move it or hide all widgets. To restore the same layout, clear the search field and choose **Show All Widgets** from ⌘K.
 
-Turn on **Read AI limits** in Widgets to see Codex and Antigravity side by side. Sign in to `codex` and `agy` first. The circular rings show remaining quota, including Antigravity's five-hour and weekly Gemini limits. Press ⌘1 for Codex or ⌘2 for Antigravity while the card is visible.
+Turn on **Read AI limits** in Widgets to see Codex and Antigravity side by side. Sign in to `codex` and `agy` first. The circular rings show remaining quota, including Antigravity's five-hour and weekly Gemini limits, cached on disk and refreshed in the background so the rings are ready the instant you reveal Bip. Press ⌘1 for Codex or ⌘2 for Antigravity while the card is visible.
 
 Widgets and search providers in your [own extension](extensions/README.md#share-code-between-entries) can import shared files and ES modules installed in that extension's folder. Extensions requesting `[access]` (`exec`, `net`, `secrets`, `inherit_permissions`) require one-time approval in **Manage Extensions**.
 
@@ -63,7 +83,7 @@ On macOS 27.3, click **+**, search **This Mac** for **Bip**, and double-click th
 
 Restart, Shut Down, Log Out, Empty Trash and Quit All Applications ask for confirmation, including from a hotkey. Escape cancels. If you set `[actions].confirm`, your list replaces the defaults. Test these actions only in a disposable macOS VM.
 
-Type `keep awake 2h`, `keep awake until 18:30`, `keep awake extend 30m` or `Stop Keep Awake`. The packaged command supports the same controls, for example `bip keep-awake status`. In **Keep Awake Settings**, automatic sessions start on power or an external display by default. Stopping one suppresses it until the conditions clear. When a manual timer expires, automatic conditions can keep the Mac awake. If you already have a custom widget layout, add **Keep Awake** in **Widgets**.
+Type `keep awake 2h`, `keep awake until 18:30`, `keep awake extend 30m` or `Stop Keep Awake`. The packaged command supports the same controls, for example `bip keep-awake status`. In **Keep Awake Settings**, automatic sessions start on power or an external display by default. Stopping one suppresses it until the conditions clear. When a manual timer expires, automatic conditions can keep the Mac awake. Timed sessions show their countdown in the menu bar; automatic sessions show only a minimal monochrome icon (and nothing when off). If you already have a custom widget layout, add **Keep Awake** in **Widgets**.
 
 Ordinary sessions need no administrator access. **Set Up…** for closed-lid mode installs a per-user sudoers rule for the two `pmset disablesleep` commands. An alternate config or data directory disables setup.
 
