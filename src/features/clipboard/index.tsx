@@ -369,6 +369,9 @@ function Preview(p: {
   );
 }
 
+let cachedStatus: Status | undefined;
+let cachedEntries: Entry[] | undefined;
+
 export function History(p: { back: () => void; hide: () => void; settings: () => void; selectLens?: (lens: LensId) => void }) {
   let field: CommandRef | undefined;
   let fromActions = false;
@@ -385,23 +388,36 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
   const message = signal<{ text: string; id?: number; error?: boolean }>();
   const failedThumbs = signal<Record<string, boolean>>({});
   const prompted = signal(false);
-  const status = resource(() => Bip.clipboard("status", 0, "", "") as Promise<Status>);
+  const status = resource(async () => {
+    const next = await Bip.clipboard("status", 0, "", "") as Status;
+    cachedStatus = next;
+    if (!next.enabled || !next.consented || !next.always_allowed || !next.running) {
+      cachedEntries = undefined;
+    }
+    return next;
+  });
   cleanup(currentWindow().on("focusChange", ({ focused }) => { if (focused) status.refetch(); }));
 
   // First use and refocus only check metadata. Reading the pasteboard and enabling capture are separate choices.
+  const currentStatus = computed(() => (status.error() ? undefined : (status() ?? cachedStatus)));
+  const checking = computed(() => !currentStatus() && !status.error());
   const searchParams = computed(() => {
-    const s = status();
+    const s = currentStatus();
     if (status.error() || !s?.enabled || !s.consented || !s.always_allowed || !s.running) return null;
     return { query: query(), kind: kind() };
   });
-  const entries = resource(searchParams, async search => ({
-    search,
-    rows: await Bip.clipboard("search", 0, search.query, search.kind) as Entry[],
-  }));
+  const entries = resource(searchParams, async search => {
+    const rows = await Bip.clipboard("search", 0, search.query, search.kind) as Entry[];
+    if (!search.query && !search.kind) cachedEntries = rows;
+    return { search, rows };
+  });
   const rows = computed(() => {
+    if (!searchParams()) return [];
     const result = entries();
-    return searchParams() && result && result.search.query === query() && result.search.kind === kind() && !entries.error()
-      ? result.rows : [];
+    if (result && result.search.query === query() && result.search.kind === kind() && !entries.error()) {
+      return result.rows;
+    }
+    return !query() && !kind() && !entries.error() && cachedEntries ? cachedEntries : [];
   });
   const rowMap = computed(() => {
     const map = new Map<string, Entry>();
@@ -411,7 +427,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
   const selected = computed(() => rows().find(row => String(row.id) === highlight()) ?? rows()[0]);
   const primary = computed(() => {
     if (status.error()) return refreshAction;
-    const s = status();
+    const s = currentStatus();
     if (!s) return;
     if (!s.always_allowed) {
       return prompted()
@@ -464,7 +480,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       );
     }
     if (first !== refreshAction) items.push(refreshAction);
-    if (status()?.consented || status()?.enabled) items.push({ id: "disable", label: "Disable History" });
+    if (currentStatus()?.consented || currentStatus()?.enabled) items.push({ id: "disable", label: "Disable History" });
     items.push({ id: "settings", label: "Bip Settings…", shortcut: "mod+," });
     return items;
   });
@@ -585,7 +601,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
   });
 
   const noticeText = computed(() =>
-    message()?.text || (status.error() ? String(status.error()) : "") || (entries.error() ? String(entries.error()) : "") || status()?.warning || "",
+    message()?.text || (status.error() ? String(status.error()) : "") || (entries.error() ? String(entries.error()) : "") || currentStatus()?.warning || "",
   );
   const noticeIsError = computed(() => !!(message()?.error || status.error() || entries.error()));
 
@@ -601,8 +617,18 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
                   <BackButton id="history-back" back={p.back} />
                 </View>
               </If>
-              <Icon testID="history-setup-icon" name="clipboard" size={16} tone="primary" />
-              <Text testID="history-setup-title" class="flex-1 text-[16px] font-medium text-foreground">Clipboard History</Text>
+              <Icon
+                testID="history-setup-icon"
+                name={checking() && p.selectLens ? "search" : "clipboard"}
+                size={16}
+                tone="muted"
+              />
+              <Text
+                testID="history-setup-title"
+                class={`flex-1 text-[16px] ${checking() && p.selectLens ? "text-muted-foreground" : "font-medium text-foreground"}`}
+              >
+                {checking() && p.selectLens ? "Search clipboard…" : "Clipboard History"}
+              </Text>
             </View>
             <If when={p.selectLens}>
               {select => (
@@ -611,33 +637,35 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
                 </View>
               )}
             </If>
-            <View class="flex-1 items-center justify-center px-10">
-              <View class={`w-full max-w-[440px] ${cardSurface} p-6 items-center gap-3`}>
-                <Icon name="clipboard" size={24} tone="primary" />
-                <Text class="text-[16px] text-center font-medium text-foreground">
-                  {status.error() ? "Couldn’t check clipboard access" : !status() ? "Checking access…" : "Clipboard history is off"}
-                </Text>
-                <If when={status() && !status.error()}>
-                  <Text class="text-[12px] text-center text-secondary-foreground">
-                    Once enabled, Bip saves future copies locally, even when the palette is closed. History isn’t encrypted.
+            <If when={!checking() || !p.selectLens} else={<View class="flex-1" />}>
+              <View class="flex-1 items-center justify-center px-10">
+                <View class={`w-full max-w-[440px] ${cardSurface} p-6 items-center gap-3`}>
+                  <Icon name="clipboard" size={24} tone="muted" />
+                  <Text class="text-[16px] text-center font-medium text-foreground">
+                    {status.error() ? "Couldn’t check clipboard access" : !currentStatus() ? "Checking access…" : "Clipboard history is off"}
                   </Text>
-                  <If when={!status()?.always_allowed}>
-                    <Text class="text-[12px] text-center text-foreground">
-                      {primary()?.id === "request"
-                        ? "Allow one clipboard read so System Settings lists Bip, then set Paste from Other Apps to Always Allow."
-                        : "Set Paste from Other Apps to Always Allow for Bip in System Settings."}
+                  <If when={currentStatus() && !status.error()}>
+                    <Text class="text-[12px] text-center text-secondary-foreground">
+                      Once enabled, Bip saves future copies locally, even when the palette is closed. History isn’t encrypted.
                     </Text>
+                    <If when={!currentStatus()?.always_allowed}>
+                      <Text class="text-[12px] text-center text-foreground">
+                        {primary()?.id === "request"
+                          ? "Allow one clipboard read so System Settings lists Bip, then set Paste from Other Apps to Always Allow."
+                          : "Set Paste from Other Apps to Always Allow for Bip in System Settings."}
+                      </Text>
+                    </If>
                   </If>
-                </If>
-                <If when={primary()}>
-                  {action => (
-                    <View class="pt-1">
-                      <Control id="history-setup-action" label={action().label} selected press={() => run(action().id)} />
-                    </View>
-                  )}
-                </If>
+                  <If when={primary()}>
+                    {action => (
+                      <View class="pt-1">
+                        <Control id="history-setup-action" label={action().label} selected press={() => run(action().id)} />
+                      </View>
+                    )}
+                  </If>
+                </View>
               </View>
-            </View>
+            </If>
             <View class="px-4 pb-3 flex-row justify-end">
               <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
             </View>

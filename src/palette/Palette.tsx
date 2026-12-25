@@ -216,7 +216,7 @@ function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; 
 
   return <View testID="servers-view" class="flex-1">
     <View testID="servers-bar" class={searchBar} desktop={{ windowDrag: true }}>
-      <Icon testID="servers-search-icon" name="server" size={16} tone="primary" />
+      <Icon testID="servers-search-icon" name="server" size={16} tone="muted" />
       <Input
         testID="servers-search"
         accessibilityLabel="Filter dev servers"

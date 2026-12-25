@@ -990,4 +990,40 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
   expect(setupLens.x).toBe(allLens.x);
   expect(setupLens.y).toBe(allLens.y);
   expect(setupLens.height).toBe(allLens.height);
+
+  // 7. Switching All <-> Clipboard with async status never flashes "Clipboard History" / "Checking access…"
+  let resolveStatus: ((v: unknown) => void) | undefined;
+  const asyncApp = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.clipboard": (action: string) => {
+          if (action === "status") {
+            return new Promise(r => { resolveStatus = r; });
+          }
+          if (action === "search") return clipEntries;
+          if (action === "content") return "hello world";
+          return "";
+        },
+      },
+    },
+  });
+  await asyncApp.waitFor("Suggestions");
+  await asyncApp.press("id:lens-clipboard");
+  await asyncApp.waitFor("id:history-lens-container");
+  // While status is still pending on first open, never flash setup title or "Checking access…"
+  expect(asyncApp.texts()).not.toContain("Clipboard History");
+  expect(asyncApp.texts()).not.toContain("Checking access…");
+  expect(asyncApp.texts()).toContain("Search clipboard…");
+  resolveStatus?.({ enabled: true, consented: true, always_allowed: true, running: true, warning: null, bytes: 11 });
+  await asyncApp.waitFor("id:history-1");
+
+  // Switch back to All and then back to Clipboard: cached status + entries mount id:history immediately even before fresh status resolves
+  await asyncApp.press("id:lens-all");
+  await asyncApp.waitFor("Suggestions");
+  await asyncApp.press("id:lens-clipboard");
+  await asyncApp.waitFor("id:history-1");
+  expect(asyncApp.shows("id:history-setup")).toBe(false);
+  expect(asyncApp.texts()).not.toContain("Clipboard History");
+  resolveStatus?.({ enabled: true, consented: true, always_allowed: true, running: true, warning: null, bytes: 11 });
 });

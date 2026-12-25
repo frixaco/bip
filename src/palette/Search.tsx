@@ -578,13 +578,13 @@ export function Search(p: {
         itemClass={widget() ? unfocusedRow : !p.query ? compactRow : resultRow}
         searchPrefix={
           browse() ? (
-            <Icon testID="files-search-icon" name="folder" size={16} tone="primary" />
+            <Icon testID="files-search-icon" name="folder" size={16} tone="muted" />
           ) : p.page ? (
             <View desktop={{ windowDrag: false }}>
               <BackButton id="back" back={p.back} />
             </View>
           ) : (
-            <Icon testID="all-search-icon" name="search" size={16} tone={isCalcHero() ? "primary" : "muted"} />
+            <Icon testID="all-search-icon" name="search" size={16} tone="muted" />
           )
         }
         searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>

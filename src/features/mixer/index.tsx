@@ -286,7 +286,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
             <BackButton id="mixer-back" back={p.back} />
           </View>
         </If>
-        <Icon testID="mixer-header-icon" name="volume" size={16} tone="primary" />
+        <Icon testID="mixer-header-icon" name="volume" size={16} tone="muted" />
         <Text testID="mixer-header-title" role="header" class="flex-1 text-[16px] font-medium text-foreground">Volume Mixer</Text>
         <View desktop={{ windowDrag: false }}>
           <Dropdown
