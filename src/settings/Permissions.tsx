@@ -206,6 +206,7 @@ export function Permissions() {
           note={profile()?.audioAccess
             ? "Enabled — Volume Mixer can adjust per-app audio levels and boost."
             : "Optional — scroll down to “System Audio Recording Only” in that pane and enable Bip."}
+          last
         >
           <If
             when={profile()?.audioAccess}
@@ -266,6 +267,7 @@ export function Permissions() {
           <Option
             title="First-run onboarding"
             note="Walk through global shortcut, permissions, clipboard, and login setup again."
+            last
           >
             <Control
               id="permissions-reopen-onboarding"

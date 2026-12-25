@@ -43,7 +43,6 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
             ("favorite_order", Strings),
             ("widgets", Widgets),
             ("widgets_hidden", Bool),
-            ("usage", Bool),
         ],
     ),
     (
@@ -123,8 +122,6 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
         "island",
         &[
             ("enabled", Bool),
-            ("agents", Bool),
-            ("widgets", Strings),
             ("media_keys", Bool),
             ("open_on", Choice(&["hover", "click"])),
             ("haptics", Bool),
@@ -134,13 +131,11 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
             ("processes", Strings),
             ("modules", IslandModules),
             ("show_awake", Bool),
-            ("show_ai_limits", Bool),
             ("show_servers", Bool),
             ("show_shelf", Bool),
             ("show_media_hud", Bool),
         ],
     ),
-    ("sounds", &[("agents", Bool)]),
     (
         "updates",
         &[
@@ -197,13 +192,16 @@ impl Rule {
                 {"enum": ["google", "claude", "chatgpt"]}, {"pattern": "^https?://.+\\{query\\}"}
             ]}),
             Widgets => json!({"type": "array", "maxItems": 2, "items": {
-                "type": "array", "minItems": 1, "maxItems": 4, "description": "Widths must total 12",
-                "items": {"type": "string", "pattern": "^.+:(3|4|6|8|9|12)$"}
+                "type": "array", "minItems": 1, "maxItems": 4, "description": "Widths 3..=12 totaling at most 12",
+                "items": {"type": "string", "pattern": "^.+:(3|4|5|6|7|8|9|10|11|12)$"}
             }}),
             IslandModules => json!({
                 "type": "array",
                 "uniqueItems": true,
-                "items": {"type": "string", "enum": super::ISLAND_MODULES}
+                "items": {
+                    "type": "string",
+                    "pattern": "^(servers|shelf|[a-z0-9_-]{1,64}/[a-z0-9_-]{1,64})$"
+                }
             }),
         }
     }
@@ -224,8 +222,8 @@ impl Rule {
             HttpsUrlTemplate => "an https:// URL (optionally containing {date})",
             UpdateFeedUrl => "an https:// URL or local http://127.0.0.1 / http://localhost feed URL",
             Provider => "google, claude, chatgpt or a web address containing {query}",
-            Widgets => "up to two rows of widget:width strings, each row totaling 12",
-            IslandModules => "a list of unique island modules (ai_limits, servers, shelf)",
+            Widgets => "up to two rows of widget:width strings (3..=12), each row totaling at most 12",
+            IslandModules => "a list of unique island modules (servers, shelf, or <extension>/<widget>)",
         }
         .to_owned()
     }
@@ -279,31 +277,40 @@ impl Rule {
                         let Some(cards) = row.as_array() else {
                             return false;
                         };
+                        if cards.is_empty() || cards.len() > 4 {
+                            return false;
+                        }
                         let mut sum = 0;
                         for card in cards {
                             let Some((id, width)) = card.as_str().and_then(|s| s.rsplit_once(':'))
                             else {
                                 return false;
                             };
-                            if id.trim().is_empty()
-                                || !matches!(width, "3" | "4" | "6" | "8" | "9" | "12")
-                            {
+                            let Ok(cols) = width.parse::<usize>() else {
+                                return false;
+                            };
+                            if id.trim().is_empty() || !(3..=12).contains(&cols) {
                                 return false;
                             }
-                            sum += width.parse::<usize>().unwrap();
+                            sum += cols;
                         }
-                        sum == 12
+                        sum > 0 && sum <= 12
                     })
             }),
             IslandModules => item.as_array().is_some_and(|list| {
                 let mut seen = HashSet::new();
-                list.iter().all(|v| {
-                    v.as_str()
-                        .is_some_and(|s| super::ISLAND_MODULES.contains(&s) && seen.insert(s))
-                })
+                list.iter()
+                    .all(|v| v.as_str().is_some_and(|s| valid_island_module(s) && seen.insert(s)))
             }),
         }
     }
+}
+
+fn valid_island_module(s: &str) -> bool {
+    super::ISLAND_MODULES.contains(&s)
+        || s.split_once('/').is_some_and(|(ext, widget)| {
+            crate::extensions::valid_key(ext) && crate::extensions::valid_key(widget)
+        })
 }
 
 fn valid_https_url(text: &str) -> bool {

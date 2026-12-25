@@ -215,7 +215,7 @@ impl Launcher for Mac {
                     workspace.openURL(&url)
                 }
                 ("toggle", Some(app)) if app.isActive() => app.hide(),
-                ("toggle", app) => {
+                ("toggle" | "open", app) => {
                     // Opening the running copy, rather than just activating it, reopens windows.
                     let url = app
                         .as_ref()

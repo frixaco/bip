@@ -47,6 +47,7 @@ pub struct ExecSpec<'a> {
     pub args: &'a [String],
     pub env: &'a serde_json::Value,
     pub stdin: Option<&'a [u8]>,
+    pub until_stdout: Option<&'a str>,
     pub inherit_permissions: bool,
     pub timeout: Duration,
 }

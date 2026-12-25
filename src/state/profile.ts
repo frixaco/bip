@@ -3,6 +3,46 @@ import { Application } from "nsh/desktop";
 import { Bip, Extensions, type ExtensionInfo, type ResultRow } from "bip-native";
 import { applyTheme } from "./theme";
 
+export type ExtensionWidgetMeta = {
+  id: string;
+  title: string;
+  surfaces: string[];
+  launcherSpan: number;
+  islandSize: "half" | "full" | string;
+};
+
+export type ExtensionSettingMeta = {
+  key: string;
+  title: string;
+  kind: "bool" | "string" | "choice" | "secret" | string;
+  description?: string | null;
+  options?: string[];
+  placeholder?: string | null;
+  defaultValue?: unknown;
+  value?: unknown;
+  hasSecret?: boolean;
+};
+
+export type ExtensionVerifyResult = {
+  ok: boolean;
+  name?: string | null;
+  title?: string | null;
+  permissions: string[];
+  entries: number;
+  error?: string | null;
+};
+
+export type GuestExtension = ExtensionInfo & {
+  version?: string | null;
+  installed?: boolean;
+  source?: string;
+  canUpdate?: boolean;
+  widgets?: ExtensionWidgetMeta[];
+  settings?: ExtensionSettingMeta[];
+};
+
+export type ExtensionCardAction = { id: string; label: string; shortcut?: string };
+
 type Profile = {
   files: boolean;
   sites: Record<string, string>;
@@ -20,7 +60,7 @@ type Profile = {
   bindings: string[];
   sources: Record<string, string>;
   values: {
-    launcher?: { reopen_within?: string; widgets?: string[][]; widgets_hidden?: boolean; usage?: boolean };
+    launcher?: { reopen_within?: string; widgets?: string[][]; widgets_hidden?: boolean };
     files?: { roots?: string[]; hidden?: boolean; enter?: string };
     clipboard?: { keep?: string };
     switcher?: { enabled?: boolean; window_pictures?: boolean; hide_apps_without_windows?: string };
@@ -41,8 +81,18 @@ type Profile = {
       move_pointer?: boolean;
       pointer_interval?: string;
     };
-    island?: { enabled?: boolean; open_on?: string; agents?: boolean; media_keys?: boolean; haptics?: boolean; full_screen?: string; widgets?: string[] };
-    sounds?: { agents?: boolean };
+    island?: {
+      enabled?: boolean;
+      open_on?: string;
+      media_keys?: boolean;
+      haptics?: boolean;
+      full_screen?: string;
+      modules?: string[];
+      show_awake?: boolean;
+      show_servers?: boolean;
+      show_shelf?: boolean;
+      show_media_hud?: boolean;
+    };
     calculator?: { currency?: string };
     aliases?: Record<string, string>;
     hotkeys?: Record<string, string>;
@@ -55,13 +105,71 @@ type Profile = {
 };
 
 export const profile = signal<Profile>();
-export const guests = signal<ExtensionInfo[]>([]);
+export const guests = signal<GuestExtension[]>([]);
+export const cardActions = signal<Record<string, ExtensionCardAction[]>>({});
 export const fileRevision = signal(0);
 export const message = signal("");
 export const assignment = signal<ResultRow>();
 export const section = signal("");
 export const defaultWidgets = [["ai-usage/limits:8", "keep-awake:4"]];
 export const widgets = () => profile()?.values.launcher?.widgets ?? defaultWidgets;
+
+export function extensionWidgets(surface: "launcher" | "island"): Array<{
+  id: string;
+  title: string;
+  extensionName: string;
+  extensionTitle: string;
+  islandSize: "half" | "full";
+  launcherSpan: number;
+}> {
+  const out: Array<{
+    id: string;
+    title: string;
+    extensionName: string;
+    extensionTitle: string;
+    islandSize: "half" | "full";
+    launcherSpan: number;
+  }> = [];
+  const seen = new Set<string>();
+  for (const g of guests()) {
+    if (Array.isArray(g.widgets) && g.widgets.length > 0) {
+      for (const w of g.widgets) {
+        if (!w.surfaces.includes(surface)) continue;
+        const id = w.id.includes("/") ? w.id : `${g.name}/${w.id}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        out.push({
+          id,
+          title: w.title || g.title,
+          extensionName: g.name,
+          extensionTitle: g.title,
+          islandSize: w.islandSize === "full" ? "full" : "half",
+          launcherSpan: Number.isFinite(w.launcherSpan) && w.launcherSpan > 0 ? w.launcherSpan : 6,
+        });
+      }
+    }
+    const legacy = g[surface] ?? [];
+    for (const raw of legacy) {
+      const id = raw.includes("/") ? raw : `${g.name}/${raw}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({
+        id,
+        title: legacy.length === 1 ? g.title : `${g.title} · ${id.split("/")[1] ?? id}`,
+        extensionName: g.name,
+        extensionTitle: g.title,
+        islandSize: "half",
+        launcherSpan: 6,
+      });
+    }
+  }
+  return out;
+}
+
+export function islandWidgetMeta(id: string): { title: string; islandSize: "half" | "full" } | undefined {
+  const found = extensionWidgets("island").find(w => w.id === id);
+  return found ? { title: found.title, islandSize: found.islandSize } : undefined;
+}
 
 export type DisplayBounds = {
   origin: { x: number; y: number };
@@ -140,7 +248,9 @@ function update(load: () => Promise<unknown>) {
 
 export const refresh = (reason: string) => update(async () => {
   const state = await (reason === "start" ? Bip.start() : Bip.refresh(reason));
-  if (["start", "config", "extensions"].includes(reason)) guests.set((await Extensions.list()).filter(g => g.enabled));
+  if (["start", "config", "extensions"].includes(reason)) {
+    guests.set(((await Extensions.list()) as GuestExtension[]).filter(g => g.enabled));
+  }
   return state;
 });
 export const save = (group: string, key: string, value: string | number | boolean | string[] | string[][] | null) =>

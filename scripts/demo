@@ -46,7 +46,6 @@ cat > "$config_dir/config.toml" <<EOF
 [launcher]
 reopen_within = "30s"
 widgets = [["ai-usage/limits:6", "keep-awake:6"]]
-usage = false
 
 [files]
 enabled = true

@@ -3,7 +3,8 @@ set -eu
 
 # Keep Bip's pinned SDK separate from any global NSH installation.
 version=0.11.0
-sdk="$(dirname "$0")/../target/nsh-$version"
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+sdk="$repo_root/target/nsh-$version"
 if [ ! -x "$sdk/bin/nsh" ]; then
   if [ "$(uname -sm)" != 'Darwin arm64' ]; then
     echo 'Bip currently requires an Apple silicon Mac.' >&2
@@ -19,10 +20,11 @@ fi
 if [ "${1:-}" = run ]; then
   # Isolate local dev runs from the installed Bip app's config, socket, data,
   # launch agent, and closed-lid guard unless the caller overrides them.
-  dev_root="$(dirname "$0")/../target/dev-profile"
+  dev_root="$repo_root/target/dev-profile"
   mkdir -p "$dev_root/config" "$dev_root/data"
   export BIP_CONFIG_DIR="${BIP_CONFIG_DIR:-$dev_root/config}"
   export BIP_DATA_DIR="${BIP_DATA_DIR:-$dev_root/data}"
+  export BIP_BUNDLED_EXTENSIONS_DIR="${BIP_BUNDLED_EXTENSIONS_DIR:-$repo_root/extensions}"
   exec "$sdk/bin/nsh" "$@"
 fi
 if [ "${1:-}" = test ]; then
@@ -31,6 +33,7 @@ if [ "${1:-}" = test ]; then
   trap 'rm -rf "$profile"' EXIT
   export BIP_CONFIG_DIR="${BIP_CONFIG_DIR:-$profile/config}"
   export BIP_DATA_DIR="${BIP_DATA_DIR:-$profile/data}"
+  export BIP_BUNDLED_EXTENSIONS_DIR="${BIP_BUNDLED_EXTENSIONS_DIR:-$repo_root/extensions}"
   "$sdk/bin/nsh" "$@"
   exit
 fi

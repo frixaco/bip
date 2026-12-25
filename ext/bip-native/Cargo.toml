@@ -13,6 +13,7 @@ oxc = "=0.153.0"
 oxc_resolver = "=11.24.3"
 cap-std = "4"
 async-channel = "2.5"
+notify = "=9.0.0-rc.8"
 serde = { version = "1", features = ["derive"] }
 toml_edit = { version = "0.25", features = ["serde"] }
 bip-platform = { path = "../../crates/bip-platform" }

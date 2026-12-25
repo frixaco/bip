@@ -1,22 +1,12 @@
 import { Text, View } from "nsh";
 import { Bip } from "bip-native";
-import { guests, message, profile, refresh, save } from "../state/profile";
+import { extensionWidgets, guests, message, profile, refresh, save } from "../state/profile";
 import { Choices, Control, Option, Toggle } from "../ui/Controls";
 import { cardSurface } from "../ui/tokens";
 import { Accessibility } from "./Accessibility";
-import { WidgetPlacement } from "./Widgets";
-
-type ExtendedIslandValues = NonNullable<NonNullable<ReturnType<typeof profile>>["values"]["island"]> & {
-  modules?: string[];
-  show_awake?: boolean;
-  show_ai_limits?: boolean;
-  show_servers?: boolean;
-  show_shelf?: boolean;
-  show_media_hud?: boolean;
-};
 
 const values = () => profile()?.values;
-const islandValues = () => values()?.island as ExtendedIslandValues | undefined;
+const islandValues = () => values()?.island;
 const open = (id: string) => Bip.provider(id).catch(e => message.set(String(e)));
 
 const overridePath = (key: string) => {
@@ -24,37 +14,68 @@ const overridePath = (key: string) => {
   return src && src !== "config.toml" ? `~/.config/bip/${src}` : undefined;
 };
 
-const DEFAULT_MODULES = ["ai_limits", "servers", "shelf"] as const;
-const MODULE_LABELS: Record<string, { title: string; note: string }> = {
-  ai_limits: { title: "AI Limits", note: "Remaining quota rings for Codex and Antigravity." },
-  servers: { title: "Dev Servers", note: "Scrollable list of active local servers and processes." },
-  shelf: { title: "File Shelf", note: "Full-width drag-and-drop file tray." },
+const DEFAULT_MODULES = ["ai-usage/limits", "servers", "shelf"] as const;
+
+type IslandTileOption = {
+  id: string;
+  title: string;
+  note: string;
 };
 
+const BUILTIN_TILES: readonly IslandTileOption[] = [
+  { id: "servers", title: "Dev Servers", note: "Scrollable list of active local servers and processes." },
+  { id: "shelf", title: "File Shelf", note: "Full-width drag-and-drop file tray." },
+];
+
 export function IslandSettings() {
-  const moduleOrder = () => {
-    const configured = islandValues()?.modules ?? [];
-    const valid = new Set<string>(DEFAULT_MODULES);
+  const availableTiles = (): IslandTileOption[] => [
+    ...BUILTIN_TILES,
+    ...extensionWidgets("island").map(w => ({
+      id: w.id,
+      title: w.title,
+      note: w.islandSize === "full" ? "Extension · Full" : "Extension · Half",
+    })),
+  ];
+
+  const activeTiles = (): IslandTileOption[] => {
+    const available = availableTiles();
+    const byId = new Map(available.map(tile => [tile.id, tile]));
+    const configured = islandValues()?.modules ?? [...DEFAULT_MODULES];
     const seen = new Set<string>();
-    const ordered: string[] = [];
-    for (const mod of configured) {
-      if (valid.has(mod) && !seen.has(mod)) {
-        seen.add(mod);
-        ordered.push(mod);
-      }
+    const active: IslandTileOption[] = [];
+    for (const id of configured) {
+      if (seen.has(id)) continue;
+      if (id === "servers" && islandValues()?.show_servers === false) continue;
+      if (id === "shelf" && islandValues()?.show_shelf === false) continue;
+      const tile = byId.get(id);
+      if (!tile) continue;
+      seen.add(id);
+      active.push(tile);
     }
-    for (const mod of DEFAULT_MODULES) {
-      if (!seen.has(mod)) ordered.push(mod);
-    }
-    return ordered;
+    return active;
   };
 
-  function moveModule(index: number, delta: number) {
-    const order = [...moduleOrder()];
+  const inactiveTiles = (): IslandTileOption[] => {
+    const activeIds = new Set(activeTiles().map(tile => tile.id));
+    return availableTiles().filter(tile => !activeIds.has(tile.id));
+  };
+
+  function moveTile(index: number, delta: number) {
+    const order = activeTiles().map(tile => tile.id);
     const nextIndex = index + delta;
     if (index < 0 || index >= order.length || nextIndex < 0 || nextIndex >= order.length) return;
     [order[index], order[nextIndex]] = [order[nextIndex], order[index]];
     void save("island", "modules", order);
+  }
+
+  function toggleTile(id: string, enabled: boolean) {
+    const current = activeTiles().map(tile => tile.id);
+    const next = enabled
+      ? (current.includes(id) ? current : [...current, id])
+      : current.filter(item => item !== id);
+    if (id === "servers") void save("island", "show_servers", enabled);
+    if (id === "shelf") void save("island", "show_shelf", enabled);
+    void save("island", "modules", next);
   }
 
   return (
@@ -88,7 +109,7 @@ export function IslandSettings() {
             set={v => save("island", "haptics", v)}
           />
         </Option>
-        <Option title="Full-screen apps" configPath={overridePath("island.full_screen")}>
+        <Option title="Full-screen apps" configPath={overridePath("island.full_screen")} last>
           <Choices
             id="fullscreen"
             options={{ hide: "Hide", show: "Show" }}
@@ -99,7 +120,7 @@ export function IslandSettings() {
       </View>
 
       <View class="gap-1.5">
-        <Text class="px-1 text-[11px] font-medium text-muted-foreground">Modules</Text>
+        <Text class="px-1 text-[11px] font-medium text-muted-foreground">Indicators</Text>
         <View class={`${cardSurface} px-4 py-1`}>
           <Option
             title="Keep Awake pill"
@@ -114,45 +135,10 @@ export function IslandSettings() {
             />
           </Option>
           <Option
-            title="AI limits tile"
-            note="Show remaining Codex and Antigravity quota in the expanded island."
-            configPath={overridePath("island.show_ai_limits")}
-          >
-            <Toggle
-              id="island-show-ai-limits"
-              label="AI limits tile"
-              checked={islandValues()?.show_ai_limits !== false}
-              set={v => save("island", "show_ai_limits", v)}
-            />
-          </Option>
-          <Option
-            title="Dev servers tile"
-            note="Show running local dev servers and processes."
-            configPath={overridePath("island.show_servers")}
-          >
-            <Toggle
-              id="island-show-servers"
-              label="Dev servers tile"
-              checked={islandValues()?.show_servers !== false}
-              set={v => save("island", "show_servers", v)}
-            />
-          </Option>
-          <Option
-            title="File shelf"
-            note="Show the drag-and-drop file tray at the bottom of the island."
-            configPath={overridePath("island.show_shelf")}
-          >
-            <Toggle
-              id="island-show-shelf"
-              label="File shelf"
-              checked={islandValues()?.show_shelf !== false}
-              set={v => save("island", "show_shelf", v)}
-            />
-          </Option>
-          <Option
             title="Volume & brightness HUD"
             note="Show transient level feedback in the island."
             configPath={overridePath("island.show_media_hud")}
+            last
           >
             <Toggle
               id="island-show-media-hud"
@@ -165,28 +151,47 @@ export function IslandSettings() {
       </View>
 
       <View class="gap-1.5">
-        <Text class="px-1 text-[11px] font-medium text-muted-foreground">Module Order</Text>
+        <Text class="px-1 text-[11px] font-medium text-muted-foreground">Tiles</Text>
         <View class={`${cardSurface} px-4 py-1`}>
-          <Each of={moduleOrder()} key={mod => mod}>
-            {(mod, index) => (
+          <Each of={activeTiles()} key={tile => tile.id}>
+            {(tile, index) => (
               <Option
-                title={MODULE_LABELS[mod()]?.title ?? mod()}
-                note={MODULE_LABELS[mod()]?.note}
+                title={tile().title}
+                note={tile().note}
                 configPath={index() === 0 ? overridePath("island.modules") : undefined}
+                last={inactiveTiles().length === 0 && index() === activeTiles().length - 1}
               >
                 <Control
-                  id={`island-module-up-${mod()}`}
+                  id={`island-tile-up-${tile().id}`}
                   label="↑"
-                  subject={`Move ${MODULE_LABELS[mod()]?.title ?? mod()} up`}
+                  subject={`Move ${tile().title} up`}
                   disabled={index() === 0}
-                  press={() => moveModule(index(), -1)}
+                  press={() => moveTile(index(), -1)}
                 />
                 <Control
-                  id={`island-module-down-${mod()}`}
+                  id={`island-tile-down-${tile().id}`}
                   label="↓"
-                  subject={`Move ${MODULE_LABELS[mod()]?.title ?? mod()} down`}
-                  disabled={index() === moduleOrder().length - 1}
-                  press={() => moveModule(index(), 1)}
+                  subject={`Move ${tile().title} down`}
+                  disabled={index() === activeTiles().length - 1}
+                  press={() => moveTile(index(), 1)}
+                />
+                <Toggle
+                  id={`island-tile-toggle-${tile().id}`}
+                  label={tile().title}
+                  checked
+                  set={v => toggleTile(tile().id, v)}
+                />
+              </Option>
+            )}
+          </Each>
+          <Each of={inactiveTiles()} key={tile => tile.id}>
+            {(tile, index) => (
+              <Option title={tile().title} note={tile().note} last={index() === inactiveTiles().length - 1}>
+                <Toggle
+                  id={`island-tile-toggle-${tile().id}`}
+                  label={tile().title}
+                  checked={false}
+                  set={v => toggleTile(tile().id, v)}
                 />
               </Option>
             )}
@@ -205,6 +210,7 @@ export function IslandSettings() {
                 ? "Show levels when the island is visible."
                 : "Requires full Accessibility access.")}
           configPath={overridePath("island.media_keys")}
+          last
         >
           <If when={profile()?.mediaKeyError}>
             <Control id="media-retry" label="Check Again" press={() => refresh("accessibility")} />
@@ -216,23 +222,6 @@ export function IslandSettings() {
             set={v => save("island", "media_keys", v)}
           />
         </Option>
-        <Option title="Amp threads" note="Read active threads from the local Amp CLI." configPath={overridePath("island.agents")}>
-          <Toggle
-            id="agents"
-            label="Amp threads"
-            checked={!!islandValues()?.agents}
-            set={v => save("island", "agents", v)}
-          />
-        </Option>
-        <Option title="Agent sounds" configPath={overridePath("sounds.agents")}>
-          <Toggle
-            id="sounds"
-            label="Agent sounds"
-            checked={values()?.sounds?.agents !== false}
-            set={v => save("sounds", "agents", v)}
-          />
-        </Option>
-        <WidgetPlacement surface="island" />
       </View>
 
       <If when={profile()?.needsAccessibility}>
@@ -286,7 +275,7 @@ export function Switcher() {
             set={v => save("switcher", "window_pictures", v)}
           />
         </Option>
-        <Option title="Hide apps without windows" configPath={overridePath("switcher.hide_apps_without_windows")}>
+        <Option title="Hide apps without windows" configPath={overridePath("switcher.hide_apps_without_windows")} last>
           <Choices
             id="switcher-hide"
             options={{ all: "All", finder: "Finder", none: "None" }}
@@ -308,8 +297,12 @@ export function Switcher() {
           <Text class="px-1 text-[11px] font-medium text-muted-foreground">Extension Window Access</Text>
           <View class={`${cardSurface} px-4 py-1`}>
             <Each of={guests()} key={g => g.name}>
-              {guest => (
-                <Option title={guest().title} note="Allow this extension to read window titles and focus windows.">
+              {(guest, index) => (
+                <Option
+                  title={guest().title}
+                  note="Allow this extension to read window titles and focus windows."
+                  last={index() === guests().length - 1}
+                >
                   <Toggle
                     id={`windows-${guest().name}`}
                     label={`Window access for ${guest().title}`}

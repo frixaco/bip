@@ -41,8 +41,7 @@ pub enum Event {
 /// Start background kernel services and attach the Unix socket to `api::dispatch`.
 pub fn start_services<P: Platform>(k: &'static Kernel<P>) -> Result<(), String> {
     k.start_listener(move |req| dispatch(k, req))?;
-    k.power.start(k)?;
-    island::configure_agents(k)
+    k.power.start(k)
 }
 
 #[derive(Deserialize)]
@@ -89,8 +88,6 @@ enum Request {
     IslandContext { bounds: [f64; 4] },
     #[serde(rename = "island.haptic")]
     IslandHaptic { opening: bool },
-    #[serde(rename = "island.agent.open")]
-    OpenAgent { id: String },
     #[serde(rename = "audio")]
     Audio {
         action: String,
@@ -211,7 +208,6 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
             }
             Request::IslandContext { bounds } => return island::context(k, bounds),
             Request::IslandHaptic { opening } => island::haptic(k, opening),
-            Request::OpenAgent { id } => island::open_agent(k, &id)?,
             Request::Run { id, args } => {
                 let catalog = k.catalog.read().map_err(|_| "Catalog unavailable")?;
                 k.emit(command_event(&id, &args, |key| catalog.find(key))?);

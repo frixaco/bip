@@ -2,13 +2,11 @@ import { Scroll, Text, View, cleanup, computed, keymap, resource, signal, type J
 import { Button } from "nsh/base";
 import { Menu, revealPath } from "nsh/desktop";
 import { Bip, ExtensionSurface, FileDragSource } from "bip-native";
-import { limitStatus, resetTime, type Limit } from "../state/limits";
-import { poll, type SharedFeed } from "../state/media";
+import { poll } from "../state/media";
 import { power, runPower } from "../state/power";
-import { profile } from "../state/profile";
-import { Icon, IconButton, Ring, type IconName } from "../ui";
+import { extensionWidgets } from "../state/profile";
+import { Icon, IconButton, type IconName } from "../ui";
 
-export type Provider = { id: string; name: string; limits: SharedFeed<Limit[]>; reset: () => boolean };
 export type Activity = {
   id: string;
   title: string;
@@ -17,12 +15,12 @@ export type Activity = {
   finished: boolean;
   agent?: "working" | "waiting" | "finished";
 };
-export type IslandModuleId = "ai_limits" | "servers" | "shelf";
+export type IslandTileSpec = { id: string; size: "half" | "full" };
 
 type Server = { id: string; name: string; pid: number; port: number | null; url: string | null };
 type FileRef = { id: number; name: string; path: string; available: boolean };
 
-export const DEFAULT_MODULES: readonly IslandModuleId[] = ["ai_limits", "servers", "shelf"];
+export const DEFAULT_MODULES = ["ai-usage/limits", "servers", "shelf"] as const;
 export const feedback = "focus-visible:bg-on-blackout/15 active:opacity-75";
 export const label = "text-on-blackout text-[12px] line-clamp-1";
 const tileSurface = "bg-island-tile border border-island-border rounded-[16px]";
@@ -30,7 +28,6 @@ const tileHeading = "text-[11px] font-medium text-on-blackout/45 line-clamp-1";
 const warningText = "text-destructive text-[11px] line-clamp-2";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "heic", "heif", "avif", "bmp"]);
-const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
 export function activityStatus(item: Activity) {
   if (item.agent === "waiting") return "Needs approval";
@@ -39,168 +36,64 @@ export function activityStatus(item: Activity) {
   return item.progress === null ? "Active" : `${Math.round(100 * item.progress)}%`;
 }
 
-export function remainingPercent(limit: Limit): number {
-  const value = 100 - limit.used;
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(100, Math.round(value)));
-}
-
-function windowName(name: string): string {
-  const token = name.match(/(?:^| )(\d+[mhd])$/i)?.[1] ?? name.trim();
-  if (token.toLowerCase() === "7d" || token.toLowerCase() === "weekly") return "Weekly";
-  return token;
-}
-
-function formatReset(reset: number | null): string {
-  if (reset === null) return "Not started";
-  const now = Date.now();
-  const diffMs = reset * 1000 - now;
-  if (diffMs <= 0) return "Resetting";
-  if (diffMs < 60_000) return "Resets <1m";
-  if (diffMs < 3_600_000) return `Resets in ${Math.ceil(diffMs / 60_000)}m`;
-  if (diffMs < 24 * 3_600_000) {
-    const totalMinutes = Math.round(diffMs / 60_000);
-    const hours = Math.floor(totalMinutes / 60);
-    const minutes = totalMinutes % 60;
-    const span = minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
-    return `Resets in ${span}`;
-  }
-  const date = new Date(reset * 1000);
-  if (diffMs < 7 * 24 * 3_600_000) {
-    return `Resets ${SHORT_DAYS[date.getDay()]}`;
-  }
-  return `Resets ${resetTime(reset)}`;
-}
-
 function fileIcon(name: string): IconName {
   const dot = name.lastIndexOf(".");
   if (dot > 0 && IMAGE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase())) return "image";
   return "file";
 }
 
+function extensionTileSize(
+  extensions: ReadonlyMap<string, "half" | "full"> | readonly string[] | undefined,
+  id: string,
+): "half" | "full" | undefined {
+  if (!extensions) return undefined;
+  if (Array.isArray(extensions)) {
+    return extensions.includes(id) ? "half" : undefined;
+  }
+  const size = (extensions as ReadonlyMap<string, "half" | "full">).get(id);
+  return size === undefined ? undefined : size === "full" ? "full" : "half";
+}
+
 export function layoutRows(
   modules: readonly string[],
-  visible: Record<IslandModuleId, boolean>,
-): IslandModuleId[][] {
-  const seen = new Set<IslandModuleId>();
-  const active: IslandModuleId[] = [];
+  visible: {
+    servers: boolean;
+    shelf: boolean;
+    extensions?: ReadonlyMap<string, "half" | "full"> | readonly string[];
+  },
+): string[][] {
+  const seen = new Set<string>();
+  const active: IslandTileSpec[] = [];
   for (const id of modules) {
-    if ((id === "ai_limits" || id === "servers" || id === "shelf") && visible[id] && !seen.has(id)) {
+    if (seen.has(id)) continue;
+    if (id === "servers") {
+      if (!visible.servers) continue;
       seen.add(id);
-      active.push(id);
+      active.push({ id, size: "half" });
+    } else if (id === "shelf") {
+      if (!visible.shelf) continue;
+      seen.add(id);
+      active.push({ id, size: "full" });
+    } else if (id.includes("/")) {
+      const size = extensionTileSize(visible.extensions, id);
+      if (!size) continue;
+      seen.add(id);
+      active.push({ id, size });
     }
   }
-  const rows: IslandModuleId[][] = [];
-  for (const id of active) {
+  const rows: string[][] = [];
+  let lastHalf = false;
+  for (const tile of active) {
     const last = rows[rows.length - 1];
-    if (id !== "shelf" && last && last.length === 1 && last[0] !== "shelf") {
-      last.push(id);
+    if (tile.size === "half" && last && last.length === 1 && lastHalf) {
+      last.push(tile.id);
+      lastHalf = false;
     } else {
-      rows.push([id]);
+      rows.push([tile.id]);
+      lastHalf = tile.size === "half";
     }
   }
   return rows;
-}
-
-function AiLimitsTile(p: {
-  providers: Provider[];
-  usageEnabled: () => boolean;
-  limitWarning: number;
-  settings: () => void;
-  perform: (action: Promise<unknown>) => void;
-}) {
-  const lowThreshold = () => Math.max(40, 100 - p.limitWarning);
-  return (
-    <View testID="island-tile-ai-limits" class={`flex-1 min-w-0 h-[164px] p-3.5 gap-2.5 ${tileSurface}`}>
-      <Text class={tileHeading}>AI Limits Remaining</Text>
-      <If
-        when={p.usageEnabled()}
-        else={
-          <Button
-            testID="island-enable-limits"
-            accessibilityLabel="Enable AI limits in Settings"
-            onPress={p.settings}
-            class={`flex-1 rounded-[10px] items-center justify-center gap-1 px-3 hover:bg-on-blackout/5 ${feedback}`}
-          >
-            <Text class="text-[12px] font-medium text-on-blackout/80">Codex · Antigravity</Text>
-            <Text class="text-[11px] text-on-blackout/45">Enable in Settings</Text>
-          </Button>
-        }
-      >
-        <View class="flex-1 justify-center gap-3">
-          <Each of={p.providers} key={entry => entry.id}>
-            {entry => {
-              const limits = () => entry().limits() ?? [];
-              const primary = () => limits()[0];
-              const secondary = () => limits()[1];
-              const hasData = () => limits().length > 0;
-              const rem = () => (primary() ? remainingPercent(primary()!) : 0);
-              const isLow = () =>
-                !!primary() && (primary()!.used >= p.limitWarning || rem() <= lowThreshold());
-              const subtitle = () => {
-                if (primary()) {
-                  const base = formatReset(primary()!.reset);
-                  if (secondary()?.reset) {
-                    const secDate = new Date(secondary()!.reset! * 1000);
-                    return `${base} · ${SHORT_DAYS[secDate.getDay()]}`;
-                  }
-                  return base;
-                }
-                if (entry().limits.loading()) return "Checking…";
-                if (entry().limits.error()) return limitStatus(entry().limits.error());
-                return "Unavailable";
-              };
-              const rightLabel = () => {
-                if (secondary()) {
-                  return `${remainingPercent(secondary()!)}% ${windowName(secondary()!.name).toLowerCase()}`;
-                }
-                if (primary()) return windowName(primary()!.name);
-                return "";
-              };
-              return (
-                <Button
-                  testID={`island-${entry().id}`}
-                  accessibilityLabel={
-                    hasData()
-                      ? `${entry().name}: ${rem()}% remaining. ${subtitle()}`
-                      : `${entry().name}: ${subtitle()}`
-                  }
-                  onPress={() => p.perform(Bip.provider(entry().id))}
-                  class={`flex-row items-center gap-3 rounded-[10px] px-1.5 py-1 hover:bg-on-blackout/5 ${feedback}`}
-                >
-                  <Ring
-                    testID={`island-ring-${entry().id}`}
-                    percent={hasData() ? rem() : 0}
-                    size={38}
-                    strokeWidth={3}
-                    tone={!hasData() ? "muted" : isLow() ? "primary" : "on-blackout"}
-                    trackTone="island-border"
-                    label={hasData() ? `${rem()}%` : entry().limits.loading() ? "…" : "—"}
-                    accessibilityLabel={hasData() ? `${entry().name} ${rem()}% remaining` : entry().name}
-                  />
-                  <View class="flex-1 min-w-0 gap-0.5">
-                    <View class="flex-row items-center justify-between gap-2">
-                      <Text class="text-[13px] font-medium text-on-blackout line-clamp-1">
-                        {entry().name}
-                      </Text>
-                      <If when={rightLabel()}>
-                        {text => (
-                          <Text class="text-[11px] text-on-blackout/55 tabular-nums line-clamp-1">
-                            {text()}
-                          </Text>
-                        )}
-                      </If>
-                    </View>
-                    <Text class="text-[11px] text-on-blackout/45 line-clamp-1">{subtitle()}</Text>
-                  </View>
-                </Button>
-              );
-            }}
-          </Each>
-        </View>
-      </If>
-    </View>
-  );
 }
 
 function ServersTile(p: {
@@ -214,7 +107,8 @@ function ServersTile(p: {
 }) {
   const count = () => p.servers()?.length ?? 0;
   return (
-    <View testID="island-tile-servers" class={`flex-1 min-w-0 h-[164px] p-3.5 gap-2 ${tileSurface}`}>
+    <View testID="island-tile-servers" class={`flex-1 min-w-0 h-[164px] overflow-hidden ${tileSurface}`}>
+      <View class="flex-1 p-3.5 gap-2">
       <View class="flex-row items-center justify-between gap-2">
         <Text class={tileHeading}>Servers</Text>
         <If when={count() > 0}>
@@ -291,6 +185,7 @@ function ServersTile(p: {
           </Each>
         </Scroll>
       </If>
+      </View>
     </View>
   );
 }
@@ -465,25 +360,20 @@ export function Expanded(p: {
   revision: number;
   items: Activity[];
   message: string;
-  usageEnabled: () => boolean;
   close: () => void;
   settings: () => void;
-  providers: Provider[];
   hud?: JSX.Element;
   perform: (action: Promise<unknown>) => void;
   modules?: readonly string[];
   showAwake?: boolean;
-  showAiLimits?: boolean;
   showServers?: boolean;
   showShelf?: boolean;
-  limitWarning?: number;
   dragOver?: boolean;
   notchWidth?: number;
   topBarHeight?: number;
   onCopyStack?: (count: number) => void;
 }) {
   const showAwake = () => p.showAwake !== false;
-  const showAiLimits = () => p.showAiLimits !== false;
   const showServers = () => p.showServers !== false;
   const showShelf = () => p.showShelf !== false;
 
@@ -497,12 +387,19 @@ export function Expanded(p: {
     () => Bip.request({ method: "shelf.list" }) as Promise<FileRef[]>,
   );
 
-  const transientItems = computed(() => p.items.filter(item => !item.agent));
+  const transientItems = computed(() => p.items);
+  const extSizes = computed(() => {
+    const map = new Map<string, "half" | "full">();
+    for (const w of extensionWidgets("island")) {
+      map.set(w.id, w.islandSize);
+    }
+    return map;
+  });
   const rows = computed(() =>
     layoutRows(p.modules ?? DEFAULT_MODULES, {
-      ai_limits: showAiLimits(),
       servers: showServers(),
       shelf: showShelf(),
+      extensions: extSizes(),
     }),
   );
 
@@ -550,45 +447,48 @@ export function Expanded(p: {
     p.perform(Promise.all(files.map(f => Bip.request({ method: "shelf.remove", id: f.id }))));
   }
 
-  function renderTile(id: IslandModuleId) {
-    switch (id) {
-      case "ai_limits":
-        return (
-          <AiLimitsTile
-            providers={p.providers}
-            usageEnabled={p.usageEnabled}
-            limitWarning={p.limitWarning ?? 80}
-            settings={openSettings}
-            perform={p.perform}
-          />
-        );
-      case "servers":
-        return (
-          <ServersTile
-            servers={servers}
-            loading={servers.loading}
-            error={servers.error}
-            open={serverId => p.perform(Bip.request({ method: "servers.open", id: serverId }))}
-            copyUrl={url => p.perform(Bip.write(url, false))}
-            stop={stopServer}
-            perform={p.perform}
-          />
-        );
-      case "shelf":
-        return (
-          <ShelfTile
-            files={shelf}
-            dragOver={!!p.dragOver}
-            reveal={path => p.perform(revealPath(path))}
-            remove={fileId => p.perform(Bip.request({ method: "shelf.remove", id: fileId }))}
-            copyOne={fileId => p.perform(Bip.request({ method: "shelf.copy", id: fileId }))}
-            copyPath={path => p.perform(Bip.write(path, false))}
-            dragAll={dragAllFiles}
-            clearAll={clearShelf}
-            perform={p.perform}
-          />
-        );
+  function renderTile(id: string) {
+    if (id === "servers") {
+      return (
+        <ServersTile
+          servers={servers}
+          loading={servers.loading}
+          error={servers.error}
+          open={serverId => p.perform(Bip.request({ method: "servers.open", id: serverId }))}
+          copyUrl={url => p.perform(Bip.write(url, false))}
+          stop={stopServer}
+          perform={p.perform}
+        />
+      );
     }
+    if (id === "shelf") {
+      return (
+        <ShelfTile
+          files={shelf}
+          dragOver={!!p.dragOver}
+          reveal={path => p.perform(revealPath(path))}
+          remove={fileId => p.perform(Bip.request({ method: "shelf.remove", id: fileId }))}
+          copyOne={fileId => p.perform(Bip.request({ method: "shelf.copy", id: fileId }))}
+          copyPath={path => p.perform(Bip.write(path, false))}
+          dragAll={dragAllFiles}
+          clearAll={clearShelf}
+          perform={p.perform}
+        />
+      );
+    }
+    const size = extSizes().get(id) ?? "half";
+    if (size === "full") {
+      return (
+        <View testID={`island-tile-${id}`} class={`flex-1 min-w-0 w-full min-h-[76px] overflow-hidden ${tileSurface}`}>
+          <ExtensionSurface command={`island:${id}`} class="flex-1" />
+        </View>
+      );
+    }
+    return (
+      <View testID={`island-tile-${id}`} class={`flex-1 min-w-0 h-[164px] overflow-hidden ${tileSurface}`}>
+        <ExtensionSurface command={`island:${id}`} class="flex-1" />
+      </View>
+    );
   }
 
   return (
@@ -671,27 +571,15 @@ export function Expanded(p: {
         )}
       </Each>
 
-      <If when={rows().length === 0 && (profile()?.values.island?.widgets ?? []).length === 0}>
+      <If when={rows().length === 0}>
         <Button
           testID="island-empty-modules"
-          accessibilityLabel="No modules enabled, open Island settings"
+          accessibilityLabel="No tiles enabled, open Island settings"
           onPress={openSettings}
           class={`h-11 w-full rounded-[14px] bg-island-tile border border-island-border items-center justify-center hover:bg-on-blackout/10 ${feedback}`}
         >
-          <Text class="text-[12px] text-on-blackout/55">No modules enabled · Open Settings</Text>
+          <Text class="text-[12px] text-on-blackout/55">No tiles enabled · Open Settings</Text>
         </Button>
-      </If>
-
-      <If when={(profile()?.values.island?.widgets ?? []).length > 0}>
-        <View class="gap-2">
-          <Each of={profile()?.values.island?.widgets ?? []}>
-            {id => (
-              <View class="h-14 rounded-[14px] bg-island-tile border border-island-border overflow-hidden">
-                <ExtensionSurface command={`island:${id()}`} class="flex-1" />
-              </View>
-            )}
-          </Each>
-        </View>
       </If>
 
       <If when={String(p.message || servers.error() || shelf.error() || "")}>

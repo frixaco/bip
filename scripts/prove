@@ -49,9 +49,41 @@ slug_re = re.compile(r"^[a-z0-9_-]{1,64}$")
 interval_re = re.compile(r"^([0-9]+)([smh])$")
 import_re = re.compile(r"""(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]""")
 dyn_import_re = re.compile(r"\bimport\s*\(")
+hex_color_re = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 
 expected = ["ai-usage", "amp"]
-allowed_manifest_keys = {"name", "title", "api", "command", "widget", "search", "background", "access"}
+allowed_manifest_keys = {
+    "name",
+    "title",
+    "version",
+    "api",
+    "default_enabled",
+    "command",
+    "widget",
+    "search",
+    "background",
+    "setting",
+    "access",
+}
+allowed_widget_keys = {
+    "id",
+    "title",
+    "entry",
+    "launcher_entry",
+    "island_entry",
+    "surfaces",
+    "launcher_span",
+    "island_size",
+}
+allowed_setting_keys = {
+    "key",
+    "title",
+    "type",
+    "description",
+    "default",
+    "options",
+    "placeholder",
+}
 allowed_access_keys = {"exec", "net", "secrets", "clipboard", "inherit_permissions"}
 
 def valid_rel(path, suffix):
@@ -59,6 +91,19 @@ def valid_rel(path, suffix):
         return False
     parts = path.split("/")
     return all(part not in ("", ".", "..") for part in parts)
+
+def resolve_local_import(ext_dir, importer_rel, spec):
+    if not spec.startswith("./"):
+        return None
+    base_dir = os.path.dirname(os.path.join(ext_dir, importer_rel))
+    src_root = os.path.realpath(os.path.join(ext_dir, "src"))
+    raw_target = os.path.normpath(os.path.join(base_dir, spec))
+    candidates = [raw_target] if raw_target.endswith((".ts", ".tsx")) else [f"{raw_target}.ts", f"{raw_target}.tsx"]
+    for cand in candidates:
+        real = os.path.realpath(cand)
+        if os.path.isfile(real) and (real == src_root or real.startswith(src_root + os.sep)):
+            return os.path.relpath(real, ext_dir).replace(os.sep, "/")
+    return None
 
 for name in expected:
     ext_dir = os.path.join(repo, "extensions", name)
@@ -77,11 +122,14 @@ for name in expected:
         raise SystemExit(f"{name}: empty title")
     if data.get("api") != "1":
         raise SystemExit(f"{name}: expected api = '1', got {data.get('api')!r}")
+    if "default_enabled" in data and not isinstance(data["default_enabled"], bool):
+        raise SystemExit(f"{name}: default_enabled must be bool")
 
     commands = data.get("command", [])
     widgets = data.get("widget", [])
     search = data.get("search")
     background = data.get("background", [])
+    settings = data.get("setting", [])
     if not (commands or widgets or search or background):
         raise SystemExit(f"{name}: manifest declares no entries")
 
@@ -100,14 +148,41 @@ for name in expected:
 
     widget_ids = set()
     for w in widgets:
-        if set(w.keys()) != {"id", "entry", "surfaces"}:
-            raise SystemExit(f"{name}: invalid widget fields {sorted(w.keys())}")
-        if not slug_re.match(w["id"]) or w["id"] in widget_ids or not valid_rel(w["entry"], ".tsx"):
-            raise SystemExit(f"{name}: invalid widget: {w}")
-        if not w["surfaces"] or any(s not in ("launcher", "island") for s in w["surfaces"]):
-            raise SystemExit(f"{name}: invalid widget surfaces: {w['surfaces']}")
+        w_keys = set(w.keys())
+        if not {"id", "surfaces"}.issubset(w_keys) or (w_keys - allowed_widget_keys):
+            raise SystemExit(f"{name}: invalid widget fields {sorted(w_keys)}")
+        if not isinstance(w["id"], str) or not slug_re.match(w["id"]) or w["id"] in widget_ids:
+            raise SystemExit(f"{name}: invalid widget id: {w}")
+        if "title" in w and (not isinstance(w["title"], str) or not w["title"].strip()):
+            raise SystemExit(f"{name}: invalid widget title: {w}")
+        if "launcher_span" in w:
+            span = w["launcher_span"]
+            if isinstance(span, bool) or span not in (3, 4, 6, 8, 9, 12):
+                raise SystemExit(f"{name}: invalid widget launcher_span: {span!r}")
+        if "island_size" in w and w["island_size"] not in ("half", "full"):
+            raise SystemExit(f"{name}: invalid widget island_size: {w['island_size']!r}")
+        for field in ("entry", "launcher_entry", "island_entry"):
+            if field in w and not valid_rel(w[field], ".tsx"):
+                raise SystemExit(f"{name}: invalid widget {field}: {w[field]!r}")
+        surfaces = w["surfaces"]
+        if (
+            not isinstance(surfaces, list)
+            or not surfaces
+            or len(set(surfaces)) != len(surfaces)
+            or any(s not in ("launcher", "island") for s in surfaces)
+        ):
+            raise SystemExit(f"{name}: invalid widget surfaces: {surfaces!r}")
+        for surface in surfaces:
+            resolved = w.get(f"{surface}_entry") or w.get("entry")
+            if not valid_rel(resolved, ".tsx"):
+                raise SystemExit(f"{name}: widget {w['id']} missing valid .tsx entry for surface {surface!r}")
+            entries.append(resolved)
         widget_ids.add(w["id"])
-        entries.append(w["entry"])
+
+    if search is not None:
+        if not isinstance(search, dict) or set(search.keys()) != {"entry"} or not valid_rel(search["entry"], ".ts"):
+            raise SystemExit(f"{name}: invalid search provider: {search}")
+        entries.append(search["entry"])
 
     for bg in background:
         if set(bg.keys()) != {"entry", "every"} or not valid_rel(bg["entry"], ".ts"):
@@ -131,20 +206,68 @@ for name in expected:
     if access.get("inherit_permissions") and not exec_list:
         raise SystemExit(f"{name}: inherit_permissions requires exec")
 
-    for rel in sorted(set(entries)):
+    setting_keys = set()
+    for s in settings:
+        s_keys = set(s.keys())
+        if not {"key", "title", "type"}.issubset(s_keys) or (s_keys - allowed_setting_keys):
+            raise SystemExit(f"{name}: invalid setting fields {sorted(s_keys)}")
+        if not isinstance(s["key"], str) or not slug_re.match(s["key"]) or s["key"] in setting_keys:
+            raise SystemExit(f"{name}: invalid setting key: {s['key']!r}")
+        if not isinstance(s["title"], str) or not s["title"].strip():
+            raise SystemExit(f"{name}: invalid setting title: {s}")
+        kind = s["type"]
+        if kind not in ("bool", "string", "choice", "secret"):
+            raise SystemExit(f"{name}: invalid setting type: {kind!r}")
+        for opt_text in ("description", "placeholder"):
+            if opt_text in s and not isinstance(s[opt_text], str):
+                raise SystemExit(f"{name}: setting {s['key']} {opt_text} must be string")
+        if kind == "choice":
+            opts = s.get("options")
+            if not isinstance(opts, list) or not opts or any(not isinstance(o, str) or not o.strip() for o in opts):
+                raise SystemExit(f"{name}: choice setting {s['key']} requires non-empty options")
+            if "default" in s and s["default"] not in opts:
+                raise SystemExit(f"{name}: choice setting {s['key']} default not in options")
+        elif kind == "secret":
+            if access.get("secrets") is not True:
+                raise SystemExit(f"{name}: secret setting {s['key']} requires [access].secrets = true")
+            if "default" in s:
+                raise SystemExit(f"{name}: secret setting {s['key']} must not declare a default")
+        elif kind == "bool":
+            if "default" in s and not isinstance(s["default"], bool):
+                raise SystemExit(f"{name}: bool setting {s['key']} default must be bool")
+        elif kind == "string":
+            if "default" in s and not isinstance(s["default"], str):
+                raise SystemExit(f"{name}: string setting {s['key']} default must be string")
+        setting_keys.add(s["key"])
+
+    # Walk all reachable files from manifest entries and also inspect every .ts/.tsx under src/.
+    queue = list(sorted(set(entries)))
+    visited = set()
+    while queue:
+        rel = queue.pop(0)
+        if rel in visited:
+            continue
         full = os.path.join(ext_dir, rel)
         if not os.path.isfile(full):
             raise SystemExit(f"{name}: missing entry file {rel}")
+        visited.add(rel)
         with open(full, "r", encoding="utf-8") as f:
             src = f.read()
         if dyn_import_re.search(src):
             raise SystemExit(f"{name}/{rel}: dynamic import() is disallowed")
-        imports = import_re.findall(src)
-        bad_imports = [imp for imp in imports if imp != "@bip/api"]
-        if bad_imports:
-            raise SystemExit(f"{name}/{rel}: extensions may import ONLY @bip/api, found {bad_imports}")
+        hex_match = hex_color_re.search(src)
+        if hex_match:
+            raise SystemExit(f"{name}/{rel}: raw hex color {hex_match.group(0)!r} is disallowed; use @bip/api theme tokens")
+        for imp in import_re.findall(src):
+            if imp == "@bip/api":
+                continue
+            target_rel = resolve_local_import(ext_dir, rel, imp)
+            if target_rel is None:
+                raise SystemExit(f"{name}/{rel}: disallowed import {imp!r} (only @bip/api and local ./ modules within src/ are allowed)")
+            if target_rel not in visited:
+                queue.append(target_rel)
 
-print("Validated first-party extensions: ai-usage, amp (manifests + @bip/api-only imports)")
+print("Validated first-party extensions: ai-usage, amp (manifests, widgets, settings, reachable src/ imports & zero raw hex)")
 PY
 }
 

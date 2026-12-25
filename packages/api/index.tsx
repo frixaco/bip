@@ -1,23 +1,74 @@
-import { host, signal, type HostValue } from "nsh";
+import { Canvas, Text, View, host, signal, token, type HostValue } from "nsh";
 
-export { Canvas, Image, List, Scroll, Text, View, cleanup, computed, effect, mount, signal, token } from "nsh";
+export {
+  Canvas,
+  Image,
+  List,
+  Scroll,
+  Text,
+  View,
+  cleanup,
+  computed,
+  effect,
+  mount,
+  signal,
+  token,
+  type HostValue,
+} from "nsh";
 export { Button, Input, Slider, Switch } from "nsh/base";
+
+/** Surface metadata injected synchronously by the host before loading the extension module. */
+export type SurfaceInfo = {
+  kind: "view" | "launcher" | "island";
+  size: "compact" | "half" | "full";
+};
+
+function readSurface(): SurfaceInfo {
+  const raw = (globalThis as Record<string, unknown>).__bipSurface;
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    const kind =
+      obj.kind === "launcher" || obj.kind === "island" || obj.kind === "view"
+        ? obj.kind
+        : "view";
+    const size =
+      obj.size === "compact" || obj.size === "half" || obj.size === "full"
+        ? obj.size
+        : "full";
+    return { kind, size };
+  }
+  return { kind: "view", size: "full" };
+}
+
+const surface: SurfaceInfo = readSurface();
 
 // This module is a chunk in the extension's VM. The host owns the namespace:
 // callers never send an extension id, path, or another engine's channel.
 const values = signal<Record<string, HostValue>>({});
+const settingsValues = signal<Record<string, HostValue>>({});
 host.on<Record<string, HostValue>>("bip.state", next => values.set(next));
+host.on<Record<string, HostValue>>("bip.settings", next => settingsValues.set(next));
 host.post("bip.subscribe");
 
-/** A shared scalar, retained for this extension until Bip quits. */
-function state<T extends number | boolean | string>(key: string, initial: T) {
-  const read = () => {
-    const value = values()[key];
-    return typeof value === typeof initial ? value as T : initial;
+/** A shared JSON-serializable value (up to 64 KiB), retained for this extension until Bip quits. */
+function state<T extends HostValue = HostValue>(key: string, initial: T) {
+  const read = (): T => {
+    const current = values();
+    return Object.prototype.hasOwnProperty.call(current, key) ? (current[key] as T) : initial;
   };
   return Object.assign(read, {
     set: (value: T) => host.call<void>("bip.set", { key, value }),
   });
+}
+
+async function getSetting<T extends HostValue = HostValue>(key: string): Promise<T | undefined>;
+async function getSetting<T extends HostValue = HostValue>(key: string, fallback: T): Promise<T>;
+async function getSetting<T extends HostValue = HostValue>(
+  key: string,
+  fallback?: T,
+): Promise<T | undefined> {
+  const res = await host.call<{ value: T } | null>("bip.settings.get", { key });
+  return res ? res.value : fallback;
 }
 
 /** A regular application, identified by its bundle id. */
@@ -34,8 +85,24 @@ export type Window = {
   bundle: string;
 };
 
+/** Optional subtle audio cue for Dynamic Island activity transitions. */
+export type IslandSound = "done" | "attention";
+
 /** An extension-local activity. Progress is a fraction; `when` is a bundle id. */
-export type Activity = { id: string; title: string; progress?: number; when?: string };
+export type Activity = {
+  id: string;
+  title: string;
+  progress?: number;
+  when?: string;
+  sound?: IslandSound;
+};
+
+/** Contextual ⌘K card action registered by a launcher widget. */
+export type CardAction = {
+  id: string;
+  label: string;
+  shortcut?: string;
+};
 
 /** Return inserts `value` into the palette. No guest result runs a command. */
 export type SearchHit = { id: string; title: string; value: string };
@@ -44,6 +111,8 @@ export type SearchHit = { id: string; title: string; value: string };
 export type ExecOptions = {
   /** UTF-8 bytes written to the process's stdin before closing it (max 1 MiB). */
   stdin?: string;
+  /** Keep stdin open until a completed stdout line contains this substring, then stop cleanly. */
+  untilStdout?: string;
   /** Maximum runtime in milliseconds (100–60000, default 15000). */
   timeoutMs?: number;
 };
@@ -102,14 +171,122 @@ export type AudioSnapshot = {
   apps: AudioApp[];
 };
 
+export type RingTone = "foreground" | "primary" | "muted" | "on-blackout";
+export type RingTrackTone = "divider" | "island-border";
+
+export type RingProps = {
+  percent: number;
+  size?: number;
+  strokeWidth?: number;
+  tone?: RingTone;
+  trackTone?: RingTrackTone;
+  label?: string;
+  accessibilityLabel?: string;
+  testID?: string;
+};
+
+function resolveRingTone(tone: RingTone): string {
+  switch (tone) {
+    case "primary":
+      return token("primary");
+    case "muted":
+      return token("muted-foreground");
+    case "on-blackout":
+      return token("on-blackout");
+    default:
+      return token("foreground");
+  }
+}
+
+function resolveRingTrackTone(tone: RingTrackTone): string {
+  switch (tone) {
+    case "island-border":
+      return token("island-border");
+    default:
+      return token("divider");
+  }
+}
+
+function ringLabelClass(tone: RingTone): string {
+  switch (tone) {
+    case "primary":
+      return "text-primary";
+    case "muted":
+      return "text-muted-foreground";
+    case "on-blackout":
+      return "text-on-blackout";
+    default:
+      return "text-foreground";
+  }
+}
+
+/** Remaining-quota ring matching Bip's V5 visual system. */
+export function Ring(p: RingProps) {
+  const dimension = () => Math.max(0, Number.isFinite(p.size) ? p.size! : 36);
+  const stroke = () => (Number.isFinite(p.strokeWidth) && p.strokeWidth! > 0 ? p.strokeWidth! : 3);
+  const clamped = () => Math.max(0, Math.min(100, Number.isFinite(p.percent) ? p.percent : 0));
+
+  return (
+    <View
+      testID={p.testID}
+      accessibilityLabel={p.accessibilityLabel ?? p.label ?? `${Math.floor(clamped())}% remaining`}
+      class="items-center justify-center"
+      style={{ width: dimension(), height: dimension() }}
+    >
+      <Canvas
+        style={{ width: dimension(), height: dimension() }}
+        draw={(cx, { width, height }) => {
+          const minDim = Math.min(width, height);
+          if (!Number.isFinite(minDim) || minDim <= 0) return;
+          const sw = Math.min(Math.max(0.5, stroke()), minDim / 2);
+          const radius = Math.max(0.25, (minDim - sw) / 2);
+          const centerX = width / 2;
+          const centerY = height / 2;
+          const pct = clamped();
+
+          cx.save();
+          cx.lineWidth = sw;
+          cx.lineCap = "round";
+
+          cx.beginPath();
+          cx.strokeStyle = resolveRingTrackTone(p.trackTone ?? "divider");
+          cx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+          cx.stroke();
+
+          if (pct > 0) {
+            const start = -Math.PI / 2;
+            const end = start + (pct / 100) * Math.PI * 2;
+            cx.beginPath();
+            cx.strokeStyle = resolveRingTone(p.tone ?? "foreground");
+            cx.arc(centerX, centerY, radius, start, end);
+            cx.stroke();
+          }
+          cx.restore();
+        }}
+      />
+      <If when={p.label}>
+        {text => (
+          <View class="absolute inset-0 items-center justify-center">
+            <Text class={`text-[10px] font-medium tabular-nums ${ringLabelClass(p.tone ?? "foreground")}`}>
+              {text()}
+            </Text>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
 /** Semantic class presets matching Bip's active V5 theme tokens. */
 export const ui = {
   surface: "flex-1 bg-background",
   card: "rounded-[13px] bg-card border border-divider",
   popover: "rounded-[14px] bg-popover border border-border overflow-hidden",
   row: "flex-row items-center gap-2 px-2.5 py-1.5 rounded-[9px] border-b border-divider",
-  button: "h-7 px-2.5 rounded-[8px] items-center justify-center border border-border bg-secondary hover:bg-accent focus-visible:bg-accent disabled:opacity-50",
-  input: "h-7 px-2.5 rounded-[8px] border border-border bg-input text-[12px] text-foreground placeholder:text-muted-foreground",
+  button:
+    "h-7 px-2.5 rounded-[8px] items-center justify-center border border-border bg-secondary hover:bg-accent focus-visible:bg-accent disabled:opacity-50",
+  input:
+    "h-7 px-2.5 rounded-[8px] border border-border bg-input text-[12px] text-foreground placeholder:text-muted-foreground",
   pill: "rounded-full px-2.5 py-1 bg-secondary border border-divider flex-row items-center gap-1.5",
   divider: "h-px bg-divider",
   title: "text-[13px] text-foreground",
@@ -117,6 +294,12 @@ export const ui = {
   muted: "text-[11px] text-muted-foreground",
   accent: "text-[12px] text-primary",
   error: "text-[12px] text-destructive",
+  islandTile: "flex-1 min-w-0 p-3.5 gap-2.5 bg-island-tile",
+  islandHeading: "text-[11px] font-medium text-on-blackout/45 line-clamp-1",
+  islandTitle: "text-[13px] font-medium text-on-blackout line-clamp-1",
+  islandMuted: "text-[11px] text-on-blackout/45 line-clamp-1",
+  islandRow:
+    "flex-row items-center gap-2 rounded-[9px] bg-on-blackout/5 hover:bg-on-blackout/10 px-2.5 py-1.5",
 } as const;
 
 function handle(run: (query: string) => unknown) {
@@ -132,7 +315,18 @@ function handle(run: (query: string) => unknown) {
 
 /** Keys and activity ids use 1–64 lowercase ASCII letters, digits, `-` or `_`. */
 export const bip = {
+  surface,
   state,
+  /** Declared extension settings managed by Bip's Settings UI. */
+  settings: {
+    get: getSetting,
+    list: () => host.call<Record<string, HostValue>>("bip.settings.list"),
+    onChange: (cb: (settings: Record<string, HostValue>) => void) =>
+      host.on<Record<string, HostValue>>("bip.settings", cb),
+    values: () => settingsValues(),
+  },
+  /** Open an external http(s) URL in the user's default browser. */
+  openUrl: (url: string) => host.call<void>("bip.open_url", { url }),
   search: (run: (query: string) => SearchHit[] | Promise<SearchHit[]>) => handle(run),
   action: (run: () => void | string | Promise<void | string>) => handle(run),
   onPress: (press: () => void) => host.on("bip.press", press),
@@ -142,6 +336,7 @@ export const bip = {
       program,
       args,
       ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
+      ...(options.untilStdout !== undefined ? { until_stdout: options.untilStdout } : {}),
       ...(options.timeoutMs !== undefined ? { timeout_ms: options.timeoutMs } : {}),
     }),
   /** Sandboxed to this extension's private data directory (`<data>/extensions/<name>/files/`). */
@@ -157,13 +352,17 @@ export const bip = {
     readText: () => host.call<string | null>("bip.clipboard.read_text"),
     writeText: (text: string) => host.call<void>("bip.clipboard.write_text", { text }),
   },
-  /** Launcher notifications and navigation scoped to this extension. */
+  /** Launcher notifications, contextual actions, and navigation scoped to this extension. */
   launcher: {
     toast: (message: string) => host.call<void>("bip.launcher.toast", { message }),
     hud: (title: string, detail?: string) =>
       host.call<void>("bip.launcher.hud", detail !== undefined ? { title, detail } : { title }),
     close: () => host.call<void>("bip.launcher.close"),
     pushView: (command: string) => host.call<void>("bip.launcher.push_view", { command }),
+    setCardActions: (actions: CardAction[]) =>
+      host.call<void>("bip.launcher.set_card_actions", { actions }),
+    onCardAction: (handler: (id: string) => void) =>
+      host.on<{ id: string }>("bip.card_action", ev => handler(ev.id)),
   },
   /** Read-only summary of configured global hotkeys. */
   hotkeys: {
@@ -199,6 +398,8 @@ export const bip = {
     list: () => host.call<App[]>("bip.apps.list"),
     /** The current frontmost bundle id, or null if unavailable. */
     frontmost: () => host.call<string | null>("bip.apps.frontmost"),
+    /** Launch or activate an application by bundle id. */
+    launch: (id: string) => host.call<void>("bip.apps.launch", { id }),
   },
   /** Both calls require Bip to have Accessibility access to the entire Mac. */
   windows: {
@@ -216,6 +417,11 @@ export const bip = {
     /** Push the same id again to update its title and progress. */
     push: (activity: Activity) => host.call<void>("bip.island.push", activity),
     /** Remove immediately, or show a result title for five seconds. */
-    end: (id: string, title?: string) => host.call<void>("bip.island.end", { id, title }),
+    end: (id: string, title?: string, sound?: IslandSound) =>
+      host.call<void>("bip.island.end", {
+        id,
+        ...(title !== undefined ? { title } : {}),
+        ...(sound !== undefined ? { sound } : {}),
+      }),
   },
 };

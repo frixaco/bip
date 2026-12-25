@@ -2,22 +2,20 @@ import { Text, View, cleanup, computed, effect, reduceMotion, resource, signal }
 import { Button } from "nsh/base";
 import { Window, displays, type Display } from "nsh/desktop";
 import { Bip } from "bip-native";
-import { usageProviders, type Limit } from "../state/limits";
-import { poll, useLimits } from "../state/media";
+import { poll } from "../state/media";
 import { power } from "../state/power";
 import { profile } from "../state/profile";
 import { Icon, type IconName } from "../ui";
 import { islandWidth, radius } from "../ui/tokens";
-import { DEFAULT_MODULES, Expanded, activityStatus, type Activity, type Provider } from "./Expanded";
+import { DEFAULT_MODULES, Expanded, activityStatus, type Activity } from "./Expanded";
 
 type Context = {
   hidden: boolean;
   playerFront: boolean;
   haptics: boolean;
-  limitWarning: number;
+  limitWarning?: number;
   modules?: string[];
   showAwake?: boolean;
-  showAiLimits?: boolean;
   showServers?: boolean;
   showShelf?: boolean;
   showMediaHud?: boolean;
@@ -29,7 +27,6 @@ type ParsedHud =
   | { kind: "notice"; icon: IconName; title: string; detail: string; label: string };
 
 const frame = { width: islandWidth, height: 412 };
-const usageEnabled = () => profile()?.values.launcher?.usage === true;
 
 const notice = signal<Notice>();
 let clearNotice: number | undefined;
@@ -119,50 +116,6 @@ function HudBar(p: { hud: ParsedHud }) {
   );
 }
 
-function provider(id: string, name: string, allow: () => boolean): Provider {
-  const enabled = computed(() => usageEnabled() && allow());
-  const limits = useLimits(id, enabled);
-  const reset = signal(false);
-  let previous: Limit[] = [];
-  let resetActive = false;
-  let generation = 0;
-  let disposed = false;
-  cleanup(() => { disposed = true; generation++; });
-  function setResetDeferred(value: boolean, gen: number) {
-    queueMicrotask(() => {
-      if (!disposed && gen === generation) reset.set(value);
-    });
-  }
-  effect(() => {
-    const gen = ++generation;
-    if (resetActive) {
-      resetActive = false;
-      setResetDeferred(false, gen);
-    }
-    if (!enabled()) { previous = []; return; }
-    if (limits.state() !== "ready") return;
-    const current = limits() ?? [];
-    // Don't announce a reset from a clock alone: wait for a new window from the provider.
-    const changed = previous.some(
-      ({ name, reset }) =>
-        reset !== null &&
-        reset * 1000 <= Date.now() &&
-        current.some(next => next.name === name && (next.reset === null || next.reset > reset)),
-    );
-    previous = current;
-    if (!changed) return;
-    resetActive = true;
-    setResetDeferred(true, gen);
-    const timer = setTimeout(() => {
-      if (disposed || gen !== generation) return;
-      resetActive = false;
-      reset.set(false);
-    }, 5000);
-    return () => clearTimeout(timer);
-  });
-  return { id, name, limits, reset };
-}
-
 export function Island(p: { revision: number; openOn: string; settings: () => void }) {
   const screen = computed(() => displays().find(d => d.cutouts.length) ?? displays().find(d => d.primary) ?? displays()[0]);
   const context = resource(screen, async display => {
@@ -196,22 +149,18 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
   const dragCount = signal(0);
   const message = signal("");
 
-  const showAiLimits = () => p.context.showAiLimits !== false;
   const showAwake = () => p.context.showAwake !== false;
   const showMediaHud = () => p.context.showMediaHud !== false;
 
   const items = resource(() => p.revision, () => Bip.request({ method: "island.list" }) as Promise<Activity[]>);
   poll(items, 500, () => !!items()?.some(item => item.finished || item.when));
 
-  const sources = usageProviders.map(({ id, name }) => provider(id, name, showAiLimits));
-  const providers = computed(() => (usageEnabled() && showAiLimits() ? sources : []));
-
   const activeHud = computed<ParsedHud | undefined>(() => resolveHud(notice(), showMediaHud()));
 
   const summary = computed(() => {
     const hud = activeHud();
     if (hud) return [hud.label];
-    const rows = (items() ?? []).filter(item => !item.agent);
+    const rows = items() ?? [];
     const slots = rows.slice(0, 2).map(item => {
       const detail = activityStatus(item);
       const brief = item.progress !== null ? `${detail}: ${item.title}` : item.title;
@@ -221,17 +170,6 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
       const { label: powerLabel, paused } = power();
       const brief = paused ? "Awake · Paused" : `Awake · ${powerLabel}`;
       slots.push({ title: "Awake", detail: powerLabel, brief });
-    }
-    for (const entry of providers()) {
-      if (entry.limits.error()) continue;
-      const used = Math.max(
-        ...(entry.limits() ?? []).filter(l => l.reset && l.reset * 1000 > Date.now()).map(l => l.used),
-      );
-      if (entry.reset() || used >= p.context.limitWarning) {
-        const remaining = Math.max(0, Math.min(100, Math.round(100 - used)));
-        const detail = entry.reset() ? "Reset" : `${remaining}%`;
-        slots.push({ title: entry.name, detail, brief: `${entry.name} ${detail}` });
-      }
     }
     const [first, second] = slots;
     return first && (second ? [first.brief, second.brief] : [first.title, first.detail]);
@@ -440,8 +378,6 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
               revision={p.revision}
               items={items() ?? []}
               message={String(message() || items.error() || "")}
-              usageEnabled={usageEnabled}
-              providers={providers()}
               hud={
                 <If when={activeHud()}>
                   {hud => (
@@ -456,10 +392,8 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
               }
               modules={p.context.modules ?? DEFAULT_MODULES}
               showAwake={showAwake()}
-              showAiLimits={showAiLimits()}
               showServers={p.context.showServers !== false}
               showShelf={p.context.showShelf !== false}
-              limitWarning={p.context.limitWarning}
               dragOver={dragOver()}
               notchWidth={notch()?.size.width ?? 0}
               topBarHeight={notch()?.size.height ?? 32}

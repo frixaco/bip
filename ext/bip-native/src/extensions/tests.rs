@@ -113,11 +113,14 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
             .unwrap_err()
             .contains("approval")
     );
-    let (_, approved_access) =
+    let (_, approved_access, is_bundled, surface_meta) =
         manifest::source_with(root.path(), "fixture", "show", "ext", |_, _| true).unwrap();
     assert_eq!(approved_access.exec, ["codex", "agy"]);
     assert_eq!(approved_access.net, ["api.ampcode.com"]);
     assert!(approved_access.secrets);
+    assert!(!is_bundled);
+    assert_eq!(surface_meta.kind, "view");
+    assert_eq!(surface_meta.size, "full");
     // Invalid [access] entries are rejected.
     assert!(scan(&format!("{manifest}\n[access]\nexec=['/bin/sh']")).error.is_some());
     assert!(scan(&format!("{manifest}\n[access]\ninherit_permissions=true")).error.is_some());
@@ -174,7 +177,7 @@ fn a_view_can_import_local_modules_and_installed_esm_within_its_own_folder() {
     let helper = package.join("label.js");
     fs::write(&helper, "export default n => `Read ${n} pages`;").unwrap();
     let compile = || {
-        let (sources, access) =
+        let (sources, access, _, _) =
             manifest::source_with(root.path(), "reader", "show", "ext", |_, _| true)?;
         runtime::compile(&sources, &access)
     };
@@ -249,8 +252,12 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
             "bip.storage.get",
             "bip.storage.set",
             "bip.storage.remove",
+            "bip.settings.get",
+            "bip.settings.list",
+            "bip.open_url",
             "bip.apps.list",
             "bip.apps.frontmost",
+            "bip.apps.launch",
             "bip.windows.list",
             "bip.windows.focus",
             "bip.power.hold",
@@ -265,6 +272,7 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
             "bip.launcher.hud",
             "bip.launcher.close",
             "bip.launcher.push_view",
+            "bip.launcher.set_card_actions",
             "bip.hotkeys.list",
             "bip.audio.snapshot",
             "bip.audio.set_app_volume",
@@ -273,15 +281,19 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     );
     assert_eq!(access.granted.as_ref(), Some(&access.declared));
     assert!(access.allows_host("bip.set"));
+    assert!(access.allows_host("bip.settings.get"));
+    assert!(access.allows_host("bip.settings.list"));
+    assert!(access.allows_host("bip.open_url"));
+    assert!(access.allows_host("bip.apps.launch"));
     assert!(access.allows_host("bip.fs.read_text"));
     assert!(access.allows_host("bip.launcher.toast"));
+    assert!(access.allows_host("bip.launcher.set_card_actions"));
     assert!(access.allows_host("bip.hotkeys.list"));
     assert!(access.allows_host("bip.audio.snapshot"));
     assert!(!access.allows_host("bip.clipboard.read_text"));
     assert!(!access.allows_host("bip.clipboard.write_text"));
     assert!(!access.allows_host("bip.exec"));
     assert!(!access.allows_host("bip.request"));
-    assert!(!access.allows_host("bip.apps.launch"));
     assert!(!access.allows_host("bip.windows.close"));
     assert!(!access.allows_host("bip.power.setup"));
     assert!(!access.allows_host("bip.power.stop"));
@@ -844,6 +856,7 @@ fn launcher_rejects_control_chars_and_failed_push_view_does_not_emit() {
         assert!(
             runtime::launcher_call_with(
                 "demo",
+                None,
                 "bip.launcher.toast",
                 json!({"message": bad}),
                 |_| Ok(()),
@@ -856,6 +869,7 @@ fn launcher_rejects_control_chars_and_failed_push_view_does_not_emit() {
         assert!(
             runtime::launcher_call_with(
                 "demo",
+                None,
                 "bip.launcher.hud",
                 json!({"title": bad}),
                 |_| Ok(()),
@@ -867,6 +881,7 @@ fn launcher_rejects_control_chars_and_failed_push_view_does_not_emit() {
     assert!(
         runtime::launcher_call_with(
             "demo",
+            None,
             "bip.launcher.hud",
             json!({"title": "Ok", "detail": "line1\nline2"}),
             |_| Ok(()),
@@ -876,6 +891,7 @@ fn launcher_rejects_control_chars_and_failed_push_view_does_not_emit() {
     assert!(
         runtime::launcher_call_with(
             "demo",
+            None,
             "bip.launcher.hud",
             json!({"title": "Ok", "detail": "x".repeat(257)}),
             |_| Ok(()),
@@ -886,14 +902,17 @@ fn launcher_rejects_control_chars_and_failed_push_view_does_not_emit() {
     // Failed emit_run must not emit a push-view event to subscribers.
     assert!(
         runtime::launcher_call_with(
-            "demo",
+            "demo-reject",
+            None,
             "bip.launcher.push_view",
             json!({"command": "missing"}),
             |_| Err("Unknown extension view command".into()),
         )
         .is_err()
     );
-    assert!(rx.try_recv().is_err());
+    while let Ok(ev) = rx.try_recv() {
+        assert_ne!(ev["owner"], "demo-reject");
+    }
 
     // Audio bounds: 0 and 200 succeed; -1, 201, whitespace id, control-char id fail.
     assert!(
@@ -950,9 +969,9 @@ fn first_party_extensions_match_manifest_and_compile_cleanly() {
         assert!(row.launcher.contains(&format!("{name}/{widget_id}")));
         assert!(row.island.contains(&format!("{name}/{widget_id}")));
 
-        let (sources, access) =
+        let (sources, access, _, surface_meta) =
             manifest::source_with(&ext_root, name, cmd_id, "ext", |_, _| true).unwrap();
-        let program = runtime::compile(&sources, &access).unwrap();
+        let program = runtime::compile_surface(&sources, &access, &surface_meta).unwrap();
         let bundle = runtime::bundle(name, &program).unwrap();
         assert!(bundle.policy.harden);
         assert!(!bundle.policy.access().allows_clipboard());
@@ -1034,6 +1053,7 @@ fn launcher_hotkeys_and_audio_host_handlers() {
 
     runtime::launcher_call_with(
         "demo",
+        None,
         "bip.launcher.toast",
         json!({"message": "Synced"}),
         |_| Ok(()),
@@ -1041,14 +1061,17 @@ fn launcher_hotkeys_and_audio_host_handlers() {
     .unwrap();
     runtime::launcher_call_with(
         "demo",
+        None,
         "bip.launcher.hud",
         json!({"title": "Copied", "detail": "Token"}),
         |_| Ok(()),
     )
     .unwrap();
-    runtime::launcher_call_with("demo", "bip.launcher.close", Value::Null, |_| Ok(())).unwrap();
+    runtime::launcher_call_with("demo", None, "bip.launcher.close", Value::Null, |_| Ok(()))
+        .unwrap();
     runtime::launcher_call_with(
         "demo",
+        None,
         "bip.launcher.push_view",
         json!({"command": "details"}),
         |route| {
@@ -1063,6 +1086,7 @@ fn launcher_hotkeys_and_audio_host_handlers() {
     assert!(
         runtime::launcher_call_with(
             "demo",
+            None,
             "bip.launcher.push_view",
             json!({"command": "ext:other/details"}),
             |_| Ok(()),
@@ -1072,6 +1096,7 @@ fn launcher_hotkeys_and_audio_host_handlers() {
     assert!(
         runtime::launcher_call_with(
             "demo",
+            None,
             "bip.launcher.push_view",
             json!({"command": "system:lock"}),
             |_| Ok(()),
@@ -1079,19 +1104,20 @@ fn launcher_hotkeys_and_audio_host_handlers() {
         .is_err()
     );
 
-    let ev1 = rx.try_recv().unwrap();
-    let ev2 = rx.try_recv().unwrap();
-    let ev3 = rx.try_recv().unwrap();
-    let ev4 = rx.try_recv().unwrap();
-    assert_eq!(ev1, json!({"kind": "toast", "owner": "demo", "message": "Synced"}));
+    let mut demo_events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if ev["owner"] == "demo" {
+            demo_events.push(ev);
+        }
+    }
     assert_eq!(
-        ev2,
-        json!({"kind": "hud", "owner": "demo", "title": "Copied", "detail": "Token"})
-    );
-    assert_eq!(ev3, json!({"kind": "close", "owner": "demo"}));
-    assert_eq!(
-        ev4,
-        json!({"kind": "push-view", "owner": "demo", "command": "ext:demo/details"})
+        demo_events,
+        vec![
+            json!({"kind": "toast", "owner": "demo", "message": "Synced"}),
+            json!({"kind": "hud", "owner": "demo", "title": "Copied", "detail": "Token"}),
+            json!({"kind": "close", "owner": "demo"}),
+            json!({"kind": "push-view", "owner": "demo", "command": "ext:demo/details"}),
+        ]
     );
 
     // Hotkeys read-only listing.
@@ -1159,7 +1185,12 @@ fn idle_reaper_shuts_down_idle_task_engines_and_keeps_active_ones() {
     }
 
     assert_eq!(tasks::IDLE_TIMEOUT, Duration::from_secs(30));
-    assert_eq!(tasks::CALL_TIMEOUT, Duration::from_secs(2));
+    assert_eq!(tasks::SEARCH_CALL_TIMEOUT, Duration::from_secs(2));
+    assert_eq!(tasks::ACTION_CALL_TIMEOUT, Duration::from_secs(15));
+    assert_eq!(tasks::BACKGROUND_CALL_TIMEOUT, Duration::from_secs(30));
+    assert_eq!(tasks::timeout_for_kind("search"), Duration::from_secs(2));
+    assert_eq!(tasks::timeout_for_kind("action"), Duration::from_secs(15));
+    assert_eq!(tasks::timeout_for_kind("background"), Duration::from_secs(30));
 
     let dropped = Arc::new(AtomicUsize::new(0));
     let mut reg = tasks::SlotRegistry::<MockEngine>::new();
@@ -1294,7 +1325,7 @@ fn start(scope: &str, bundle: Bundle) -> Headless {
         limits: runtime::extension_limits(),
         ..EngineConfig::new(bundle)
     };
-    runtime::connect(&config.host, scope, Access::default());
+    runtime::connect(&config.host, scope, Access::default(), false, None);
     Headless::start(config).unwrap()
 }
 
@@ -1338,8 +1369,10 @@ fn bundled_extensions_discover_override_and_protect_from_removal() {
     let user_parent = tempfile::tempdir().unwrap();
     let user_root = user_parent.path().join("extensions");
 
-    // Non-existent user_root still discovers bundled extensions with bundled == true,
-    // enforces [access] approval, and refuses removal of bundled-only extensions.
+    // Non-existent user_root still discovers bundled extensions with bundled == true:
+    // pure bundled extensions are trusted (approved == true without nagging),
+    // default_enabled=true (`ai-usage`) is installed+enabled, while opt-in (`amp`) is
+    // not installed/enabled yet, and bundled-only extensions refuse removal.
     let rows = manifest::list_in(&user_root, Some(&repo_bundled), |_, _| false);
     let ai = rows.iter().find(|r| r.name == "ai-usage").unwrap();
     let amp = rows.iter().find(|r| r.name == "amp").unwrap();
@@ -1347,20 +1380,30 @@ fn bundled_extensions_discover_override_and_protect_from_removal() {
     assert!(amp.bundled);
     assert!(ai.error.is_none());
     assert!(amp.error.is_none());
-    assert!(!ai.approved);
-    assert!(!ai.enabled);
-    assert!(!amp.approved);
+    assert!(ai.approved);
+    assert!(ai.installed);
+    assert!(ai.enabled);
+    assert_eq!(ai.source, "bundled");
+    assert!(!ai.can_update);
+    assert!(amp.approved);
+    assert!(!amp.installed);
     assert!(!amp.enabled);
-    assert!(
+    assert_eq!(amp.source, "bundled");
+    assert!(!amp.can_update);
+
+    let (bundled_sources, bundled_access, is_bundled, surface_meta) =
         manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| false)
-            .unwrap_err()
-            .contains("approval")
-    );
-    let (bundled_sources, bundled_access) =
-        manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| true)
             .unwrap();
     assert!(!bundled_sources.is_empty());
     assert!(bundled_access.secrets);
+    assert!(is_bundled);
+    assert_eq!(surface_meta.kind, "view");
+    assert_eq!(surface_meta.size, "full");
+    // Opt-in bundled `amp` is unavailable until installed/enabled.
+    assert!(
+        manifest::source_in(&user_root, Some(&repo_bundled), "amp", "show", "ext", |_, _| false)
+            .is_err()
+    );
     assert_eq!(
         manifest::read_access_in(&user_root, Some(&repo_bundled), "amp")
             .unwrap()
@@ -1373,7 +1416,8 @@ fn bundled_extensions_discover_override_and_protect_from_removal() {
     );
     assert!(repo_bundled.join("ai-usage/extension.toml").exists());
 
-    // User extension with the same name overrides the bundled one with bundled == false.
+    // User extension with the same name overrides the bundled one with bundled == false,
+    // can_update == true, and requires explicit [access] approval if it declares permissions.
     let override_dir = user_root.join("ai-usage");
     fs::create_dir_all(override_dir.join("src")).unwrap();
     fs::write(
@@ -1387,6 +1431,9 @@ id = "show"
 title = "Custom AI Usage"
 mode = "view"
 entry = "src/index.tsx"
+
+[access]
+exec = ["codex"]
 "#,
     )
     .unwrap();
@@ -1401,20 +1448,30 @@ entry = "src/index.tsx"
     let ai_override = rows.iter().find(|r| r.name == "ai-usage").unwrap();
     assert!(!ai_override.bundled);
     assert_eq!(ai_override.title, "Custom AI Usage");
-    assert!(ai_override.approved);
-    assert!(ai_override.enabled);
+    assert_eq!(ai_override.source, "user");
+    assert!(ai_override.can_update);
+    assert!(ai_override.installed);
+    assert!(!ai_override.approved);
+    assert!(!ai_override.enabled);
     let amp_bundled = rows.iter().find(|r| r.name == "amp").unwrap();
     assert!(amp_bundled.bundled);
 
-    let (override_sources, override_access) =
+    assert!(
         manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| false)
+            .unwrap_err()
+            .contains("approval")
+    );
+    let (override_sources, override_access, override_bundled, _) =
+        manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| true)
             .unwrap();
     assert!(override_sources[0].source.contains("Override"));
-    assert!(override_access.is_empty());
-    assert!(
+    assert_eq!(override_access.exec, ["codex"]);
+    assert!(!override_bundled);
+    assert_eq!(
         manifest::read_access_in(&user_root, Some(&repo_bundled), "ai-usage")
             .unwrap()
-            .is_empty()
+            .exec,
+        ["codex"]
     );
 
     // Bundled-only extension still cannot be removed even when user_root exists.
@@ -1543,4 +1600,563 @@ entry = "src/index.tsx"
     let missing = config_dir.path().join("does-not-exist");
     let _missing_guard = EnvGuard::set("BIP_BUNDLED_EXTENSIONS_DIR", &missing);
     assert_eq!(manifest::bundled_root(), None);
+}
+
+
+#[test]
+fn settings_and_extended_widget_manifests_validate_and_expose_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("meta");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/Launcher.tsx"),
+        "import { mount, Text } from '@bip/api'; mount(() => <Text>Launcher</Text>);",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/Island.tsx"),
+        "import { mount, Text } from '@bip/api'; mount(() => <Text>Island</Text>);",
+    )
+    .unwrap();
+
+    let valid_toml = r#"name = "meta"
+title = "Meta Demo"
+api = "1"
+
+[[widget]]
+id = "dual"
+title = "Dual Widget"
+launcher_entry = "src/Launcher.tsx"
+island_entry = "src/Island.tsx"
+surfaces = ["launcher", "island"]
+launcher_span = 8
+island_size = "full"
+
+[[setting]]
+key = "enabled_flag"
+title = "Enable Feature"
+type = "bool"
+default = true
+
+[[setting]]
+key = "label_text"
+title = "Custom Label"
+type = "string"
+default = "Hello"
+placeholder = "Type here"
+
+[[setting]]
+key = "mode"
+title = "Mode"
+type = "choice"
+options = ["fast", "accurate"]
+default = "fast"
+description = "Pick speed or precision."
+
+[[setting]]
+key = "api_key"
+title = "API Key"
+type = "secret"
+placeholder = "sk-…"
+
+[access]
+secrets = true
+"#;
+    fs::write(dir.join("extension.toml"), valid_toml).unwrap();
+
+    let approved = |_: &str, _: &Access| true;
+    let state = |_: &str| None;
+    let settings = |_: &str| {
+        let mut m = BTreeMap::new();
+        m.insert("mode".into(), json!("accurate"));
+        m.insert("api_key".into(), json!("SHOULD_NEVER_LEAK"));
+        m
+    };
+    let has_secret = |owner: &str, key: &str| owner == "meta" && key == "api_key";
+    let ctx = manifest::ListContext {
+        approved: &approved,
+        state: &state,
+        settings: &settings,
+        has_secret: &has_secret,
+    };
+    let rows = manifest::list_with_ctx(root.path(), None, &ctx);
+    let row = rows.iter().find(|r| r.name == "meta").unwrap();
+    assert!(row.error.is_none(), "unexpected error: {:?}", row.error);
+    assert_eq!(row.widgets.len(), 1);
+    assert_eq!(row.widgets[0].id, "meta/dual");
+    assert_eq!(row.widgets[0].title, "Dual Widget");
+    assert_eq!(row.widgets[0].surfaces, ["launcher", "island"]);
+    assert_eq!(row.widgets[0].launcher_span, 8);
+    assert_eq!(row.widgets[0].island_size, "full");
+
+    assert_eq!(row.settings.len(), 4);
+    assert_eq!(row.settings[0].key, "enabled_flag");
+    assert_eq!(row.settings[0].kind, "bool");
+    assert_eq!(row.settings[0].default_value, json!(true));
+    assert_eq!(row.settings[0].value, json!(true));
+    assert!(!row.settings[0].has_secret);
+
+    assert_eq!(row.settings[1].key, "label_text");
+    assert_eq!(row.settings[1].placeholder.as_deref(), Some("Type here"));
+    assert_eq!(row.settings[1].value, json!("Hello"));
+
+    assert_eq!(row.settings[2].key, "mode");
+    assert_eq!(row.settings[2].options, ["fast", "accurate"]);
+    assert_eq!(row.settings[2].default_value, json!("fast"));
+    assert_eq!(row.settings[2].value, json!("accurate"));
+
+    assert_eq!(row.settings[3].key, "api_key");
+    assert_eq!(row.settings[3].kind, "secret");
+    assert_eq!(row.settings[3].value, Value::Null);
+    assert_eq!(row.settings[3].default_value, Value::Null);
+    assert!(row.settings[3].has_secret);
+
+    // Separate launcher_entry and island_entry resolve per surface with exact SurfaceMeta.
+    let (launcher_mods, _, _, launcher_meta) =
+        manifest::source_with(root.path(), "meta", "dual", "launcher", |_, _| true).unwrap();
+    assert!(launcher_mods[0].source.contains("Launcher"));
+    assert_eq!(launcher_meta.kind, "launcher");
+    assert_eq!(launcher_meta.size, "compact");
+
+    let (island_mods, _, _, island_meta) =
+        manifest::source_with(root.path(), "meta", "dual", "island", |_, _| true).unwrap();
+    assert!(island_mods[0].source.contains("Island"));
+    assert_eq!(island_meta.kind, "island");
+    assert_eq!(island_meta.size, "full");
+
+    // Validation rejections:
+    // 1. Secret setting without [access].secrets = true
+    fs::write(
+        dir.join("extension.toml"),
+        valid_toml.replace("secrets = true", "secrets = false"),
+    )
+    .unwrap();
+    assert!(
+        manifest::list_with(root.path(), |_, _| true)[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("secrets")
+    );
+    // 2. Invalid launcher_span
+    fs::write(
+        dir.join("extension.toml"),
+        valid_toml.replace("launcher_span = 8", "launcher_span = 5"),
+    )
+    .unwrap();
+    assert!(manifest::list_with(root.path(), |_, _| true)[0].error.is_some());
+    // 3. Invalid island_size
+    fs::write(
+        dir.join("extension.toml"),
+        valid_toml.replace("island_size = \"full\"", "island_size = \"wide\""),
+    )
+    .unwrap();
+    assert!(manifest::list_with(root.path(), |_, _| true)[0].error.is_some());
+    // 4. Choice without options
+    fs::write(
+        dir.join("extension.toml"),
+        valid_toml.replace("options = [\"fast\", \"accurate\"]", "options = []"),
+    )
+    .unwrap();
+    assert!(manifest::list_with(root.path(), |_, _| true)[0].error.is_some());
+    // 5. Missing entry for declared island surface
+    fs::write(
+        dir.join("extension.toml"),
+        valid_toml.replace("island_entry = \"src/Island.tsx\"", ""),
+    )
+    .unwrap();
+    assert!(manifest::list_with(root.path(), |_, _| true)[0].error.is_some());
+}
+
+#[test]
+fn verify_dir_compiles_real_first_party_extensions_and_rejects_broken_ones() {
+    let ext_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+
+    let ai = manifest::verify_dir(&ext_root.join("ai-usage"));
+    assert!(ai.ok, "ai-usage verify failed: {:?}", ai.error);
+    assert_eq!(ai.name.as_deref(), Some("ai-usage"));
+    assert_eq!(ai.title.as_deref(), Some("AI Usage"));
+    assert!(ai.entries >= 3);
+    assert!(!ai.permissions.is_empty());
+    assert!(ai.error.is_none());
+
+    let amp = manifest::verify_dir(&ext_root.join("amp"));
+    assert!(amp.ok, "amp verify failed: {:?}", amp.error);
+    assert_eq!(amp.name.as_deref(), Some("amp"));
+    assert_eq!(amp.title.as_deref(), Some("Amp"));
+    assert!(amp.entries >= 3);
+    assert!(!amp.permissions.is_empty());
+    assert!(amp.error.is_none());
+
+    // Broken TSX entry fails verification with a diagnostic.
+    let bad = tempfile::tempdir().unwrap();
+    fs::write(bad.path().join("extension.toml"), SAMPLE_MANIFEST).unwrap();
+    fs::write(bad.path().join("View.tsx"), "const = ;").unwrap();
+    fs::write(bad.path().join("Card.tsx"), "export {};").unwrap();
+    let res = manifest::verify_dir(bad.path());
+    assert!(!res.ok);
+    assert_eq!(res.name.as_deref(), Some("fixture"));
+    assert!(res.error.as_deref().unwrap().contains("View.tsx"));
+}
+
+#[test]
+fn local_and_bundled_install_and_update_work_end_to_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let user_root = temp.path().join("config/extensions");
+    let data_dir = temp.path().join("data");
+    let repo_bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let db = bip_core::store::StateDb::open(&data_dir).unwrap();
+    let platform = bip_platform::Mac;
+
+    // 1. Install opt-in bundled `amp` -> persisted as enabled + bundled source.
+    let installed_name =
+        manifest::install_in(&user_root, Some(&repo_bundled), &db, &platform, "bundled:amp")
+            .unwrap();
+    assert_eq!(installed_name, "amp");
+    assert_eq!(
+        bip_core::extensions::get_state(&db, "amp").unwrap(),
+        Some((true, Some("bundled".into())))
+    );
+    let approved_fn = |name: &str, access: &Access| {
+        bip_core::extensions::is_approved(&db, &platform, name, access).unwrap_or(false)
+    };
+    let state_fn = |name: &str| bip_core::extensions::get_state(&db, name).ok().flatten();
+    let settings_fn = |name: &str| {
+        bip_core::extensions::list_settings(&db, name).unwrap_or_default()
+    };
+    let has_secret_fn = |_: &str, _: &str| false;
+    let ctx = manifest::ListContext {
+        approved: &approved_fn,
+        state: &state_fn,
+        settings: &settings_fn,
+        has_secret: &has_secret_fn,
+    };
+    let rows = manifest::list_with_ctx(&user_root, Some(&repo_bundled), &ctx);
+    let amp = rows.iter().find(|r| r.name == "amp").unwrap();
+    assert!(amp.installed);
+    assert!(amp.enabled);
+    assert!(amp.approved);
+    assert!(amp.bundled);
+    assert_eq!(amp.source, "bundled");
+    assert!(!amp.can_update);
+
+    // 2. Install from a local directory (skipping .git and .DS_Store).
+    let local_src = temp.path().join("my-local-repo");
+    fs::create_dir_all(local_src.join(".git")).unwrap();
+    fs::write(local_src.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(local_src.join(".DS_Store"), "junk").unwrap();
+    let v1_manifest = r#"name = "local-demo"
+title = "Local Demo v1"
+api = "1"
+
+[[command]]
+id = "show"
+title = "Show"
+mode = "view"
+entry = "View.tsx"
+
+[access]
+exec = ["echo"]
+"#;
+    fs::write(local_src.join("extension.toml"), v1_manifest).unwrap();
+    fs::write(
+        local_src.join("View.tsx"),
+        "import { mount, Text } from '@bip/api'; mount(() => <Text>V1</Text>);",
+    )
+    .unwrap();
+
+    let name = manifest::install_in(
+        &user_root,
+        Some(&repo_bundled),
+        &db,
+        &platform,
+        local_src.to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(name, "local-demo");
+    assert!(!user_root.join("local-demo/.git").exists());
+    assert!(!user_root.join("local-demo/.DS_Store").exists());
+
+    // Approve v1 permissions and confirm source/can_update.
+    let v1_access = manifest::read_access_in(&user_root, Some(&repo_bundled), "local-demo").unwrap();
+    bip_core::extensions::approve(&db, &platform, "local-demo", &v1_access).unwrap();
+    let rows = manifest::list_with_ctx(&user_root, Some(&repo_bundled), &ctx);
+    let demo = rows.iter().find(|r| r.name == "local-demo").unwrap();
+    assert!(demo.installed);
+    assert!(demo.approved);
+    assert!(demo.enabled);
+    assert_eq!(demo.source, "local");
+    assert!(demo.can_update);
+    assert_eq!(demo.title, "Local Demo v1");
+
+    // 3. Update local source with changed [access] -> code updates AND grant is revoked!
+    let v2_manifest = v1_manifest
+        .replace("Local Demo v1", "Local Demo v2")
+        .replace("exec = [\"echo\"]", "exec = [\"echo\", \"date\"]");
+    fs::write(local_src.join("extension.toml"), &v2_manifest).unwrap();
+    fs::write(
+        local_src.join("View.tsx"),
+        "import { mount, Text } from '@bip/api'; mount(() => <Text>V2</Text>);",
+    )
+    .unwrap();
+
+    manifest::update_in(&user_root, Some(&repo_bundled), &db, &platform, "local-demo").unwrap();
+    let rows = manifest::list_with_ctx(&user_root, Some(&repo_bundled), &ctx);
+    let demo_v2 = rows.iter().find(|r| r.name == "local-demo").unwrap();
+    assert_eq!(demo_v2.title, "Local Demo v2");
+    assert!(!demo_v2.approved, "grant must be revoked when [access] changes");
+    assert!(!demo_v2.enabled);
+    assert!(
+        fs::read_to_string(user_root.join("local-demo/View.tsx"))
+            .unwrap()
+            .contains("V2")
+    );
+}
+
+#[test]
+fn json_state_supports_nested_objects_up_to_64kib_and_rejects_oversized() {
+    let source = r#"
+        import { bip, Button, mount, signal, Text } from "@bip/api";
+        function JsonStateProbe() {
+          const snap = bip.state<{ items: number[]; meta: { ok: boolean } } | null>("snap", null);
+          const status = signal("Idle");
+          async function writeValid() {
+            await snap.set({ items: [1, 2, 3], meta: { ok: true } });
+          }
+          async function writeTooBig() {
+            try {
+              await bip.state<string>("huge", "").set("x".repeat(65 * 1024));
+              status.set("UnexpectedOk");
+            } catch (e) {
+              status.set("Rejected64K");
+            }
+          }
+          const summary = () => {
+            const v = snap();
+            return v ? `len=${v.items.length}:${v.meta.ok}` : "empty";
+          };
+          return (
+            <Button onPress={writeValid}>
+              <Text>{summary()}</Text>
+              <Button onPress={writeTooBig}><Text>Big</Text></Button>
+              <Text>{status()}</Text>
+            </Button>
+          );
+        }
+        mount(JsonStateProbe);
+    "#;
+    let sources = modules::load(None, "JsonStateProbe.tsx".into(), source.into()).unwrap();
+    let program = runtime::compile(&sources, &Access::default()).unwrap();
+    let mut first = start("json-state", runtime::bundle("json-state", &program).unwrap());
+    let mut peer = start("json-state", runtime::bundle("json-state", &program).unwrap());
+    first.wait_for("empty").unwrap();
+    peer.wait_for("empty").unwrap();
+    first.press("empty").unwrap();
+    peer.wait_for("len=3:true").unwrap();
+    first.press("Big").unwrap();
+    first.wait_for("Rejected64K").unwrap();
+}
+
+#[test]
+fn surface_injection_and_settings_broadcast_reach_guest_vm() {
+    let source = r#"
+        import { bip, mount, signal, Text, View } from "@bip/api";
+        function SurfaceProbe() {
+          const threshold = signal("unset");
+          bip.settings.onChange(next => {
+            if ("limit_warning" in next) {
+              threshold.set(String(next.limit_warning));
+            }
+          });
+          return (
+            <View>
+              <Text>{`${bip.surface.kind}/${bip.surface.size}`}</Text>
+              <Text>{`setting=${threshold()}`}</Text>
+            </View>
+          );
+        }
+        mount(SurfaceProbe);
+    "#;
+    let sources = modules::load(None, "SurfaceProbe.tsx".into(), source.into()).unwrap();
+    let island_program = runtime::compile_surface(
+        &sources,
+        &Access::default(),
+        &manifest::SurfaceMeta {
+            kind: "island",
+            size: "half".into(),
+        },
+    )
+    .unwrap();
+    let mut island_guest = start(
+        "surface-probe",
+        runtime::bundle("surface-probe", &island_program).unwrap(),
+    );
+    island_guest.wait_for("island/half").unwrap();
+    island_guest.wait_for("setting=unset").unwrap();
+
+    // Broadcasting updated settings pushes immediately to live subscribed surfaces.
+    runtime::broadcast_settings("surface-probe", json!({ "limit_warning": "10" }));
+    island_guest.wait_for("setting=10").unwrap();
+
+    // Verify launcher surface injection too.
+    let launcher_program = runtime::compile_surface(
+        &sources,
+        &Access::default(),
+        &manifest::SurfaceMeta {
+            kind: "launcher",
+            size: "compact".into(),
+        },
+    )
+    .unwrap();
+    let mut launcher_guest = start(
+        "surface-probe-launcher",
+        runtime::bundle("surface-probe-launcher", &launcher_program).unwrap(),
+    );
+    launcher_guest.wait_for("launcher/compact").unwrap();
+}
+
+#[test]
+fn island_theme_forces_dark_palette_and_tile_surface_in_both_modes() {
+    let base = include_str!("../../../../theme.json");
+    let island_raw = runtime::island_theme_from(base);
+    let parsed: Value = serde_json::from_str(&island_raw).unwrap();
+    let dark = parsed["cssVars"]["dark"].as_object().unwrap();
+    let light = parsed["cssVars"]["light"].as_object().unwrap();
+
+    assert_eq!(light, dark, "island theme must mirror dark tokens into light mode");
+    let tile = dark["island-tile"].as_str().unwrap();
+    assert_eq!(dark["background"].as_str().unwrap(), tile);
+    assert_eq!(dark["card"].as_str().unwrap(), tile);
+    assert_eq!(light["background"].as_str().unwrap(), tile);
+    assert_eq!(light["card"].as_str().unwrap(), tile);
+    assert_eq!(light["foreground"].as_str().unwrap(), dark["foreground"].as_str().unwrap());
+}
+
+#[test]
+fn card_actions_validate_and_emit_widget_route() {
+    let rx = runtime::subscribe_launcher();
+    runtime::launcher_call_with(
+        "card-actions-test",
+        Some("card-actions-test/limits"),
+        "bip.launcher.set_card_actions",
+        json!({
+            "actions": [
+                { "id": "codex", "label": "Open Codex Usage", "shortcut": "mod+1" },
+                { "id": "refresh", "label": "Refresh AI Limits" }
+            ]
+        }),
+        |_| Ok(()),
+    )
+    .unwrap();
+    let mut ev = None;
+    while let Ok(item) = rx.try_recv() {
+        if item["owner"] == "card-actions-test" {
+            ev = Some(item);
+            break;
+        }
+    }
+    assert_eq!(
+        ev.expect("expected card-actions event"),
+        json!({
+            "kind": "card-actions",
+            "owner": "card-actions-test",
+            "widget": "card-actions-test/limits",
+            "actions": [
+                { "id": "codex", "label": "Open Codex Usage", "shortcut": "mod+1" },
+                { "id": "refresh", "label": "Refresh AI Limits" }
+            ]
+        })
+    );
+
+    // Reject > 12 actions, duplicate ids, invalid slug, bad label, bad shortcut.
+    let thirteen: Vec<Value> = (0..13)
+        .map(|i| json!({"id": format!("a{i}"), "label": format!("Action {i}")}))
+        .collect();
+    assert!(
+        runtime::launcher_call_with(
+            "ai-usage",
+            Some("ai-usage/limits"),
+            "bip.launcher.set_card_actions",
+            json!({"actions": thirteen}),
+            |_| Ok(()),
+        )
+        .is_err()
+    );
+    for bad in [
+        json!({"actions": [{"id": "dup", "label": "One"}, {"id": "dup", "label": "Two"}]}),
+        json!({"actions": [{"id": "Bad Id", "label": "One"}]}),
+        json!({"actions": [{"id": "ok", "label": "   "}]}),
+        json!({"actions": [{"id": "ok", "label": "line1\nline2"}]}),
+        json!({"actions": [{"id": "ok", "label": "x".repeat(65)}]}),
+        json!({"actions": [{"id": "ok", "label": "Valid", "shortcut": "x".repeat(33)}]}),
+    ] {
+        assert!(
+            runtime::launcher_call_with(
+                "ai-usage",
+                Some("ai-usage/limits"),
+                "bip.launcher.set_card_actions",
+                bad,
+                |_| Ok(()),
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn real_ai_usage_and_amp_widgets_mount_and_render_in_quickjs() {
+    let ext_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let empty_user = tempfile::tempdir().unwrap();
+
+    // 1. ai-usage launcher widget renders Codex and Antigravity with <Ring>.
+    let (modules, access, _, surface) = manifest::source_in(
+        empty_user.path(),
+        Some(&ext_root),
+        "ai-usage",
+        "limits",
+        "launcher",
+        |_, _| true,
+    )
+    .unwrap();
+    let program = runtime::compile_surface(&modules, &access, &surface).unwrap();
+    let mut launcher_ai = start(
+        "ai-usage",
+        runtime::bundle("ai-usage", &program).unwrap(),
+    );
+    launcher_ai.wait_for("Codex").unwrap();
+    launcher_ai.wait_for("Antigravity").unwrap();
+
+    // 2. ai-usage island widget renders AI Limits Remaining tile with <Ring>.
+    let (modules, access, _, surface) = manifest::source_in(
+        empty_user.path(),
+        Some(&ext_root),
+        "ai-usage",
+        "limits",
+        "island",
+        |_, _| true,
+    )
+    .unwrap();
+    let program = runtime::compile_surface(&modules, &access, &surface).unwrap();
+    let mut island_ai = start(
+        "ai-usage",
+        runtime::bundle("ai-usage", &program).unwrap(),
+    );
+    island_ai.wait_for("AI Limits Remaining").unwrap();
+    island_ai.wait_for("Codex").unwrap();
+    island_ai.wait_for("Antigravity").unwrap();
+
+    // 3. amp island widget renders Amp Threads tile cleanly when installed/enabled.
+    let (modules, access, _, surface) = manifest::source_with_state(
+        empty_user.path(),
+        Some(&ext_root),
+        "amp",
+        "threads",
+        "island",
+        |_, _| true,
+        |_| Some((true, Some("bundled".into()))),
+    )
+    .unwrap();
+    let program = runtime::compile_surface(&modules, &access, &surface).unwrap();
+    let mut island_amp = start("amp", runtime::bundle("amp", &program).unwrap());
+    island_amp.wait_for("Amp Threads").unwrap();
 }

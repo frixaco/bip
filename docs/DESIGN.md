@@ -226,8 +226,8 @@ An extension is a folder of TSX in `~/.config/bip/extensions/<name>/`. It can dr
 NSH's built-in extension packages cannot do this job. They need a signed `.nshpkg`, they "run from the next start", "an extension cannot be unloaded", and each "runs in the same VM, with the same access" as the app. Bip uses NSH's embedding API instead. NSH's embedding guide says "each view is an independent engine, so a host can show several at once", and a desktop `AppView` loads plain JS source at run time with `view.load(Bundle::source(code))`. NSH's bundler is a Rust crate with no Node dependency, so bip compiles TSX itself.
 
 ```
-save Card.tsx
-   │  file watcher (Rust)
+save Widget.tsx
+   │  event-driven notify watcher (Rust, ~100 ms debounce, zero polling at rest)
    ▼
 nsh-bundler: strip types, compile JSX, bundle to one module     background thread
    │  error? show file:line in a toast, keep the old version running
@@ -238,38 +238,58 @@ AppView::load(Bundle::source(js)) on each live surface of that extension
 new code is on screen; state kept in bip.state() survives, component-local signals reset
 ```
 
-A manifest declares what an extension contributes, so the palette can list its commands without running any of its code. Each surface runs in an engine of its own, and so does a background task. An engine starts when its surface becomes visible or its timer fires, and stops after it has been idle. A search provider's engine starts when the palette opens. A background task and a search provider have no surface, so each runs in an `AppView` that is never put in a window. NSH does not document that, and the first spike tests it. If it fails, they run in a window that is never shown.
+A manifest declares what an extension contributes, so the palette can list its commands without running any of its code. Each surface runs in an engine of its own, and so does a background task. An engine starts when its surface becomes visible or its timer fires, and task/search engines stop after 30 s idle. Dynamic Island widget engines stay warm in an island `AppView` cache across notch expand/collapse so reopening the notch renders immediately with zero QuickJS boot, and are evicted when the extension is disabled, reloaded, or removed, or when the island is switched off. Island surfaces also receive a forced-dark blackout theme override so island tiles stay dark even when macOS is in Light Mode. A search provider's engine starts when the palette opens. A background task and a search provider have no surface, so each runs in an offscreen `AppView`. Task timeouts match their workload: 2 s for `search`, 15 s for `action` commands, and 30 s for `[[background]]` tasks.
 
 ```toml
 # ~/.config/bip/extensions/ai-usage/extension.toml
 name  = "ai-usage"
 title = "AI Usage"
 api   = "1"
+default_enabled = true # honored only for signed bundled extensions
 
 [[command]]            # a row in the launcher
 id = "show"
 title = "AI Usage"
 mode = "view"          # view | action
-entry = "src/Usage.tsx"
+entry = "src/View.tsx"
 
-[[widget]]             # a card; the user places it on any surface
+[[widget]]             # a unified tile; the user places it in launcher cards and/or island.modules
 id = "limits"
-entry = "src/Card.tsx"
+title = "AI Limits"
+entry = "src/Widget.tsx" # or separate launcher_entry / island_entry
 surfaces = ["launcher", "island"]
+launcher_span = 8      # 3 | 4 | 6 | 8 | 9 | 12 (default 6)
+island_size = "half"   # "half" | "full" (default "half")
 
-[[background]]         # runs with no UI
+[[background]]         # runs with no UI (30 s call timeout)
 entry = "src/poll.ts"
 every = "3m"
 
+[[setting]]            # rendered inline in Manage Extensions → Settings
+key = "limit_warning"
+title = "Low quota threshold (%)"
+type = "choice"        # bool | string | choice | secret
+options = ["10", "20", "30"]
+default = "20"
+description = "Highlight remaining quota rings in amber at or below this percentage."
+
+[[setting]]
+key = "claude_api_key"
+title = "Claude API Key"
+type = "secret"        # requires [access].secrets = true; stored in OS Keychain
+placeholder = "sk-ant-…"
+
 [access]
-exec = ["agy", "codex"]        # or "*"
+exec = ["codex", "agy"]        # or "*"
+net = ["api.anthropic.com"]
+secrets = true
 # clipboard = true              # the clipboard and its history
 # inherit_permissions = true    # programs it starts keep bip's macOS permissions
 ```
 
-Extensions contribute six kinds of thing: commands, widgets, island modules, search providers, background tasks and hotkey actions. A widget is one component that bip mounts wherever the user places it: [the launcher's cards](#cards-are-buttons-in-one-row-or-two), the island or a floating panel. The shell places it with an `<ExtensionSurface>` element, a native component whose platform view is that extension's `AppView`.
+Extensions contribute six kinds of thing: commands, widgets (unified across launcher cards and Dynamic Island tiles), search providers, background tasks, settings (`[[setting]]`), and hotkey actions. A widget declares `title`, `surfaces` (`["launcher", "island"]`), `launcher_span` (`3 | 4 | 6 | 8 | 9 | 12`, default `6`), `island_size` (`"half" | "full"`, default `"half"`), and either a shared `entry` or optional per-surface `launcher_entry` / `island_entry`. Inside a widget, `bip.surface` reports `{ kind: "view" | "launcher" | "island", size: "compact" | "half" | "full" }` so a single component can adapt its layout to each surface. The shell places widgets with `<ExtensionSurface>`, a native component whose platform view is that extension's `AppView`.
 
-An `AppView` owns one engine, so a widget placed in both the launcher and the island runs twice. `bip.state()` keeps the copies in step: the kernel holds the value, and a write from one engine reaches the others as an event. Ordinary signals stay local to their surface. Work that should happen once, such as polling a provider, belongs in `[[background]]`, which runs once however many surfaces are visible. Each engine costs memory, and the first spike measures how much.
+An `AppView` owns one engine, so a widget placed in both the launcher and the island runs twice. `bip.state()` keeps the copies in step: the kernel holds serialized JSON values up to 64 KiB per key, and a write from one engine reaches the others as an event and survives hot reloads. Ordinary signals stay local to their surface. Work that should happen once, such as polling a provider, belongs in `[[background]]`, which runs once however many surfaces are visible.
 
 Extensions reach the machine through `@bip/api`, which calls the kernel over NSH's host channel (`host.call`, `host.on`). The kernel checks each call against the extension's `[access]` table and then does the work in Rust, outside NSH's sandbox. That is how an extension gets a real `exec` when NSH's own `process` module accepts only exact command names.
 
@@ -286,29 +306,35 @@ Every other NSH capability stays off.
 
 | API area | What it offers |
 | --- | --- |
-| `exec`, `spawn` | run any program, stream its output, write to stdin |
-| `fs` | read, write, list, watch |
+| `surface` | synchronous `{ kind: "view" \| "launcher" \| "island", size: "compact" \| "half" \| "full" }` metadata |
+| `exec` | run declared programs (`[access].exec`) with stdin/timeout using the user's login-shell environment |
+| `fs` | sandboxed `readText`, `writeText`, `remove`, `list` in the extension's private data directory |
 | `fetch`, `WebSocket` | NSH's globals, limited to the hosts in `net` |
-| `state`, `storage`, `secrets` | reactive state that survives reloads; per-extension key-value store; OS keychain |
-| `clipboard` | read, write, history, paste into the frontmost app; needs `clipboard = true` |
-| `apps`, `windows` | list, launch, focus, frontmost app and its changes |
-| `launcher` | push a view, show a toast or HUD, close the palette, give a row or card its ⌘K actions |
+| `state`, `storage`, `secrets`, `settings` | reactive 64 KiB JSON state across reloads/surfaces; persistent 64 KiB JSON KV store; OS keychain (`[access].secrets`); reactive declared `[[setting]]` values (`get`, `list`, `onChange`, `values`) |
+| `clipboard` | `readText`, `writeText`; needs `[access].clipboard = true` |
+| `openUrl` | open an external `http(s)` URL in the default browser |
+| `apps`, `windows` | `apps.list`, `apps.frontmost`, `apps.launch`; `windows.list`, `windows.focus` (requires Accessibility + `[window_access]`) |
+| `launcher` | `pushView`, `toast`, `hud`, `close`, and launcher card `⌘K` actions (`setCardActions`, `onCardAction`) |
 | `search` | register a provider that answers queries |
-| `island` | post an activity, update its progress, end it |
-| `hotkeys`, `power`, `audio` | offer an action that a line in `[hotkeys]` can bind; hold a keep-awake session; read and set per-app volume |
-| `ui` | bip's styled components, so an extension matches the shell without copying its CSS |
+| `island` | `push` and `end` extension-owned activities, with optional `when` bundle filter and `sound` (`"done" \| "attention"`) audio cues |
+| `hotkeys`, `power`, `audio` | `hotkeys.list`; `power.hold` / `release`; `audio.snapshot`, `setAppVolume`, `setAppMuted` |
+| `ui`, `<Ring>` | bip's V5 class presets (including `ui.islandTile`, `ui.islandHeading`, `ui.islandTitle`, `ui.islandMuted`, `ui.islandRow`) and `<Ring>` circular gauge component |
 
 An extension can import npm packages, which bip's bundler compiles in. The engine is QuickJS, not Node: NSH provides `buffer`, `crypto`, `fs/promises`, `net`, `os`, `path`, `process`, `url`, `websocket` and `zlib`, and a package that needs any other Node built-in does not load. Raycast extensions do not run in bip.
 
-Currently, Bip accepts static ES imports of `@bip/api`, relative files and installed packages inside the user extension's folder. Resolution runs before the guest's permissions apply, so even `package.json` lookups use a directory handle limited to that folder. Bip compiles the reachable modules into one in-memory bundle with named chunks. It does not yet expose Node built-ins to these packages. Manifests declaring `[access]` (`exec`, `net`, `secrets`, `inherit_permissions`) stay disabled until approved in **Manage Extensions**, and any change to `[access]` invalidates the grant until re-approved.
+Currently, Bip accepts static ES imports of `@bip/api`, relative files and installed packages inside the user extension's folder. Resolution runs before the guest's permissions apply, so even `package.json` lookups use a directory handle limited to that folder. Bip compiles the reachable modules into one in-memory bundle with named chunks. It does not yet expose Node built-ins to these packages. User manifests declaring `[access]` (`exec`, `net`, `secrets`, `clipboard`, `inherit_permissions`) stay disabled until approved in **Manage Extensions**, and any change to `[access]` invalidates the grant until re-approved. Signed first-party extensions bundled inside the app (`Contents/Resources/Extensions`) are trusted by the app's code signature without a manual approval prompt; if a user overrides a bundled extension on disk in `~/.config/bip/extensions/<name>/`, Bip revokes automatic trust and requires explicit approval of its `[access]` table.
 
-An extension that needs something the API lacks ships a helper executable and talks to it over `spawn`. Extensions cannot load Rust at run time, because NSH compiles Rust modules into the app.
+An extension that needs something the API lacks ships a helper executable and talks to it over `exec`. Extensions cannot load Rust at run time, because NSH compiles Rust modules into the app.
 
-Trust is simple while every extension is yours. An extension in your config folder gets what its manifest asks for, including `exec = ["*"]`, and bip asks once when an `[access]` table first appears or changes. Each engine has NSH's embedding limits, which default to a 256 MB heap and 2 seconds per call into JS, so slow JavaScript stalls one surface and nothing else. A marketplace with stricter defaults is out of scope.
+Trust is simple while every extension is yours. An extension in your config folder gets what its manifest asks for, including `exec = ["*"]`, and bip asks once when an `[access]` table first appears or changes. Each engine has NSH's embedding limits, which default to a 256 MB heap and 2 seconds per synchronous JS call, so slow JavaScript stalls one surface and nothing else. A marketplace with stricter defaults is out of scope.
 
 A native crash is not contained. Every engine is a thread in bip's process, so a crash in NSH's native code that one extension triggers takes down all of bip, with its hotkeys and clipboard capture. Only a Rust panic inside an extension's engine stays inside that engine's thread, and then that surface alone stops. Tinycast runs each extension in a process of its own. Bip cannot do that with NSH, because an `AppView` is a view in the process that owns the window. [Crash recovery](#after-a-crash-launchd-starts-bip-again) brings bip back, without extensions if the crash repeats.
 
-Managing extensions is live. **Manage Extensions** in the palette lists each one with its state, memory, last error and log, and can reload, disable or remove it. `bip ext new <name>` writes a folder with a `tsconfig.json` and the `@bip/api` types, so the editor completes the API. Bip's own AI Usage and Amp extensions are written this way, against the public API only, which proves the API has enough room. Both ship inside the app, and **Manage Extensions** can switch them off.
+Managing extensions lives in the palette's **Manage Extensions** view. It persists enable/disable state and provenance in `StateDb` v3 (`ext_state` and `ext_settings` tables), shows each extension's running state, call count, heap ceiling, last error, and recent logs, and renders an inline **Settings** drawer directly from `[[setting]]` (`bool`, `string`, `choice`, and Keychain-backed `secret` fields). From the same view you can **Install** from the bundled catalog (`bundled:<name>`), a local folder, or an `https://` Git repository (with dry-run manifest and compile verification of every entry before staging into `~/.config/bip/extensions/`), **Verify** any extension, **Update** a Git/local install or reset a user override back to the bundled copy, **Approve/Revoke** `[access]`, **Reload**, or **Remove** user extensions. `bip ext new <name>` writes a folder with a `tsconfig.json` and the `@bip/api` types, so the editor completes the API.
+
+Bip's own first-party extensions are written against `@bip/api` only and ship inside the app bundle:
+- **`ai-usage`** (`default_enabled = true`): bundled and active by default on fresh installs, trusted by the app's signature unless overridden on disk. Provides the `ai-usage/limits` widget on both launcher cards and Dynamic Island, plus the **AI Usage** command view and `claude_api_key` / `limit_warning` settings.
+- **`amp`**: bundled and one-click installable from **Manage Extensions** (inactive until installed). Provides the `amp/threads` widget on both launcher cards and Dynamic Island, the **Amp Threads** command view, and `api_token` / `sounds` settings.
 
 One part of this design goes beyond what NSH documents, and the first spike tests it: mounting an `AppView` inside another NSH window as a native component. NSH documents both halves separately. If it fails, extension surfaces become child windows that bip positions over the shell.
 
@@ -341,7 +367,7 @@ The settings window changes a value in the file that supplies it. If `hosts/<hos
 [launcher]
 reopen_within = "30s"                  # "0s" always starts clean
 widgets = [                            # one list per row, two rows at most; widths in twelfths
-  ["ai-usage/limits:6", "keep-awake:3", "now-playing:3"],
+  ["ai-usage/limits:8", "keep-awake:4"],
 ]
 
 [clipboard]
@@ -392,11 +418,12 @@ open_on = "hover"                      # hover or click
 haptics = true
 full_screen = "hide"                   # hide or show
 finished_for = "5s"
-limit_warning = 80                     # percent used
+modules = ["ai-usage/limits", "servers", "shelf"] # built-ins ("servers", "shelf") and "<ext>/<widget>" tiles
+show_awake = true
+show_servers = true
+show_shelf = true
+show_media_hud = true
 processes = ["opencode"]               # programs to list that open no port
-
-[sounds]
-agents = true
 
 [updates]
 mode = "ask"                           # install, ask or off
@@ -428,11 +455,11 @@ Machine state never enters this folder. Clipboard history, usage ranking, the fi
 
 Bip reads `~/.config/bip` and leaves the launcher shortcut customizable in `[hotkeys]` (for example, `"cmd+space" = "bip.toggle"`). `[aliases]` maps row ids to strings, `[hidden]` and `[favorites]` map them to booleans, and `[quicklinks]` maps site shortcuts to URL templates. These tables default to empty overrides. `clipboard.enabled` and `island.enabled` are booleans, both off until you opt in, so starting Bip alongside your existing utilities starts neither a clipboard recorder nor a second notch panel. `files.roots` starts empty (`[]`) on first launch until you pick folders or enable `~` with the one-click **Add Home (`~`)** option in Settings, so macOS TCC prompts for Desktop, Documents, and Downloads never ambush you unexpectedly at launch. The default widget row pairs AI limits (remaining rings) with an interactive Keep Awake card. A provider without access shows its connection state, never a made-up value.
 
-`launcher.favorite_order` is an array of row ids. It defaults to empty, which leaves favorites in file order. Moving a favorite writes the order without moving settings between files. `launcher.usage` is a boolean, off until you enable the AI limits card's local provider connections. An empty URL disables a built-in quicklink.
+`launcher.favorite_order` is an array of row ids. It defaults to empty, which leaves favorites in file order. Moving a favorite writes the order without moving settings between files. An empty URL disables a built-in quicklink.
 
-`island.agents` is a boolean, off until you choose to show Amp threads. `sounds.agents` defaults to true. The login agent is opt-in through the signed package's General settings. Its registration belongs to macOS, not to synced dotfiles. The host-specific filename uses the local name returned by `hostname` without a network lookup.
+The login agent is opt-in through the signed package's General settings. Its registration belongs to macOS, not to synced dotfiles. The host-specific filename uses the local name returned by `hostname` without a network lookup.
 
-`island.media_keys` is a boolean, off by default. When enabled, Bip handles volume and brightness only with full Accessibility access, no conflicting key filter and a visible island. If access is missing, **Open Settings** in Dynamic Island settings takes you to the permission pane. Bip checks again when that window regains focus and at each press. A missing heartbeat returns the keys to macOS within 2.5 seconds. `island.widgets` is an array of extension widget IDs and defaults to empty.
+`island.modules` is a single ordered list that holds both built-in modules (`"servers"`, `"shelf"`) and extension widgets (`"ai-usage/limits"`, `"amp/threads"`, `"<ext>/<widget>"`), defaulting to `["ai-usage/limits", "servers", "shelf"]`. `island.show_awake`, `island.show_servers`, `island.show_shelf`, and `island.show_media_hud` toggle built-in island strips without losing your module order. `island.media_keys` is a boolean, off by default. When enabled, Bip handles volume and brightness only with full Accessibility access, no conflicting key filter and a visible island. If access is missing, **Open Settings** in Dynamic Island settings takes you to the permission pane. Bip checks again when that window regains focus and at each press. A missing heartbeat returns the keys to macOS within 2.5 seconds. Extension-specific options (such as AI Usage's `claude_api_key` and `limit_warning`, or Amp's `api_token` and `sounds`) live in each extension's `[[setting]]` schema and are edited inline in **Manage Extensions**.
 
 ## The palette is a full window, and ⌘K lists what you can do with a row
 
@@ -477,7 +504,7 @@ The kernel sends a row's actions along with the row, so Quickshell shows the sam
 
 ### Cards are interactive widgets in one row or two
 
-Cards sit under the lens strip when the search field is empty and disappear with the first character you type. The default pair is **AI Limits Remaining** and **Keep Awake**, and any extension can add more. Every card shares the row height (`76 pt` in the V5 layout) on a 12-column grid (up to four cards per row, one row by default unless you add a second). While `launcher.usage` is enabled, AI limits stay warm via a 3-minute background poller and persistent `Storage` cache (refreshing on reveal only when older than 60 s), so remaining rings appear immediately when the palette opens without an empty loading flash.
+Cards sit under the lens strip when the search field is empty and disappear with the first character you type. The default pair is **AI Limits Remaining** (`ai-usage/limits`, 8 columns) and **Keep Awake** (`keep-awake`, 4 columns), and any extension widget declaring `"launcher"` in `surfaces` can be placed alongside them. Every card shares the row height (`76 pt` in the V5 layout) on a 12-column grid (up to four cards per row, each 3–12 columns totaling at most 12 per row, one row by default unless you add a second). **Settings → Widgets** provides direct edge-drag resizing and drag-to-reorder on the grid alongside clean widget toggles. While the bundled `ai-usage` extension is enabled, its 3-minute `[[background]]` task keeps limits warm in `bip.state` and `bip.storage`, so remaining rings appear immediately when the palette opens without an empty loading flash.
 
 You can press a card or a part of it with the pointer. From the keyboard, ↑ from the first result selects the cards, the arrow keys move between them, and Enter presses the selected one.
 
@@ -767,25 +794,26 @@ During that quarter second the trackpad builds up to the opening: three light ti
 
 An activity is temporary: a build, an agent thread, a keep-awake session. A module is a small widget that stays. Neither widens the closed island. Even volume and brightness notices appear only inside the open panel. Displays without a notch show a small unlabeled handle during activity. The accessibility hint summarizes up to two items, prioritizing requests over progress and progress over ambient information.
 
-This is the locked expanded layout (**2 rows, 3 tiles** inside a solid pure-black `620 pt` island, plus a clean top bar with `Awake · <remaining>` and a subtle settings gear icon):
+The expanded island (`620 pt` solid pure-black panel, plus a clean top bar with `Awake · <remaining>` and a subtle settings gear icon) renders a **unified 2-column / full-width tile grid** driven by `island.modules` (default `["ai-usage/limits", "servers", "shelf"]`). Built-in tiles (`"servers"` at `"half"` width, `"shelf"` at `"full"` width) and extension tiles (`"ai-usage/limits"`, `"amp/threads"`, or any `"<ext>/<widget>"` with `"island"` in `surfaces` and `island_size = "half" | "full"`) flow through the same row packer: adjacent `"half"` tiles pair side by side (50% / 50%) and `"full"` tiles span the full width (100%). Extension tiles stay warm in the island `AppView` cache across notch expand/collapse and receive the forced-dark blackout theme automatically.
 
 | Surface / Tile | Shows | Comes from | Milestone |
 | --- | --- | --- | --- |
 | Top bar (right) | Keep-awake countdown (`Awake · 1h 42m`) and subtle settings gear | kernel | M4 |
-| Row 1, Left (50%) | **AI Limits Remaining**: circular gauges of remaining % for Codex and Antigravity, plus weekly remaining & reset dates | AI Usage extension | M3 |
-| Row 1, Right (50%) | **Servers**: compact scrollable list of running dev servers and watched processes with port numbers | kernel | M3 |
-| Row 2, Full width (100%) | **File Shelf**: horizontally scrollable file chips (drag any single file out to remove it from the stack) plus a dedicated **`Drag All (N)`** stack handle. Dragging files over the closed notch shows an expanding black/amber drop halo (`Drop N files to shelf`) | kernel + native drag source | M4 |
-| Transient HUD (inside island) | Volume & brightness sliders in place of macOS's own HUD, and short clipboard copy / script progress notices | kernel / `bip island push` | M3, M4 |
+| Row 1, Left (`half`, default) | **AI Limits Remaining** (`ai-usage/limits`): circular `<Ring>` gauges of remaining % for Codex, Antigravity, and optional Claude, plus weekly remaining & reset dates | bundled `ai-usage` extension (enabled by default) | M3 |
+| Row 1, Right (`half`, default) | **Servers** (`servers`): compact scrollable list of running dev servers and watched processes with port numbers | kernel | M3 |
+| Row 2, Full width (`full`, default) | **File Shelf** (`shelf`): horizontally scrollable file chips (drag any single file out to remove it from the stack) plus a dedicated **`Drag All (N)`** stack handle. Dragging files over the closed notch shows an expanding black/amber drop halo (`Drop N files to shelf`) | kernel + native drag source | M4 |
+| Optional extension tiles | Any installed extension widget added to `island.modules` (for example, `amp/threads` from the bundled `amp` extension) | `@bip/api` extensions | M3 |
+| Transient HUD (inside island) | Volume & brightness sliders in place of macOS's own HUD, and short clipboard copy / script progress / agent activity notices | kernel / `bip island push` / `bip.island.push` | M3, M4 |
 
-Now Playing, Amp thread tiles, and Favorite Apps are omitted from the default expanded island to keep it uncluttered (Amp thread completion sounds and optional extension modules remain available). A finished transient activity stays for 5 seconds. Each line has a switch under `[island]`.
+Now Playing, Amp threads, and Favorite Apps are omitted from the default `island.modules` to keep the expanded island uncluttered; `amp` is one-click installable from **Manage Extensions** and its `amp/threads` tile can be added to `island.modules` whenever desired. A finished transient activity stays for `island.finished_for` (5 seconds by default). Built-in strips (`show_awake`, `show_servers`, `show_shelf`, `show_media_hud`) each have a switch under `[island]`.
 
-The Amp extension reads `amp top --stream-jsonl`, which prints a line whenever the list of active threads changes. On this Mac each thread carried `id`, `title`, `url`, `project`, `status`, `updatedAt`, `working` and `executorConnected`. A thread whose `working` turns false triggers a finished notification/sound. Amp marks that schema experimental, so the extension treats every field as optional. The stream does not say when a thread waits for approval. Amp's external API does, as `awaiting_approval`, with an access token and a delay of about ten seconds.
+The bundled `amp` extension runs entirely through `@bip/api` (`bip.exec`, `bip.secrets`, `bip.settings`, `bip.island.push`/`end`). Its background poller reads `amp top --stream-jsonl` (where each thread carries optional `id`, `title`, `url`, `project`, `status`, `updatedAt`, `working`, and `executorConnected` fields) and, when the user sets an `api_token` secret in **Manage Extensions → Settings**, checks Amp's external API for `awaiting_approval`. Transitions post transient island activities with optional `sound` cues (`"done"` / `"attention"`) governed by the extension's `sounds` setting.
 
-AI Usage reads each provider through its local CLI. Codex answers `account/rateLimits/read` through `codex app-server`. Antigravity's [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage) reports the fraction remaining. Both the launcher card and the island display **percentage remaining** (not percentage used) with circular rings and reset countdowns. Both commands returned limits on this Mac.
+The bundled `ai-usage` extension also runs entirely through `@bip/api`: its background task queries Codex (`codex app-server` `account/rateLimits/read`), Antigravity ([`agy usage --json`](https://antigravity.google/docs/cli/commands/usage)), and optional Claude limits (when `claude_api_key` is set in **Manage Extensions → Settings**), publishing remaining-percentage snapshots into `bip.state` and `bip.storage` for both the launcher card and the island tile. Both surfaces render **percentage remaining** with `<Ring>` gauges and reset countdowns.
 
 Dev servers are the programs of yours that listen on a port. The kernel asks macOS for them while the list is on screen, so it costs nothing the rest of the time. `lsof` took 35 ms for this on your Mac. Programs that live inside an app bundle or a system folder are left out. In that test this kept three rows, among them a Node server on port 3000 and Bun on 5392, and hid five. A click opens the address in the browser, and Stop ends the process after a question. A program without a port, such as opencode, appears once you add its name to `processes`.
 
-The shelf holds references to the files you drop on the notch, not copies, and keeps them until you remove them. NSH gives a view the files dropped on it. I found no way in NSH to start a drag back out to another app, so that half needs a small native component in `ext/bip-native`. Until it exists, a right click on a file in the shelf offers the actions of a file row, such as copy and show in Finder.
+The shelf holds references to the files you drop on the notch, not copies, and keeps them until you remove them. NSH gives a view the files dropped on it. I found no way in NSH to start a drag back out to another app, so that half lives in a native component in `ext/bip-native` (`<FileDragSource>`), while right-clicking a file in the shelf also offers copy, reveal in Finder, and remove actions.
 
 To show volume and brightness itself, bip takes those keys with an event tap and makes the change, because otherwise macOS draws its own display as well. Without Accessibility, bip leaves the keys and the display to macOS.
 
@@ -793,20 +821,21 @@ Bip checks for Vorssaint and competing filters before taking a key. If one appea
 
 On macOS 27.3.1 the signed prototype handled nine synthetic system key presses. Independent readings confirmed steps of 1/16 for volume and brightness, 1/64 with ⇧⌥, and mute. A downstream observer saw both press and release without Bip's tap and neither with it. This run did not test the physical keyboard or record the system's own display.
 
-Modules follow the app in front. The kernel publishes the frontmost app, and an island module can name the apps it belongs to. While one of them is in front, that module leads the summary.
+Extensions contribute island tiles through `[[widget]]` with `"island"` in `surfaces` and `island_size = "half" | "full"`, and can also post transient activities with a `when` bundle filter so context-specific status leads while that app is in front:
 
 ```toml
-[[island]]
-id    = "threads"
-entry = "src/Island.tsx"
-when  = ["com.superlogical.rex"]   # first while Rex is in front; leave out to show always
+[[widget]]
+id = "threads"
+title = "Amp Threads"
+entry = "src/Widget.tsx"
+surfaces = ["launcher", "island"]
+launcher_span = 6
+island_size = "half"
 ```
 
-With Rex in front the island leads with agent threads. With Music or Spotify in front it leads with playback controls, with a meeting app the microphone state, and with an editor the build or test status your scripts push.
+Opening works as on an iPhone: the black shape grows smoothly into the `620 pt` black island. Every tile, server, or shelf item is directly interactive, and a click on the black padding around them does nothing.
 
-Opening works as on an iPhone: the black shape grows smoothly into the `620 pt` 2-row, 3-tile black island. Every server or shelf item is directly interactive, and a click on the black padding around them does nothing.
-
-Scripts and agents post to the island without writing an extension: `bip island push --id build --title "Building" --progress 0.4`, then `bip island end --id build --title "Build passed"`. `--when com.superlogical.rex` puts such an activity first while Rex is in front, like `when` in a manifest. An `[island]` table in the configuration orders the modules and can switch the island off.
+Scripts and agents post to the island without writing an extension: `bip island push --id build --title "Building" --progress 0.4`, then `bip island end --id build --title "Build passed"`. `--when com.superlogical.rex` puts such an activity first while Rex is in front. `[island].modules` orders the built-in and extension tiles, and `[island].enabled` switches the island on or off.
 
 ## Styling: Bip V5 visual system, on Nex's code structure
 
@@ -847,7 +876,7 @@ Bip checks for updates against an HTTPS release manifest (`[updates].feed_url`, 
 
 NSH 0.11's updater (`nsh/updater`, configured in `nsh.json` under `"updater"` for GitHub Releases `frixaco/bip` with `publicKey`, `source: "runtime"`, `allowHttp: true`, and trusted `packages.roots`) supports two layers of patched updates, coordinated by `src/state/updates.ts`. Bip checks for a signed OTA `.nshpkg` code patch first (`checkForPackage` → `downloadPackage` → `restartToPackage`), which updates TSX/JS code without replacing the signed app shell or invalidating macOS privacy grants. When no newer package applies or the native shell/runtime changed, Bip falls back to a zstd delta-patched whole-app update (`checkForUpdate` → `downloadUpdate` → `installAndRestart`, because `installOnQuit` waits for a quit that can be weeks away). Before either restart, the UI calls `updates.restart` to persist Keep Awake and adjusted Volume Mixer entries in `update-restart.json`; on the next launch `Kernel::open` consumes that snapshot and restores both states (ignoring apps that are no longer running). `scripts/release-patch` builds signed `.nshpkg` patches, `latest.json` + `latest.json.sig`, and zstd delta patches via `scripts/nsh publish` and `scripts/nsh update-manifest`. For local UI iteration against an installed `Bip.app`, pointing `[updates].feed_url` at `http://127.0.0.1:4199/latest.json` and running `scripts/local-patch` publishes a signed local `.nshpkg` + zstd delta patch and nudges the running app (which also checks loopback feeds automatically on palette reveal).
 
-Bip makes a sound in two cases only: an agent finished, or an agent needs you. `agents = false` under `[sounds]` turns that off.
+Bip plays subtle audio cues (`"done"` or `"attention"`) only when an extension or island activity passes `sound` to `bip.island.push` / `bip.island.end` (for example, the optional bundled Amp extension's `sounds` toggle in **Manage Extensions → Settings**).
 
 ## Permissions are requested when a feature is first used
 
@@ -1000,6 +1029,7 @@ You settled the first five on 2026-12-20, the next two on 2026-12-22 and the las
 8. **Island, switcher and limits.** Opening the island works like the one on an iPhone: it grows into a bigger black island with content. The app switcher is for the Mac only. The spikes have no limits for now on an engine's memory, the file index's time and memory, or the delay of an audio tap, and you decide from what they measure.
 9. **Visual system (V5 Clean Pass, 2026-12-25).** Locked across all 9 surfaces: `748×476` Liquid Glass palette with a 5-lens strip (`All`, `Clipboard`, `Mixer`, `Files`, `Servers`; no `Agents` tab), zero bottom footer bars (replaced by a single `?` button), zero decorative indicator dots, remaining-% circular rings for AI limits paired with an interactive Keep Awake card, generic Pinned items (no pinned hotkeys row), icon-driven `⌘K` menus without inline shortcut badges (red trash destructive actions at bottom), reversed 64/36 File Search split with a single `Quick Look` trigger, 2-row 3-tile solid-black Dynamic Island (AI Limits Remaining + scrollable Servers / full-width File Shelf with single-file drag-out + `Drag All` handle + notch drop halo; no player, Amp, or favorites tiles), zero-chrome `⌘Tab` App Switcher without `H`/`Q` shortcuts, ultra-minimal Cleaning Mode, and gear-icon hover tooltips for TOML config paths in Settings.
 10. **Scope locks (`M2-02b`, `M2-27a`, `M3-06`, 2026-12-25).** `[files].roots` stays opt-in (`[]`) on first launch until the user picks folders or clicks **Add Home (`~`)** in Settings so macOS TCC prompts never ambush the user at launch. The macOS system actions table is locked at 12 actions (`lock`, `sleep`, `restart`, `shut-down`, `log-out`, `toggle-appearance`, `toggle-bluetooth`, `mute`, `hide-others`, `eject`, `empty-trash`, `quit-all`) for M2/M4. Packaged builds keep whole-extension reload on save rather than shipping NSH's `dev` hot-patch feature, prioritizing smaller binary size and cleaner isolation.
+11. **Unified extension tiles & first-party migration (2026-12-25).** Main-window launcher cards and Dynamic Island tiles share one `[[widget]]` system (`surfaces`, `launcher_span`, `island_size`) and a unified `island.modules` list (`["ai-usage/limits", "servers", "shelf"]` by default) that mixes built-ins and extension tiles in the same 2-column / full-width grid. Both `ai-usage` (bundled and active by default via app-signature trust) and `amp` (bundled and one-click installable) live completely as first-party `@bip/api` extensions, retiring the hardcoded `launcher.usage`, `island.agents`, `island.show_ai_limits`, `island.widgets`, and `[sounds].agents` config keys. Extension hot reload uses an event-driven `notify` watcher with zero polling at rest, island extension `AppView`s stay warm across notch expand/collapse with forced-dark blackout theming, **Settings → Widgets** replaces legacy presets with direct pointer edge-drag resizing and drag-to-reorder on the 12-column grid, and **Settings → Extensions** (alongside the palette's **Manage Extensions** view) provides version, running/idle status, update, delete, enable/disable, verify/reload/logs, install, and inline `[[setting]]` controls.
 
 ## Sources
 

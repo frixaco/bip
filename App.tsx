@@ -7,10 +7,10 @@ import { OnboardingWindow, initOnboarding, onboardingOpen } from "./src/onboardi
 import { openLink } from "./src/palette/Links";
 import { Palette } from "./src/palette/Palette";
 import { ScriptHud, hud } from "./src/palette/Prompt";
-import { warmLimits } from "./src/state/media";
 import { power, runPower } from "./src/state/power";
 import {
   assignment,
+  cardActions,
   displayForPointer,
   fileRevision,
   message,
@@ -20,6 +20,7 @@ import {
   quit,
   refresh,
   section,
+  type ExtensionCardAction,
 } from "./src/state/profile";
 import { checkForUpdates, installReadyUpdate, isLoopbackFeedUrl, readyUpdate } from "./src/state/updates";
 import { SettingsWindow } from "./src/settings/Settings";
@@ -55,7 +56,6 @@ function App(p: { interactive: boolean }) {
   Application.setQuitMode("explicit");
   cleanup(Application.on("quitRequest", quit));
   backgroundTasks();
-  warmLimits(() => !!profile()?.values.launcher?.usage);
   let disposed = false;
   cleanup(() => { disposed = true; });
   const visible = signal(true);
@@ -216,12 +216,37 @@ function App(p: { interactive: boolean }) {
   ));
   const stop = Bip.onEvent(value => event(value as KernelEvent).catch(fail));
   cleanup(() => { void Promise.resolve(stop).then(unsubscribe => { if (typeof unsubscribe === "function") unsubscribe(); }).catch(() => {}); });
+  let islandWasEnabled = false;
+  effect(() => {
+    const enabled = !!profile()?.values.island?.enabled;
+    if (islandWasEnabled && !enabled) {
+      const evict = (Extensions as unknown as {
+        evictIslandCache?: (name: string | null) => Promise<void> | void;
+      }).evictIslandCache;
+      if (typeof evict === "function") {
+        void Promise.resolve(evict(null)).catch(() => {});
+      }
+    }
+    islandWasEnabled = enabled;
+  });
+
   const stopExt = Extensions.onLauncherEvent(raw => {
     if (disposed || !raw || typeof raw !== "object") return;
-    const ev = raw as { kind?: string; message?: string; title?: string; detail?: string };
+    const ev = raw as {
+      kind?: string;
+      message?: string;
+      title?: string;
+      detail?: string;
+      widget?: string;
+      actions?: ExtensionCardAction[];
+    };
     if (ev.kind === "toast" && ev.message) message.set(ev.message);
     else if (ev.kind === "hud" && ev.title) announce(ev.title, ev.detail ?? "");
     else if (ev.kind === "close") hide(true);
+    else if (ev.kind === "card-actions" && typeof ev.widget === "string" && ev.widget) {
+      const next = Array.isArray(ev.actions) ? ev.actions : [];
+      cardActions.update(prev => ({ ...prev, [ev.widget!]: next }));
+    }
   });
   cleanup(() => { void Promise.resolve(stopExt).then(unsubscribe => { if (typeof unsubscribe === "function") unsubscribe(); }).catch(() => {}); });
   const ready = refresh("start");

@@ -1,13 +1,13 @@
 //! Display-local window coverage and optional trackpad feedback. No pixels,
 //! window titles or application names are needed for the coverage check.
-mod amp;
 pub mod drag;
 mod keys;
+mod sound;
 
 use crate::Mac;
-pub use amp::Agents;
 use block2::RcBlock;
 pub use keys::MediaKeys;
+pub use sound::Agents;
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_foundation::NSOperationQueue;

@@ -11,15 +11,22 @@ use bip_platform::{
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
 
 /// Permission-free worker calls available to every enabled extension.
 pub const BASE_METHODS: &[&str] = &[
     "bip.storage.get",
     "bip.storage.set",
     "bip.storage.remove",
+    "bip.settings.get",
+    "bip.settings.list",
+    "bip.open_url",
     "bip.apps.list",
     "bip.apps.frontmost",
+    "bip.apps.launch",
     "bip.windows.list",
     "bip.windows.focus",
     "bip.power.hold",
@@ -35,8 +42,12 @@ pub const METHODS: &[&str] = &[
     "bip.storage.get",
     "bip.storage.set",
     "bip.storage.remove",
+    "bip.settings.get",
+    "bip.settings.list",
+    "bip.open_url",
     "bip.apps.list",
     "bip.apps.frontmost",
+    "bip.apps.launch",
     "bip.windows.list",
     "bip.windows.focus",
     "bip.power.hold",
@@ -200,6 +211,123 @@ pub fn revoke(db: &StateDb, owner: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn get_state(db: &StateDb, owner: &str) -> Result<Option<(bool, Option<String>)>, String> {
+    db.with(|conn| {
+        conn.query_row(
+            "SELECT enabled, source FROM ext_state WHERE owner=?",
+            [owner],
+            |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()
+    })
+    .map_err(|e| e.to_string())
+}
+
+pub fn set_enabled(db: &StateDb, owner: &str, enabled: bool) -> Result<(), String> {
+    if !valid_key(owner) {
+        return Err("Invalid extension name".into());
+    }
+    db.with(|conn| {
+        conn.execute(
+            "INSERT INTO ext_state(owner, enabled, source) VALUES (?, ?, NULL) ON CONFLICT(owner) DO UPDATE SET enabled=excluded.enabled",
+            params![owner, i64::from(enabled)],
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn set_source(db: &StateDb, owner: &str, source: Option<&str>) -> Result<(), String> {
+    if !valid_key(owner) {
+        return Err("Invalid extension name".into());
+    }
+    db.with(|conn| {
+        conn.execute(
+            "INSERT INTO ext_state(owner, enabled, source) VALUES (?, 1, ?) ON CONFLICT(owner) DO UPDATE SET source=excluded.source",
+            params![owner, source],
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn delete_state(db: &StateDb, owner: &str) -> Result<(), String> {
+    db.with(|conn| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM ext_grants WHERE owner=?", [owner])?;
+        tx.execute("DELETE FROM ext_state WHERE owner=?", [owner])?;
+        tx.execute("DELETE FROM ext_settings WHERE owner=?", [owner])?;
+        tx.execute("DELETE FROM ext_storage WHERE owner=?", [owner])?;
+        tx.commit()
+    })
+    .map_err(|e| e.to_string())
+}
+
+pub fn get_setting(db: &StateDb, owner: &str, key: &str) -> Result<Option<Value>, String> {
+    let text: Option<String> = db
+        .with(|conn| {
+            conn.query_row(
+                "SELECT value FROM ext_settings WHERE owner=? AND key=?",
+                [owner, key],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .map_err(|e| e.to_string())?;
+    text.map(|raw| serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+pub fn list_settings(db: &StateDb, owner: &str) -> Result<BTreeMap<String, Value>, String> {
+    let rows: Vec<(String, String)> = db
+        .with(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT key, value FROM ext_settings WHERE owner=? ORDER BY key",
+            )?;
+            let iter = stmt.query_map([owner], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            iter.collect()
+        })
+        .map_err(|e| e.to_string())?;
+    let mut map = BTreeMap::new();
+    for (key, raw) in rows {
+        let value = serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string())?;
+        map.insert(key, value);
+    }
+    Ok(map)
+}
+
+pub fn set_setting(db: &StateDb, owner: &str, key: &str, value: &Value) -> Result<(), String> {
+    if !valid_key(owner) {
+        return Err("Invalid extension name".into());
+    }
+    if !valid_key(key) {
+        return Err("Invalid setting key".into());
+    }
+    let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
+    if text.len() > 16 * 1024 {
+        return Err("Setting value exceeds 16 KiB".into());
+    }
+    db.with(|conn| {
+        conn.execute(
+            "INSERT INTO ext_settings(owner, key, value) VALUES (?, ?, ?) ON CONFLICT(owner, key) DO UPDATE SET value=excluded.value",
+            params![owner, key, text],
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn remove_setting(db: &StateDb, owner: &str, key: &str) -> Result<(), String> {
+    db.with(|conn| {
+        conn.execute(
+            "DELETE FROM ext_settings WHERE owner=? AND key=?",
+            [owner, key],
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExecRequest {
@@ -208,6 +336,8 @@ struct ExecRequest {
     args: Vec<String>,
     #[serde(default)]
     stdin: Option<String>,
+    #[serde(default)]
+    until_stdout: Option<String>,
     #[serde(default)]
     timeout_ms: Option<u64>,
 }
@@ -283,6 +413,23 @@ pub fn call<P: Platform>(
         "bip.storage.get" | "bip.storage.set" | "bip.storage.remove" => {
             storage(&k.state_db, owner, method, args).map_err(|e| e.to_string())
         }
+        "bip.settings.get" => {
+            let Key { key } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if !valid_key(&key) {
+                return Err("Invalid setting key".into());
+            }
+            Ok(match get_setting(&k.state_db, owner, &key)? {
+                Some(value) => json!({ "value": value }),
+                None => Value::Null,
+            })
+        }
+        "bip.settings.list" if args.is_null() => Ok(json!(list_settings(&k.state_db, owner)?)),
+        "bip.open_url" => {
+            let OpenUrl { url } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            let valid = validate_open_url(&url)?;
+            k.platform.open(valid, false)?;
+            Ok(Value::Null)
+        }
         "bip.exec" => {
             let req: ExecRequest = serde_json::from_value(args).map_err(|e| e.to_string())?;
             if !access.allows_exec(&req.program) {
@@ -297,6 +444,13 @@ pub fn call<P: Platform>(
             if req.stdin.as_ref().is_some_and(|s| s.len() > 1024 * 1024) {
                 return Err("Stdin exceeds 1 MiB".into());
             }
+            if req
+                .until_stdout
+                .as_ref()
+                .is_some_and(|s| s.is_empty() || s.len() > 256 || s.chars().any(char::is_control))
+            {
+                return Err("Invalid until_stdout marker".into());
+            }
             let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(15_000).clamp(100, 60_000));
             let env = json!(k.current_settings().env);
             let out = k.platform.exec(ExecSpec {
@@ -304,6 +458,7 @@ pub fn call<P: Platform>(
                 args: &req.args,
                 env: &env,
                 stdin: req.stdin.as_deref().map(str::as_bytes),
+                until_stdout: req.until_stdout.as_deref(),
                 inherit_permissions: access.inherit_permissions,
                 timeout,
             })?;
@@ -321,6 +476,14 @@ pub fn call<P: Platform>(
         }
         "bip.apps.list" if args.is_null() => Ok(apps(k.platform.bundles(), k.platform.running())),
         "bip.apps.frontmost" if args.is_null() => Ok(json!(k.platform.frontmost_bundle_id())),
+        "bip.apps.launch" => {
+            let AppId { id } = serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if !known_app(&id, &k.platform.bundles(), &k.platform.running()) {
+                return Err("Unknown application".into());
+            }
+            k.platform.app_action(&id, "open")?;
+            Ok(Value::Null)
+        }
         "bip.windows.list" if args.is_null() => {
             windows(&k.platform, &json!({"method":"windows.list"}))
         }
@@ -362,6 +525,37 @@ pub fn windows(platform: &(impl Accessibility + Switcher), request: &Value) -> R
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenUrl {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppId {
+    id: String,
+}
+
+fn validate_open_url(raw: &str) -> Result<&str, String> {
+    if raw.is_empty() || raw.len() > 2048 || raw.chars().any(char::is_control) {
+        return Err("Invalid URL".into());
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| "Invalid URL")?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none_or(str::is_empty) {
+        return Err("URL must use http or https with a host".into());
+    }
+    Ok(raw)
+}
+
+fn known_app(id: &str, installed: &[Bundle], running: &[Bundle]) -> bool {
+    !id.is_empty()
+        && installed
+            .iter()
+            .chain(running)
+            .any(|app| !app.settings && app.id == id)
+}
+
 fn apps(installed: Vec<Bundle>, running: Vec<Bundle>) -> Value {
     let active: HashSet<_> = running.iter().map(|app| &app.id).collect();
     let mut seen = HashSet::new();
@@ -390,6 +584,7 @@ fn activity(owner: &str, method: &str, mut args: Value) -> Result<Value, String>
     if args.get("method").is_some() {
         return Err("Unexpected method".into());
     }
+    crate::island::parse_sound(&args)?;
     args["id"] = format!("ext:{owner}/{id}").into();
     args["method"] = method.into();
     Ok(args)
@@ -520,7 +715,7 @@ mod tests {
         assert!(send("two", "bip.storage.remove", json!({"key":"../one/card"})).is_err());
         drop(db);
         let raw = rusqlite::Connection::open(root.path().join(crate::store::STATE_DB_FILE)).unwrap();
-        raw.pragma_update(None, "user_version", 3).unwrap();
+        raw.pragma_update(None, "user_version", 4).unwrap();
         assert!(StateDb::open(root.path()).is_err());
     }
 
@@ -708,5 +903,282 @@ mod tests {
                 {"id":"three","name":"three","running":true},
             ])
         );
+    }
+
+    #[test]
+    fn state_db_migrates_from_v2_to_v3_and_persists_state_and_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join(crate::store::STATE_DB_FILE);
+        {
+            let raw = rusqlite::Connection::open(&db_path).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE usage(id TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL);
+                 CREATE TABLE picks(query TEXT PRIMARY KEY, id TEXT NOT NULL);
+                 CREATE TABLE emoji(symbol TEXT PRIMARY KEY, pin INTEGER, keywords TEXT NOT NULL DEFAULT '');
+                 CREATE TABLE shelf(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE NOT NULL);
+                 CREATE TABLE script_grants(path TEXT PRIMARY KEY, hash BLOB NOT NULL);
+                 CREATE TABLE link_grants(invocation BLOB PRIMARY KEY);
+                 CREATE TABLE ext_storage(owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, key)) WITHOUT ROWID;
+                 CREATE TABLE ext_grants(owner TEXT PRIMARY KEY, digest BLOB NOT NULL);
+                 INSERT INTO ext_storage VALUES ('demo', 'k', '\"v2\"');
+                 INSERT INTO ext_grants VALUES ('demo', X'0102');
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let db = StateDb::open(root.path()).unwrap();
+        let version: i64 = db
+            .with(|conn| conn.pragma_query_value(None, "user_version", |r| r.get(0)))
+            .unwrap();
+        assert_eq!(version, 3);
+        assert_eq!(
+            storage(&db, "demo", "bip.storage.get", json!({"key": "k"})).unwrap(),
+            json!({"value": "v2"})
+        );
+
+        // ext_state helpers preserve orthogonal columns on conflict.
+        assert_eq!(get_state(&db, "demo").unwrap(), None);
+        set_source(&db, "demo", Some("bundled")).unwrap();
+        assert_eq!(
+            get_state(&db, "demo").unwrap(),
+            Some((true, Some("bundled".into())))
+        );
+        set_enabled(&db, "demo", false).unwrap();
+        assert_eq!(
+            get_state(&db, "demo").unwrap(),
+            Some((false, Some("bundled".into())))
+        );
+        set_source(&db, "demo", Some("https://example.com/ext")).unwrap();
+        assert_eq!(
+            get_state(&db, "demo").unwrap(),
+            Some((false, Some("https://example.com/ext".into())))
+        );
+        set_source(&db, "demo", None).unwrap();
+        assert_eq!(get_state(&db, "demo").unwrap(), Some((false, None)));
+
+        // ext_settings helpers validate keys/size and scope per owner.
+        assert_eq!(get_setting(&db, "demo", "interval").unwrap(), None);
+        assert!(list_settings(&db, "demo").unwrap().is_empty());
+        set_setting(&db, "demo", "interval", &json!(60)).unwrap();
+        set_setting(&db, "demo", "empty", &Value::Null).unwrap();
+        set_setting(&db, "other", "interval", &json!(10)).unwrap();
+        assert_eq!(
+            get_setting(&db, "demo", "interval").unwrap(),
+            Some(json!(60))
+        );
+        assert_eq!(
+            get_setting(&db, "demo", "empty").unwrap(),
+            Some(Value::Null)
+        );
+        assert_eq!(
+            json!(list_settings(&db, "demo").unwrap()),
+            json!({"empty": null, "interval": 60})
+        );
+        assert!(set_setting(&db, "BadOwner", "k", &json!(1)).is_err());
+        assert!(set_setting(&db, "demo", "bad/key", &json!(1)).is_err());
+        assert!(set_setting(&db, "demo", "huge", &json!("x".repeat(16 * 1024))).is_err());
+        remove_setting(&db, "demo", "empty").unwrap();
+        assert_eq!(get_setting(&db, "demo", "empty").unwrap(), None);
+
+        // delete_state wipes all four extension tables for owner only.
+        delete_state(&db, "demo").unwrap();
+        assert_eq!(get_state(&db, "demo").unwrap(), None);
+        assert!(list_settings(&db, "demo").unwrap().is_empty());
+        assert_eq!(
+            storage(&db, "demo", "bip.storage.get", json!({"key": "k"})).unwrap(),
+            Value::Null
+        );
+        let grant_count: i64 = db
+            .with(|conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM ext_grants WHERE owner='demo'",
+                    [],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(grant_count, 0);
+        assert_eq!(
+            get_setting(&db, "other", "interval").unwrap(),
+            Some(json!(10))
+        );
+    }
+
+    #[test]
+    fn open_url_app_launch_and_island_sound_validation() {
+        assert_eq!(
+            validate_open_url("https://example.com/path?a=1#b").unwrap(),
+            "https://example.com/path?a=1#b"
+        );
+        assert_eq!(
+            validate_open_url("http://127.0.0.1:8080/").unwrap(),
+            "http://127.0.0.1:8080/"
+        );
+        let long_url = format!("https://example.com/{}", "a".repeat(2040));
+        for bad in [
+            "",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://",
+            "http://",
+            "https://example.com/\nheader",
+            &long_url,
+        ] {
+            assert!(validate_open_url(bad).is_err(), "expected error for {bad}");
+        }
+
+        let app = |id: &str, settings: bool| Bundle {
+            id: id.into(),
+            name: id.into(),
+            path: "/fake".into(),
+            settings,
+            alternates: vec![],
+            controls: vec![],
+        };
+        let installed = vec![app("com.example.app", false), app("com.apple.pane", true)];
+        let running = vec![app("com.example.live", false)];
+        assert!(known_app("com.example.app", &installed, &running));
+        assert!(known_app("com.example.live", &installed, &running));
+        assert!(!known_app("com.apple.pane", &installed, &running));
+        assert!(!known_app("com.example.missing", &installed, &running));
+        assert!(!known_app("", &installed, &running));
+
+        let pushed = activity(
+            "amp",
+            "bip.island.push",
+            json!({"id": "t1", "title": "Working", "sound": "attention"}),
+        )
+        .unwrap();
+        assert_eq!(pushed["id"], "ext:amp/t1");
+        assert_eq!(pushed["method"], "island.push");
+        assert_eq!(pushed["sound"], "attention");
+
+        let ended = activity(
+            "amp",
+            "bip.island.end",
+            json!({"id": "t1", "title": "Done", "sound": "done"}),
+        )
+        .unwrap();
+        assert_eq!(ended["sound"], "done");
+
+        for bad_sound in [json!("beep"), json!(""), json!(123), json!(true)] {
+            assert!(
+                activity(
+                    "amp",
+                    "bip.island.push",
+                    json!({"id": "t1", "title": "Bad", "sound": bad_sound}),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn host_call_handles_settings_open_url_launch_and_island_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = Kernel::open(
+            bip_platform::Mac,
+            dir.path().join("config"),
+            dir.path().join("data"),
+        )
+        .unwrap();
+        let access = Access::default();
+
+        set_setting(&kernel.state_db, "ai-usage", "provider", &json!("codex")).unwrap();
+        assert_eq!(
+            call(
+                &kernel,
+                "ai-usage",
+                &access,
+                "bip.settings.get",
+                json!({"key": "provider"}),
+            )
+            .unwrap(),
+            json!({"value": "codex"})
+        );
+        assert_eq!(
+            call(
+                &kernel,
+                "ai-usage",
+                &access,
+                "bip.settings.get",
+                json!({"key": "missing"}),
+            )
+            .unwrap(),
+            Value::Null
+        );
+        assert!(
+            call(
+                &kernel,
+                "ai-usage",
+                &access,
+                "bip.settings.get",
+                json!({"key": "Bad Key"}),
+            )
+            .is_err()
+        );
+        assert_eq!(
+            call(
+                &kernel,
+                "ai-usage",
+                &access,
+                "bip.settings.list",
+                Value::Null,
+            )
+            .unwrap(),
+            json!({"provider": "codex"})
+        );
+        assert!(
+            call(
+                &kernel,
+                "ai-usage",
+                &access,
+                "bip.open_url",
+                json!({"url": "file:///etc/hosts"}),
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                &kernel,
+                "ai-usage",
+                &access,
+                "bip.apps.launch",
+                json!({"id": "com.nonexistent.bip.test.app"}),
+            )
+            .is_err()
+        );
+
+        call(
+            &kernel,
+            "amp",
+            &access,
+            "bip.island.push",
+            json!({"id": "t1", "title": "Need approval", "sound": "attention"}),
+        )
+        .unwrap();
+        let list = crate::api::dispatch(&kernel, json!({"method": "island.list"})).unwrap();
+        assert_eq!(list[0]["id"], "ext:amp/t1");
+        assert_eq!(list[0]["title"], "Need approval");
+        assert!(list[0].get("sound").is_none());
+
+        assert!(
+            call(
+                &kernel,
+                "amp",
+                &access,
+                "bip.island.end",
+                json!({"id": "t1", "title": "Done", "sound": "nope"}),
+            )
+            .is_err()
+        );
+        call(
+            &kernel,
+            "amp",
+            &access,
+            "bip.island.end",
+            json!({"id": "t1", "title": "Done", "sound": "done"}),
+        )
+        .unwrap();
     }
 }

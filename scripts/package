@@ -56,7 +56,7 @@ mkdir -p "$app/Contents/Library/LaunchAgents" "$app/Contents/Helpers"
 sdk="$app/Contents/Resources/ExtensionSDK"
 mkdir -p "$sdk/types"
 cp -R .nsh/types/nsh "$sdk/types/"
-cp .nsh/tsconfig.json packages/api/index.ts "$sdk/"
+cp .nsh/tsconfig.json packages/api/index.tsx "$sdk/"
 bundled_ext="$app/Contents/Resources/Extensions"
 for ext in ai-usage amp; do
     src_ext="extensions/$ext"

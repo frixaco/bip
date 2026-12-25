@@ -245,7 +245,7 @@ fn offline_config_check_and_schema_work_without_running_daemon() {
         fs::create_dir_all(config_dir.join("hosts")).unwrap();
         fs::write(
             config_dir.join("hosts").join(format!("{host}.toml")),
-            "[sounds]\nagents = true\n",
+            "[island]\nmodules = [\"ai-usage/limits\", \"servers\", \"shelf\"]\n",
         )
         .unwrap();
     }
@@ -289,7 +289,7 @@ fn offline_config_check_and_schema_work_without_running_daemon() {
         assert!(String::from_utf8_lossy(&dup_err.stderr).contains("duplicate chord"));
         fs::write(
             config_dir.join("hosts").join(format!("{host}.toml")),
-            "[sounds]\nagents = true\n",
+            "[island]\nmodules = [\"ai-usage/limits\", \"servers\", \"shelf\"]\n",
         )
         .unwrap();
     } else {

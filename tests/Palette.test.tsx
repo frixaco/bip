@@ -107,14 +107,12 @@ test("the V5 default widgets (AI Limits + Keep Awake) and action menus follow ke
   await app.keyboard.press("escape");
   await app.keyboard.press("left");
   await app.keyboard.press("mod+k");
-  await app.waitFor("Set Up AI Limits");
+  await app.waitFor("Open Widget");
   expect(app.texts()).not.toContain("Keep Awake for 2 Hours");
   await app.waitFor("Make Smaller");
   expect(app.texts()).not.toContain("Show in Finder");
-  await app.keyboard.press("escape");
-  // AppKit can submit the text field directly, bypassing the Return binding.
-  await app.submit("id:palette");
-  await app.waitFor("Widget layout");
+  await app.press("Widget Settings");
+  await app.waitFor("id:widgets-stage");
   await app.press("id:settings-close");
   await app.keyboard.press("down");
   await app.keyboard.press("mod+k");
@@ -125,12 +123,12 @@ test("the V5 default widgets (AI Limits + Keep Awake) and action menus follow ke
   await app.keyboard.press("up");
   await app.keyboard.press("mod+k");
   await app.press("Hide All Widgets");
-  await app.waitUntil(() => !app.texts().includes("AI limits"));
+  await app.waitUntil(() => !app.shows("id:widget-ai-usage/limits"));
   await app.keyboard.press("mod+k");
   await app.waitFor("Show All Widgets");
   await app.press("Show All Widgets");
   await app.waitFor("id:widget-keep-awake");
-  await app.waitFor("AI limits");
+  await app.waitFor("id:widget-ai-usage/limits");
   await app.type("id:palette", "safari");
   await app.waitFor("Safari");
   expect(app.texts()).not.toContain("Keep Awake");

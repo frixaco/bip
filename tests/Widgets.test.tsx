@@ -1,6 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { columnAcross, fitCards } from "../src/state/cards";
-import { limitLabel, limitStatus, remainingRingText, remainingText, resetTime } from "../src/state/limits";
+import { columnAcross, fitCards, moveWidget, resizeRowContinuous, resizeWidgetInRow, toggleWidget } from "../src/state/cards";
 import { activeAwakePreset } from "../src/state/power";
 
 test("vertical navigation and swaps follow the center, not the card number", () => {
@@ -11,28 +10,34 @@ test("vertical navigation and swaps follow the center, not the card number", () 
   expect(columnAcross(["small:3", "wide:9"], 1, ["left:3", "middle:3", "right:6"])).toBe(2);
   expect(columnAcross(split, 1, ["left:6", "right:6"])).toBe(0);
   expect(columnAcross(split, 2, ["full:12"])).toBe(0);
-});
 
-test("a named quota keeps its time window and never overstates remaining quota", () => {
-  const limit = { name: "Extended language model 5h", used: 99.98, reset: 1893456000 };
-  expect(limitLabel(limit, true)).toEqual({ label: "5h", detail: "<0.1%" });
-  expect(limitLabel({ ...limit, used: 79.99 }, false).label).toBe("5h 20%");
-  expect(limitLabel({ ...limit, used: 0.01 }, true).detail).toBe("99.9%");
-  expect(limitLabel({ name: "7d", used: 0, reset: null }, false)).toEqual({ label: "7d 100%", detail: "Not started" });
-  expect(limitLabel({ name: "7d", used: 100, reset: 1893456000 }, true)).toEqual({ label: "7d", detail: "0%" });
-  expect(remainingRingText(0)).toBe("100%");
-  expect(remainingRingText(0.4)).toBe("99%");
-  expect(remainingText(0.4)).toBe("99.6%");
-  expect(remainingRingText(0.01)).toBe("99%");
-  expect(remainingRingText(99.5)).toBe("<1%");
-  expect(remainingRingText(100)).toBe("0%");
-  expect(resetTime(Number.NaN)).toBe("Not started");
-});
+  // Dynamic edge-resize: split-pane glide on full row + open-grid expansion on partial row.
+  expect(resizeWidgetInRow([["ai-usage/limits:8", "keep-awake:4"]], 0, 0, 6))
+    .toEqual([["ai-usage/limits:6", "keep-awake:6"]]);
+  expect(resizeWidgetInRow([["ai-usage/limits:8", "keep-awake:4"]], 0, 0, 11))
+    .toEqual([["ai-usage/limits:9", "keep-awake:3"]]);
+  expect(resizeWidgetInRow([["ai-usage/limits:8", "keep-awake:4"], ["amp/threads:6"]], 1, 0, 9))
+    .toEqual([["ai-usage/limits:8", "keep-awake:4"], ["amp/threads:9"]]);
+  expect(resizeWidgetInRow([["amp/threads:6"]], 0, 0, 2))
+    .toEqual([["amp/threads:3"]]);
+  // Continuous 60fps resize math preserves row sum and clamps smoothly to [3, 9].
+  const smooth = resizeRowContinuous([{ id: "ai-usage/limits", span: 8 }, { id: "keep-awake", span: 4 }], 0, 6.4);
+  expect(Math.abs(smooth[0] - 6.4) < 1e-6).toBe(true);
+  expect(Math.abs(smooth[1] - 5.6) < 1e-6).toBe(true);
+  expect(resizeRowContinuous([{ id: "ai-usage/limits", span: 8 }, { id: "keep-awake", span: 4 }], 0, 11))
+    .toEqual([9, 3]);
 
-test("usage errors give a short cause without exposing command output", () => {
-  expect(limitStatus(new Error("codex timed out"))).toBe("Timed out");
-  expect(limitStatus("No limits available. Check your antigravity login and plan.")).toBe("Check login");
-  expect(limitStatus(new Error("Unexpected private diagnostic"))).toBe("Unavailable");
+  // Drag reorder within a row and across rows.
+  expect(moveWidget([["ai-usage/limits:8", "keep-awake:4"]], 0, 1, 0, 0))
+    .toEqual([["keep-awake:4", "ai-usage/limits:8"]]);
+  expect(moveWidget([["ai-usage/limits:8", "keep-awake:4"]], 0, 1, 1, 0))
+    .toEqual([["ai-usage/limits:8"], ["keep-awake:4"]]);
+
+  // Toggle widget on starts Row 2 with preferred span when Row 1 is full, and off drops empty Row 2.
+  expect(toggleWidget([["ai-usage/limits:8", "keep-awake:4"]], "amp/threads", true, 6))
+    .toEqual([["ai-usage/limits:8", "keep-awake:4"], ["amp/threads:6"]]);
+  expect(toggleWidget([["ai-usage/limits:8", "keep-awake:4"], ["amp/threads:6"]], "amp/threads", false, 6))
+    .toEqual([["ai-usage/limits:8", "keep-awake:4"]]);
 });
 
 test("activeAwakePreset maps real kernel labels and countdowns to the matching duration chip", () => {
@@ -120,4 +125,54 @@ test("Keep Awake card disables +30m when Off, enables and extends when active, a
     { method: "power.start", value: "2h" },
     { method: "power.extend", value: "30m" },
   ]);
+});
+
+test("extension launcher card mounts via ExtensionSurface and pushes dynamic ⌘K card actions", async () => {
+  const triggered: Array<{ widget: string; actionId: string }> = [];
+
+  const app = await open("./WidgetsHarness.tsx", {
+    platform: "macos",
+    width: 748,
+    height: 476,
+    host: {},
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: {}, bindings: [], sources: {} },
+        "Extensions.list": () => [],
+        "Extensions.triggerCardAction": (widget: string, actionId: string) => {
+          triggered.push({ widget, actionId });
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Suggestions");
+  await app.waitFor("id:widget-ai-usage/limits");
+
+  await app.host.send("launcher-event", {
+    kind: "card-actions",
+    widget: "ai-usage/limits",
+    actions: [
+      { id: "codex", label: "Open Codex Usage", shortcut: "mod+1" },
+      { id: "antigravity", label: "Open Antigravity Usage", shortcut: "mod+2" },
+      { id: "refresh", label: "Refresh AI Limits", shortcut: "mod+r" },
+    ],
+  });
+
+  // Select the extension card and open ⌘K Action Panel.
+  await app.keyboard.press("up");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("Open Codex Usage");
+  expect(app.texts()).toContain("Open Antigravity Usage");
+  expect(app.texts()).toContain("Refresh AI Limits");
+
+  // Trigger an action directly from the ⌘K panel.
+  await app.press("Refresh AI Limits");
+  await app.waitUntil(() => triggered.length === 1);
+  expect(triggered).toEqual([{ widget: "ai-usage/limits", actionId: "refresh" }]);
+
+  // Pressing Enter while the card is selected triggers its primary action.
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => triggered.length === 2);
+  expect(triggered[1]).toEqual({ widget: "ai-usage/limits", actionId: "codex" });
 });

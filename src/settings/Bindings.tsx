@@ -662,39 +662,42 @@ export function Bindings(p: { links: boolean }) {
           }
         >
           <Each of={Object.keys(list())}>
-            {id => (
-              <If
-                when={p.links}
-                else={
-                  <View class="flex-row items-center min-h-12 gap-3 border-b border-divider py-2">
-                    <Keycaps chord={id()} id={`keycap-${id()}`} />
-                    <View class="flex-1 gap-0.5">
-                      <Text class="text-[13px] text-foreground line-clamp-1">{list()[id()] || "Disabled"}</Text>
-                      <Text class="text-[11px] text-muted-foreground line-clamp-1">{id()}</Text>
+            {(id, idx) => {
+              const isLast = () => idx() === Object.keys(list()).length - 1;
+              return (
+                <If
+                  when={p.links}
+                  else={
+                    <View class={`flex-row items-center min-h-12 gap-3 py-2 ${isLast() ? "" : "border-b border-divider"}`}>
+                      <Keycaps chord={id()} id={`keycap-${id()}`} />
+                      <View class="flex-1 gap-0.5">
+                        <Text class="text-[13px] text-foreground line-clamp-1">{list()[id()] || "Disabled"}</Text>
+                        <Text class="text-[11px] text-muted-foreground line-clamp-1">{id()}</Text>
+                      </View>
+                      <Control id={`edit-${id()}`} label="Edit" subject={id()} press={() => edit(id())} />
+                      <Control
+                        id={`remove-${id()}`}
+                        label="Remove"
+                        subject={id()}
+                        disabled={saving()}
+                        press={() => remove(id())}
+                      />
                     </View>
+                  }
+                >
+                  <Option title={id()} note={list()[id()] || "Disabled"} last={isLast()}>
                     <Control id={`edit-${id()}`} label="Edit" subject={id()} press={() => edit(id())} />
                     <Control
                       id={`remove-${id()}`}
-                      label="Remove"
+                      label={Object.hasOwn(defaults(), id()) ? list()[id()] ? "Disable" : "Restore" : "Remove"}
                       subject={id()}
                       disabled={saving()}
                       press={() => remove(id())}
                     />
-                  </View>
-                }
-              >
-                <Option title={id()} note={list()[id()] || "Disabled"}>
-                  <Control id={`edit-${id()}`} label="Edit" subject={id()} press={() => edit(id())} />
-                  <Control
-                    id={`remove-${id()}`}
-                    label={Object.hasOwn(defaults(), id()) ? list()[id()] ? "Disable" : "Restore" : "Remove"}
-                    subject={id()}
-                    disabled={saving()}
-                    press={() => remove(id())}
-                  />
-                </Option>
-              </If>
-            )}
+                  </Option>
+                </If>
+              );
+            }}
           </Each>
         </If>
       </View>

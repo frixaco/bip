@@ -1,6 +1,6 @@
 import { Canvas, Path2D, Text, View, token } from "nsh";
 
-export type IconTone = "foreground" | "secondary" | "muted" | "primary" | "destructive" | "on-blackout";
+export type IconTone = "foreground" | "secondary" | "muted" | "primary" | "success" | "destructive" | "on-blackout";
 export type RingTone = "primary" | "muted" | "destructive" | "on-blackout" | "foreground" | "secondary";
 export type RingTrackTone = "divider" | "muted" | "border" | "island-border" | "secondary";
 
@@ -220,6 +220,11 @@ export const ICON_PATHS = {
     "M4 14 H10 V20 H4 Z",
     "M14 14 H20 V20 H14 Z",
   ],
+  bolt: ["M13 2 L3 14 H12 L11 22 L21 10 H12 L13 2 Z"],
+  clock: [circle(12, 12, 9), "M12 7 V12 L15.5 14"],
+  gauge: ["M21 12 A9 9 0 1 1 14.8 3.4"],
+  "arrow-up": ["M12 19 V5", "M6 11 L12 5 L18 11"],
+  "move-horizontal": ["M18 8 L22 12 L18 16", "M6 8 L2 12 L6 16", "M2 12 H22"],
 } as const satisfies Record<string, readonly string[]>;
 
 export type IconName = keyof typeof ICON_PATHS;
@@ -242,6 +247,7 @@ function resolveTone(tone: IconTone): string {
     case "secondary": return token("secondary-foreground");
     case "muted": return token("muted-foreground");
     case "primary": return token("primary");
+    case "success": return token("success");
     case "destructive": return token("destructive");
     case "on-blackout": return token("on-blackout");
   }

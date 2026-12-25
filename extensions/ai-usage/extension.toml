@@ -1,17 +1,41 @@
 name = "ai-usage"
 title = "AI Usage"
+version = "1.0.0"
 api = "1"
+default_enabled = true
 
 [[command]]
 id = "show"
 title = "AI Usage"
 mode = "view"
-entry = "src/index.tsx"
+entry = "src/View.tsx"
 
 [[widget]]
 id = "limits"
-entry = "src/index.tsx"
+title = "AI Limits"
+entry = "src/Widget.tsx"
 surfaces = ["launcher", "island"]
+launcher_span = 8
+island_size = "half"
+
+[[background]]
+entry = "src/poll.ts"
+every = "3m"
+
+[[setting]]
+key = "claude_api_key"
+title = "Claude API Key"
+type = "secret"
+placeholder = "sk-ant-…"
+description = "Optional Anthropic API key stored in Keychain to read Claude rate limits."
+
+[[setting]]
+key = "limit_warning"
+title = "Low quota threshold (%)"
+type = "choice"
+options = ["10", "20", "30"]
+default = "20"
+description = "Highlight remaining quota rings in amber at or below this percentage."
 
 [access]
 exec = ["codex", "agy"]

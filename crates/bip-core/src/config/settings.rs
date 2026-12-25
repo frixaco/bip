@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 use toml_edit::DocumentMut;
 
-pub const ISLAND_MODULES: &[&str] = &["ai_limits", "servers", "shelf"];
+pub const ISLAND_MODULES: &[&str] = &["servers", "shelf"];
+pub const DEFAULT_ISLAND_MODULES: &[&str] = &["ai-usage/limits", "servers", "shelf"];
 pub const DEFAULT_UPDATE_FEED_URL: &str =
     "https://github.com/frixaco/bip/releases/latest/download/manifest.json";
 pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
@@ -57,8 +58,6 @@ pub struct Settings {
     #[serde(skip_serializing_if = "is_default")]
     pub island: IslandSettings,
     #[serde(skip_serializing_if = "is_default")]
-    pub sounds: SoundsSettings,
-    #[serde(skip_serializing_if = "is_default")]
     pub updates: UpdatesSettings,
 }
 
@@ -73,8 +72,6 @@ pub struct LauncherSettings {
     pub widgets: Option<Vec<Vec<String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub widgets_hidden: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -194,10 +191,6 @@ pub struct IslandSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub agents: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub widgets: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub media_keys: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_on: Option<String>,
@@ -216,20 +209,11 @@ pub struct IslandSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_awake: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub show_ai_limits: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub show_servers: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_shelf: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_media_hud: Option<bool>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SoundsSettings {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub agents: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -294,10 +278,6 @@ impl Settings {
         self.island.enabled == Some(true)
     }
 
-    pub fn island_agents_enabled(&self) -> bool {
-        self.island_enabled() && self.island.agents == Some(true)
-    }
-
     pub fn island_media_keys(&self) -> bool {
         self.island_enabled() && self.island.media_keys == Some(true)
     }
@@ -322,15 +302,16 @@ impl Settings {
         self.island
             .modules
             .clone()
-            .unwrap_or_else(|| ISLAND_MODULES.iter().map(|m| (*m).to_owned()).collect())
+            .unwrap_or_else(|| {
+                DEFAULT_ISLAND_MODULES
+                    .iter()
+                    .map(|m| (*m).to_owned())
+                    .collect()
+            })
     }
 
     pub fn island_show_awake(&self) -> bool {
         self.island.show_awake != Some(false)
-    }
-
-    pub fn island_show_ai_limits(&self) -> bool {
-        self.island.show_ai_limits != Some(false)
     }
 
     pub fn island_show_servers(&self) -> bool {
@@ -353,10 +334,6 @@ impl Settings {
             .and_then(super::parse_duration_ms)
             .unwrap_or(5000);
         Duration::from_millis(ms)
-    }
-
-    pub fn agent_sounds_enabled(&self) -> bool {
-        self.sounds.agents != Some(false)
     }
 
     pub fn switcher_enabled(&self) -> bool {

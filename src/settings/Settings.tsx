@@ -8,11 +8,16 @@ import { ConfigGear, Control } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
 import { settingsSize } from "../ui/tokens";
 import { Bindings, clearRecording, recordingShortcut } from "./Bindings";
+import {
+  ExtensionsHeaderActions,
+  ExtensionsSettings,
+  extensionsHasUpdates,
+} from "./Extensions";
 import { ClipboardSettings, Files, General } from "./General";
 import { KeepAwake } from "./KeepAwake";
 import { Permissions } from "./Permissions";
 import { IslandSettings, Switcher } from "./Surfaces";
-import { Cards } from "./Widgets";
+import { Cards, WidgetsHeaderAction } from "./Widgets";
 
 export const SETTINGS_POSITION_KEY = "bip.settings.position";
 
@@ -81,9 +86,10 @@ const SECTIONS: readonly SectionMeta[] = [
   { id: "keep_awake", label: "Keep Awake", icon: "coffee", keywords: "keep awake power lid sleep battery thermal pointer" },
   { id: "files", label: "Files", icon: "folder", keywords: "file search folders roots hidden finder" },
   { id: "clipboard", label: "Clipboard", icon: "clipboard", keywords: "clipboard history retention storage" },
-  { id: "island", label: "Dynamic Island", icon: "sparkles", keywords: "dynamic island notch modules shelf servers ai limits media hud haptics" },
+  { id: "island", label: "Dynamic Island", icon: "sparkles", keywords: "dynamic island notch tiles modules extensions shelf servers media hud haptics" },
   { id: "switcher", label: "App Switcher", icon: "grid", keywords: "app switcher cmd tab window previews accessibility" },
-  { id: "widgets", label: "Widgets", icon: "palette", keywords: "widgets launcher cards layout ai limits" },
+  { id: "widgets", label: "Widgets", icon: "palette", keywords: "widgets launcher cards layout tiles grid" },
+  { id: "extensions", label: "Extensions", icon: "puzzle", keywords: "extensions plugins install update delete verify reload logs settings version running" },
   { id: "links", label: "Quicklinks", icon: "link", keywords: "quicklinks site shortcuts urls" },
 ] as const;
 
@@ -158,6 +164,9 @@ export function Settings() {
                     <Text class={`flex-1 text-[13px] line-clamp-1 ${active() ? "text-sidebar-accent-foreground font-medium" : "text-secondary-foreground"}`}>
                       {item().label}
                     </Text>
+                    <If when={item().id === "extensions" && extensionsHasUpdates()}>
+                      <View testID="settings-extensions-update-dot" class="size-1.5 rounded-full bg-primary" />
+                    </If>
                   </Button>
                 );
               }}
@@ -176,11 +185,20 @@ export function Settings() {
               {activeMeta().label}
             </Text>
             <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
-              <ConfigGear
-                id="settings-config-gear"
-                path="~/.config/bip/config.toml"
-                press={() => open("settings")}
-              />
+              <If when={section() === "widgets"}>
+                <WidgetsHeaderAction />
+                <View class="w-px h-4 bg-divider" />
+              </If>
+              <If when={section() === "extensions"}>
+                <ExtensionsHeaderActions />
+              </If>
+              <If when={section() !== "widgets" && section() !== "extensions"}>
+                <ConfigGear
+                  id="settings-config-gear"
+                  path="~/.config/bip/config.toml"
+                  press={() => open("settings")}
+                />
+              </If>
               <Control id="settings-close" label="Done" press={() => selectSection("")} />
             </View>
           </View>
@@ -198,6 +216,7 @@ export function Settings() {
             <If when={section() === "permissions"}><Permissions /></If>
             <If when={section() === "files"}><Files /></If>
             <If when={section() === "widgets"}><Cards /></If>
+            <If when={section() === "extensions"}><ExtensionsSettings /></If>
             <If when={section() === "hotkeys"}><Bindings links={false} /></If>
             <If when={section() === "links"}><Bindings links /></If>
             <If when={section() === "clipboard"}><ClipboardSettings /></If>

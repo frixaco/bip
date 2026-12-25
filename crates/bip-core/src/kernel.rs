@@ -8,7 +8,6 @@ use crate::{
     commands::{self, Confirmations, Outcome},
     config::{Config, Settings, ThemeOverrides},
     ipc,
-    island::AmpFeed,
     links::PendingLink,
     store::StateDb,
 };
@@ -37,7 +36,6 @@ pub struct Kernel<P: Platform> {
     pub power: crate::power::Manager,
     pub cleaning: Cleaner,
     pub activities: ipc::Island,
-    pub amp: AmpFeed,
     pub confirmations: Confirmations,
     pub links: PendingLink,
     pub calculator: CalculatorService,
@@ -188,7 +186,6 @@ impl<P: Platform> Kernel<P> {
             power: crate::power::Manager::default(),
             cleaning: Cleaner::default(),
             activities: ipc::Island::default(),
-            amp: AmpFeed::default(),
             confirmations: Confirmations::default(),
             links: PendingLink::default(),
             calculator: CalculatorService::default(),
@@ -357,8 +354,7 @@ impl<P: Platform> Kernel<P> {
             .set_enabled(next.audio.pause_on_disconnect)?;
         self.mixer
             .set_allow_excluded(next.mixer_allow_excluded().iter().cloned())?;
-        self.power.refresh(self)?;
-        crate::island::configure_agents(self)
+        self.power.refresh(self)
     }
 
     pub fn reload(&'static self) -> Result<(), String> {
@@ -670,8 +666,6 @@ impl<P: Platform> Kernel<P> {
 
     pub fn open_provider(&self, name: &str) -> Result<(), String> {
         let target = match name {
-            "codex" => "https://chatgpt.com/codex/settings/usage",
-            "antigravity" => "https://antigravity.google.com/",
             "settings" => self.config.to_str().ok_or("Invalid directory")?,
             "lock-screen" => "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension",
             "audio" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
@@ -692,7 +686,7 @@ impl<P: Platform> Kernel<P> {
         if source == "media" {
             self.platform.media()
         } else {
-            self.platform.limits(source)
+            Err("Unknown widget".into())
         }
     }
 

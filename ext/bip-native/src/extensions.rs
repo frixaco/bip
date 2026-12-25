@@ -13,10 +13,14 @@ mod tests;
 #[cfg(target_os = "macos")]
 pub(crate) use surface::register;
 
+use bip_platform::secrets::Secrets;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use nsh_core::{JsonValue, prelude::*};
+use serde_json::json;
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::Mutex,
+    path::Path,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -36,6 +40,55 @@ pub struct ExtensionCommand {
     pub action: bool,
 }
 
+/// Widget metadata declared in `[[widget]]`.
+#[derive(Clone, Default, Debug, JsObject)]
+pub struct ExtensionWidgetInfo {
+    /// Full route: `<ext>/<widget_id>`.
+    pub id: String,
+    /// Display title.
+    pub title: String,
+    /// Declared surfaces (`"launcher"`, `"island"`).
+    pub surfaces: Vec<String>,
+    /// Preferred launcher grid column span (`3|4|6|8|9|12`, default `6`).
+    pub launcher_span: u32,
+    /// Preferred island tile width (`"half"` or `"full"`, default `"half"`).
+    pub island_size: String,
+}
+
+/// Setting definition and current value declared in `[[setting]]`.
+#[derive(Clone, Default, Debug, JsObject)]
+pub struct ExtensionSettingInfo {
+    /// Setting slug key.
+    pub key: String,
+    /// Display label.
+    pub title: String,
+    /// `"bool" | "string" | "choice" | "secret"`.
+    pub kind: String,
+    /// Optional helper description.
+    pub description: Option<String>,
+    /// Valid options for `"choice"` settings.
+    pub options: Vec<String>,
+    /// Optional input placeholder.
+    pub placeholder: Option<String>,
+    /// Declared default value (`Null` for secrets or when omitted).
+    pub default_value: JsonValue,
+    /// Current effective value (`Null` for secrets; raw secrets are never returned).
+    pub value: JsonValue,
+    /// Whether a `"secret"` setting currently has a stored Keychain value.
+    pub has_secret: bool,
+}
+
+/// Static verification and compile check result for an extension folder.
+#[derive(Clone, Default, Debug, JsObject)]
+pub struct ExtensionVerifyResult {
+    pub ok: bool,
+    pub name: Option<String>,
+    pub title: Option<String>,
+    pub permissions: Vec<String>,
+    pub entries: u32,
+    pub error: Option<String>,
+}
+
 /// One row of Manage Extensions, including invalid manifests.
 #[derive(Clone, Default, Debug, JsObject)]
 pub struct ExtensionInfo {
@@ -43,6 +96,8 @@ pub struct ExtensionInfo {
     pub name: String,
     /// Display title.
     pub title: String,
+    /// Optional semantic version declared in `extension.toml`.
+    pub version: Option<String>,
     /// Whether this extension is shipped inside Bip's app bundle (cannot be removed).
     pub bundled: bool,
     /// Whether commands are available in this session.
@@ -59,7 +114,7 @@ pub struct ExtensionInfo {
     pub island: Vec<String>,
     /// Human-readable permissions requested in `[access]`.
     pub permissions: Vec<String>,
-    /// Whether `[access]` permissions have been approved (always true if empty).
+    /// Whether `[access]` permissions have been approved (always true if empty or pure bundled).
     pub approved: bool,
     /// Manifest or last compile failure.
     pub error: Option<String>,
@@ -75,6 +130,16 @@ pub struct ExtensionInfo {
     pub heap_limit_mb: u32,
     /// Bounded ring buffer (last 50 entries) of runtime logs and errors.
     pub logs: Vec<String>,
+    /// Whether this extension is installed (false for opt-in bundled extensions not yet installed).
+    pub installed: bool,
+    /// Install provenance: `"bundled" | "local" | "git" | "user"`.
+    pub source: String,
+    /// Whether `Extensions.update(name)` can refresh this extension from its source or bundled copy.
+    pub can_update: bool,
+    /// Full widget metadata in manifest order.
+    pub widgets: Vec<ExtensionWidgetInfo>,
+    /// Declared settings merged with persisted values and Keychain presence.
+    pub settings: Vec<ExtensionSettingInfo>,
 }
 
 /// Live runtime telemetry for one extension.
@@ -100,7 +165,9 @@ pub struct ExtensionRuntimeStatus {
 
 #[derive(Clone, Default)]
 struct Status {
-    disabled: bool,
+    /// `Some(true)` = explicitly disabled in this session; `Some(false)` = explicitly enabled;
+    /// `None` = defer to `recovery.extensions_off` and persisted `StateDb` state.
+    disabled: Option<bool>,
     revision: u64,
     error: Option<String>,
     active_views: u32,
@@ -161,10 +228,27 @@ fn status(name: &str) -> Status {
         .unwrap()
         .get(name)
         .cloned()
-        .unwrap_or_else(|| Status {
-            disabled: crate::recovery().is_some_and(|state| state.extensions_off),
-            ..Status::default()
-        })
+        .unwrap_or_default()
+}
+
+pub(super) fn is_session_disabled(name: &str) -> bool {
+    match status(name).disabled {
+        Some(disabled) => disabled,
+        None => crate::recovery().is_some_and(|state| state.extensions_off),
+    }
+}
+
+pub(super) fn is_disabled_with(name: &str, persisted_enabled: bool) -> bool {
+    match status(name).disabled {
+        Some(disabled) => disabled,
+        None => {
+            if crate::recovery().is_some_and(|state| state.extensions_off) {
+                true
+            } else {
+                !persisted_enabled
+            }
+        }
+    }
 }
 
 pub(super) fn record_call(name: &str) {
@@ -203,6 +287,116 @@ pub(super) fn set_active_tasks(name: &str, count: u32) {
         entry.last_used_ms = Some(now_ms());
     }
 }
+
+// --- Event-driven notify watcher hub ---
+
+struct WatcherHub {
+    subscribers: Arc<Mutex<Vec<async_channel::Sender<()>>>>,
+}
+
+impl WatcherHub {
+    fn start() -> Self {
+        let subscribers: Arc<Mutex<Vec<async_channel::Sender<()>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let subs_thread = subscribers.clone();
+        let (fs_tx, fs_rx) = async_channel::bounded::<()>(1);
+        let _ = std::thread::Builder::new()
+            .name("bip-ext-watch".into())
+            .spawn(move || {
+                let ext_root = manifest::root().ok();
+                let config_root = ext_root
+                    .as_ref()
+                    .and_then(|p| p.parent().map(Path::to_path_buf));
+                let mut watcher =
+                    arm_watcher(config_root.as_deref(), ext_root.as_deref(), fs_tx.clone());
+                let mut watching_config = config_root.as_ref().is_some_and(|p| p.is_dir());
+                let mut watching_ext = ext_root.as_ref().is_some_and(|p| p.is_dir());
+
+                while fs_rx.recv_blocking().is_ok() {
+                    // Debounce ~100 ms to coalesce editor save / rename bursts.
+                    std::thread::sleep(Duration::from_millis(100));
+                    while fs_rx.try_recv().is_ok() {}
+
+                    let now_config = config_root.as_ref().is_some_and(|p| p.is_dir());
+                    let now_ext = ext_root.as_ref().is_some_and(|p| p.is_dir());
+                    if now_config != watching_config || now_ext != watching_ext {
+                        watcher =
+                            arm_watcher(config_root.as_deref(), ext_root.as_deref(), fs_tx.clone());
+                        watching_config = now_config;
+                        watching_ext = now_ext;
+                    }
+
+                    broadcast_to(&subs_thread);
+                }
+                drop(watcher);
+            });
+        Self { subscribers }
+    }
+
+    fn subscribe(&self) -> async_channel::Receiver<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        let mut subs = self.subscribers.lock().unwrap();
+        subs.retain(|s| !s.is_closed());
+        subs.push(tx);
+        rx
+    }
+
+    fn broadcast(&self) {
+        broadcast_to(&self.subscribers);
+    }
+}
+
+fn broadcast_to(subscribers: &Mutex<Vec<async_channel::Sender<()>>>) {
+    let mut subs = subscribers.lock().unwrap();
+    subs.retain(|tx| !tx.is_closed());
+    for tx in subs.iter() {
+        let _ = tx.try_send(());
+    }
+}
+
+fn arm_watcher(
+    config_root: Option<&Path>,
+    ext_root: Option<&Path>,
+    tx: async_channel::Sender<()>,
+) -> Option<RecommendedWatcher> {
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if !event.is_ok_and(|e| matches!(e.kind, EventKind::Access(_))) {
+            let _ = tx.try_send(());
+        }
+    })
+    .ok()?;
+    if let Some(cfg) = config_root
+        && cfg.is_dir()
+    {
+        let _ = watcher.watch(cfg, RecursiveMode::NonRecursive);
+    }
+    if let Some(ext) = ext_root
+        && ext.is_dir()
+    {
+        let _ = watcher.watch(ext, RecursiveMode::Recursive);
+    }
+    Some(watcher)
+}
+
+static WATCHER_HUB: OnceLock<WatcherHub> = OnceLock::new();
+
+fn subscribe_changes() -> async_channel::Receiver<()> {
+    WATCHER_HUB.get_or_init(WatcherHub::start).subscribe()
+}
+
+pub(super) fn notify_change() {
+    if let Some(hub) = WATCHER_HUB.get() {
+        hub.broadcast();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn evict_cache_later(owner: Option<String>) {
+    surface::evict_island_cache_later(owner);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn evict_cache_later(_owner: Option<String>) {}
 
 /// Blocking manifest scan. The launcher can also do this on its catalog worker.
 pub(crate) fn discover() -> Result<Vec<ExtensionInfo>, String> {
@@ -264,15 +458,18 @@ impl Extensions {
             .map_err(|e| e.to_string())
     }
 
-    /// Disable live views and commands until enabled again or Bip quits.
+    /// Enable or disable an extension, persisting state across restarts.
     pub fn set_enabled(name: String, enabled: bool) {
         if !manifest::slug(&name) {
             return;
         }
+        if let Ok(k) = crate::kernel() {
+            let _ = bip_core::extensions::set_enabled(&k.state_db, &name, enabled);
+        }
         {
             let mut map = STATUS.lock().unwrap();
-            let entry = map.entry(name).or_default();
-            entry.disabled = !enabled;
+            let entry = map.entry(name.clone()).or_default();
+            entry.disabled = Some(!enabled);
             entry.push_log(if enabled {
                 "Extension enabled"
             } else {
@@ -281,7 +478,9 @@ impl Extensions {
         }
         if !enabled {
             tasks::wake_reaper();
+            evict_cache_later(Some(name));
         }
+        notify_change();
     }
 
     /// Replace every mounted copy, even if its source has not changed.
@@ -290,28 +489,47 @@ impl Extensions {
             return;
         }
         let current = status(&name);
-        let mut map = STATUS.lock().unwrap();
-        let entry = map.entry(name).or_insert(current);
-        entry.revision += 1;
-        entry.push_log("Reload requested");
+        {
+            let mut map = STATUS.lock().unwrap();
+            let entry = map.entry(name.clone()).or_insert(current);
+            entry.revision += 1;
+            entry.push_log("Reload requested");
+        }
+        evict_cache_later(Some(name));
+        notify_change();
     }
 
     /// Approve an extension's current `[access]` table and enable it.
     pub async fn approve(name: String) -> Result<(), String> {
         blocking(move || {
             let k = crate::kernel()?;
-            let access = manifest::read_access(&manifest::root()?, &name)?;
+            let (access, is_bundled) = manifest::read_access_with_bundled(
+                &manifest::root()?,
+                manifest::bundled_root().as_deref(),
+                &name,
+            )?;
             bip_core::extensions::approve(&k.state_db, &k.platform, &name, &access)?;
+            bip_core::extensions::set_enabled(&k.state_db, &name, true)?;
+            if !is_bundled
+                && bip_core::extensions::get_state(&k.state_db, &name)?
+                    .and_then(|(_, s)| s)
+                    .as_deref()
+                    == Some("bundled")
+            {
+                bip_core::extensions::set_source(&k.state_db, &name, None)?;
+            }
             let mut map = STATUS.lock().unwrap();
             let entry = map.entry(name).or_default();
-            entry.disabled = false;
+            entry.disabled = Some(false);
             entry.error = None;
             entry.revision += 1;
             entry.push_log("Permissions approved");
-            Ok(())
+            Ok::<(), String>(())
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+        notify_change();
+        Ok(())
     }
 
     /// Revoke an extension's `[access]` grant and stop it.
@@ -323,20 +541,27 @@ impl Extensions {
         blocking(move || {
             let k = crate::kernel()?;
             bip_core::extensions::revoke(&k.state_db, &name)?;
+            bip_core::extensions::set_enabled(&k.state_db, &name, false)?;
             let mut map = STATUS.lock().unwrap();
             let entry = map.entry(name).or_default();
-            entry.disabled = true;
+            entry.disabled = Some(true);
             entry.revision += 1;
             entry.push_log("Permissions revoked");
             Ok::<(), String>(())
         })
         .await
         .map_err(|e| e.to_string())??;
-        let _ = run_on_main_thread(move || tasks::stop_owner(&owner)).await;
+        let _ = run_on_main_thread(move || {
+            tasks::stop_owner(&owner);
+            #[cfg(target_os = "macos")]
+            surface::evict_island_cache(Some(&owner));
+        })
+        .await;
+        notify_change();
         Ok(())
     }
 
-    /// Permanently delete `<config>/extensions/<name>`, stop its runtime, and revoke grants.
+    /// Permanently delete `<config>/extensions/<name>`, stop its runtime, and clear state.
     pub async fn remove(name: String) -> Result<(), String> {
         if !manifest::slug(&name) {
             return Err("Invalid extension name".into());
@@ -354,19 +579,24 @@ impl Extensions {
             let mut map = STATUS.lock().unwrap();
             let prev = map.get(&name).cloned();
             let entry = map.entry(name.clone()).or_default();
-            entry.disabled = true;
+            entry.disabled = Some(true);
             entry.revision += 1;
             prev
         };
         let stop_owner = name.clone();
         let rollback_name = name.clone();
-        let _ = run_on_main_thread(move || tasks::stop_owner(&stop_owner)).await;
+        let _ = run_on_main_thread(move || {
+            tasks::stop_owner(&stop_owner);
+            #[cfg(target_os = "macos")]
+            surface::evict_island_cache(Some(&stop_owner));
+        })
+        .await;
         let result = blocking(move || {
             let root = manifest::root()?;
             manifest::remove_dir(&root, &name)?;
             runtime::clear_state(&name);
             if let Ok(k) = crate::kernel() {
-                bip_core::extensions::revoke(&k.state_db, &name)?;
+                bip_core::extensions::delete_state(&k.state_db, &name)?;
                 let _ = bip_core::extensions::call(
                     k,
                     &name,
@@ -390,8 +620,217 @@ impl Extensions {
                     map.remove(&rollback_name);
                 }
             }
+        } else {
+            notify_change();
         }
         result
+    }
+
+    /// Validate an extension's manifest and compile every declared entry.
+    pub async fn verify(target: String) -> Result<ExtensionVerifyResult, String> {
+        blocking(move || {
+            let user_root = manifest::root()?;
+            Ok(manifest::verify_target(
+                &user_root,
+                manifest::bundled_root().as_deref(),
+                &target,
+            ))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Install a bundled (`"bundled:<name>"`), git (`"https://..."`), or local path extension.
+    pub async fn install(source: String) -> Result<ExtensionInfo, String> {
+        let name = blocking(move || {
+            let k = crate::kernel()?;
+            let user_root = manifest::root()?;
+            let bundled_root = manifest::bundled_root();
+            let name = manifest::install_in(
+                &user_root,
+                bundled_root.as_deref(),
+                &k.state_db,
+                &k.platform,
+                &source,
+            )?;
+            let mut map = STATUS.lock().unwrap();
+            let entry = map.entry(name.clone()).or_default();
+            entry.disabled = Some(false);
+            entry.error = None;
+            entry.revision += 1;
+            entry.push_log("Extension installed");
+            Ok::<String, String>(name)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let owner = name.clone();
+        let _ = run_on_main_thread(move || {
+            tasks::stop_owner(&owner);
+            #[cfg(target_os = "macos")]
+            surface::evict_island_cache(Some(&owner));
+        })
+        .await;
+        notify_change();
+
+        blocking(move || {
+            let rows = manifest::list(&manifest::root()?);
+            rows.into_iter()
+                .find(|r| r.name == name)
+                .ok_or_else(|| "Installed extension not found".into())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Refresh an extension from its recorded git/local source or bundled copy.
+    pub async fn update(name: String) -> Result<ExtensionInfo, String> {
+        if !manifest::slug(&name) {
+            return Err("Invalid extension name".into());
+        }
+        let target_name = name.clone();
+        blocking(move || {
+            let k = crate::kernel()?;
+            let user_root = manifest::root()?;
+            let bundled_root = manifest::bundled_root();
+            manifest::update_in(
+                &user_root,
+                bundled_root.as_deref(),
+                &k.state_db,
+                &k.platform,
+                &target_name,
+            )?;
+            let mut map = STATUS.lock().unwrap();
+            let entry = map.entry(target_name).or_default();
+            entry.error = None;
+            entry.revision += 1;
+            entry.push_log("Extension updated");
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+
+        let owner = name.clone();
+        let _ = run_on_main_thread(move || {
+            tasks::stop_owner(&owner);
+            #[cfg(target_os = "macos")]
+            surface::evict_island_cache(Some(&owner));
+        })
+        .await;
+        notify_change();
+
+        blocking(move || {
+            let rows = manifest::list(&manifest::root()?);
+            rows.into_iter()
+                .find(|r| r.name == name)
+                .ok_or_else(|| "Updated extension not found".into())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Persist a non-secret extension setting and broadcast to all open surfaces.
+    pub async fn set_setting(name: String, key: String, value: JsonValue) -> Result<(), String> {
+        if !manifest::slug(&name) || !manifest::slug(&key) {
+            return Err("Invalid extension or setting name".into());
+        }
+        blocking(move || {
+            let k = crate::kernel()?;
+            manifest::validate_setting_value(
+                &manifest::root()?,
+                manifest::bundled_root().as_deref(),
+                &name,
+                &key,
+                &value,
+            )?;
+            if value.is_null() {
+                bip_core::extensions::remove_setting(&k.state_db, &name, &key)?;
+            } else {
+                bip_core::extensions::set_setting(&k.state_db, &name, &key, &value)?;
+            }
+            let updated = bip_core::extensions::list_settings(&k.state_db, &name)?;
+            runtime::broadcast_settings(&name, json!(updated));
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Store or delete a Keychain secret declared as a `"secret"` setting.
+    pub async fn set_secret(
+        name: String,
+        key: String,
+        value: Option<String>,
+    ) -> Result<(), String> {
+        if !manifest::slug(&name) || !manifest::slug(&key) {
+            return Err("Invalid extension or secret key".into());
+        }
+        blocking(move || {
+            let k = crate::kernel()?;
+            manifest::validate_secret_setting(
+                &manifest::root()?,
+                manifest::bundled_root().as_deref(),
+                &name,
+                &key,
+            )?;
+            let service = format!("com.frixaco.bip.ext.{name}");
+            match value.as_deref() {
+                Some(secret) if !secret.is_empty() => {
+                    if secret.len() > 16 * 1024 {
+                        return Err("Secret exceeds 16 KiB".into());
+                    }
+                    k.platform.secret_set(&service, &key, secret)?;
+                }
+                _ => {
+                    k.platform.secret_delete(&service, &key)?;
+                }
+            }
+            let updated = bip_core::extensions::list_settings(&k.state_db, &name)?;
+            runtime::broadcast_settings(&name, json!(updated));
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// Deliver a contextual ⌘K card action to a mounted launcher widget.
+    pub async fn trigger_card_action(route: String, action_id: String) -> Result<(), String> {
+        let stripped = route.strip_prefix("launcher:").unwrap_or(&route);
+        let (owner, widget) = stripped
+            .split_once('/')
+            .filter(|(o, w)| manifest::slug(o) && manifest::slug(w))
+            .ok_or("Invalid widget route")?;
+        if !manifest::slug(&action_id) {
+            return Err("Invalid action id".into());
+        }
+        let widget_route = format!("{owner}/{widget}");
+        #[cfg(target_os = "macos")]
+        {
+            run_on_main_thread(move || surface::send_card_action(&widget_route, &action_id))
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = widget_route;
+            Err("Card actions are only supported on macOS".into())
+        }
+    }
+
+    /// Evict warm cached island AppViews for one extension or all extensions.
+    pub async fn evict_island_cache(name: Option<String>) -> Result<(), String> {
+        if let Some(ref owner) = name
+            && !manifest::slug(owner)
+        {
+            return Err("Invalid extension name".into());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            run_on_main_thread(move || surface::evict_island_cache(name.as_deref()))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Observe launcher notifications emitted by extension `bip.launcher.*` calls.
@@ -460,25 +899,38 @@ async fn watch(
         .split_once('/')
         .filter(|(name, id)| manifest::slug(name) && manifest::slug(id))
         .ok_or("Invalid extension command")?;
+    let rx = subscribe_changes();
     let mut previous = None;
     loop {
-        let current = status(name);
-        if current.disabled {
+        if is_session_disabled(name) {
             return Err("Extension disabled".into());
         }
+        let current = status(name);
         let (scope, action) = (name.to_owned(), id.to_owned());
-        let surface = surface.to_owned();
+        let surface_str = surface.to_owned();
+        let command_str = command.clone();
         // Compare the reachable modules, including edits in shared components.
         let (snapshot, change) = blocking(move || {
             let source = manifest::root()
-                .and_then(|root| manifest::source(&root, &scope, &action, &surface));
-            let theme = runtime::merged_theme_json();
-            let snapshot = (current.revision, theme, source);
+                .and_then(|root| manifest::source(&root, &scope, &action, &surface_str));
+            let theme = if surface_str == "island" {
+                runtime::island_theme_json()
+            } else {
+                runtime::merged_theme_json()
+            };
+            let snapshot = (current.revision, theme.clone(), source);
             let change = (previous.as_ref() != Some(&snapshot)).then(|| {
-                let (modules, access) = snapshot.2.as_ref().map_err(Clone::clone)?;
-                let mut js = runtime::compile(modules, access)?;
-                js["name"] = scope.into();
+                let (modules, access, is_bundled, surface_meta) =
+                    snapshot.2.as_ref().map_err(Clone::clone)?;
+                let mut js = runtime::compile_surface(modules, access, surface_meta)?;
+                js["name"] = scope.clone().into();
+                js["route"] = command_str.into();
+                js["bundled"] = (*is_bundled).into();
                 js["revision"] = current.revision.into();
+                js["theme"] = theme.into();
+                if matches!(surface_str.as_str(), "launcher" | "island") {
+                    js["widget"] = format!("{scope}/{action}").into();
+                }
                 Ok::<_, String>(js)
             });
             (snapshot, change)
@@ -492,6 +944,12 @@ async fn watch(
                 .is_err_and(|msg| msg == "Extension folder unavailable")
             {
                 return Err("Extension removed".into());
+            }
+            if result
+                .as_ref()
+                .is_err_and(|msg| msg == "Extension unavailable")
+            {
+                return Err("Extension disabled".into());
             }
             let message = result.as_ref().err().cloned();
             {
@@ -508,6 +966,9 @@ async fn watch(
                 program.set(js);
             }
         }
-        timer(Duration::from_millis(400)).await;
+        if rx.recv().await.is_err() {
+            break;
+        }
     }
+    Ok(())
 }

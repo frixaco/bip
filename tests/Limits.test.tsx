@@ -1,121 +1,143 @@
 import { expect, open, test } from "nsh/test";
+import {
+  formatRemaining,
+  formatReset,
+  formatRing,
+  parseAntigravityStdout,
+  parseCodexStdout,
+} from "../extensions/ai-usage/src/format";
 
-test("both usage providers show remaining rings beside each other and ⌘2 opens Antigravity", async () => {
-  const opened: string[] = [];
-  let used = 4;
-  const app = await open("../App.tsx", {
-    platform: "macos",
-    clock: {},
-    modules: { "bip-native": {
-      "Bip.start": { values: { launcher: { usage: true } }, bindings: [] },
-      "Bip.widget": (source: string) => {
-        if (source === "codex") return [{ name: "7d", used: 80, reset: 1893456000 }];
-        if (source === "antigravity") return [
-          { name: "5h", used: 0, reset: null }, { name: "7d", used, reset: 1893542400 },
-        ];
-        throw new Error("No current player");
+test("ai-usage shared quota helpers strictly floor remaining percentages and never round up to 100%", () => {
+  // 99.98% used -> 0.02% remaining -> <0.1% / <1%
+  expect(formatRemaining(100 - 99.98)).toBe("<0.1%");
+  expect(formatRing(100 - 99.98)).toBe("<1%");
+
+  // 0.4% used -> 99.6% remaining -> ring floors to 99%, never rounds up to 100%
+  expect(formatRemaining(100 - 0.4)).toBe("99.6%");
+  expect(formatRing(100 - 0.4)).toBe("99%");
+
+  // 0.01% used -> 99.99% remaining -> floors to 99.9% and 99%
+  expect(formatRemaining(100 - 0.01)).toBe("99.9%");
+  expect(formatRing(100 - 0.01)).toBe("99%");
+
+  // Exact boundaries and clamping
+  expect(formatRemaining(100)).toBe("100%");
+  expect(formatRing(100)).toBe("100%");
+  expect(formatRemaining(0)).toBe("0%");
+  expect(formatRing(0)).toBe("0%");
+  expect(formatRemaining(-5)).toBe("0%");
+  expect(formatRemaining(120)).toBe("100%");
+  expect(formatRing(0.5)).toBe("<1%");
+  expect(formatRemaining(20.01)).toBe("20%");
+
+  // Reset formatting
+  expect(formatReset(null)).toBe("Not started");
+  expect(formatReset(Number.NaN)).toBe("Not started");
+  expect(formatReset(0)).toBe("Not started");
+  const nowSec = Math.floor(Date.now() / 1000);
+  expect(formatReset(nowSec + 30)).toBe("Resets <1m");
+  expect(formatReset(nowSec + 25 * 60 + 10)).toBe("Resets 25m");
+  expect(formatReset(nowSec + 2 * 3600 + 15 * 60 + 10)).toBe("Resets 2h 15m");
+  expect(formatReset(nowSec + 3 * 86400 + 4 * 3600 + 10)).toBe("Resets 3d 4h");
+});
+
+test("parseCodexStdout and parseAntigravityStdout parse valid provider JSON and ignore malformed lines", () => {
+  const codexStdout = [
+    "codex app-server starting...",
+    JSON.stringify({ id: 0, result: { serverInfo: { name: "codex" } } }),
+    JSON.stringify({
+      id: 1,
+      result: {
+        rateLimitsByLimitId: {
+          codex: {
+            limitName: "Codex",
+            primary: { usedPercent: 64, windowDurationMins: 300, resetsAt: 1893456000 },
+            secondary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: null },
+          },
+          "codex-mini": {
+            limitName: "Mini",
+            primary: { usedPercent: 12.5, windowDurationMins: 45, resetsAt: 1893459600000 },
+          },
+        },
       },
-      "Bip.provider": (name: string) => { opened.push(name); },
-    } },
+    }),
+  ].join("\n");
+
+  expect(parseCodexStdout(codexStdout)).toEqual([
+    { name: "5h", remaining: 36, reset: 1893456000 },
+    { name: "7d", remaining: 100, reset: null },
+    { name: "Mini 45m", remaining: 87.5, reset: 1893459600 },
+  ]);
+  expect(parseCodexStdout("not json at all\n")).toEqual([]);
+
+  const agyStdout = [
+    "warning: checking account",
+    JSON.stringify({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              buckets: [
+                { id: "gemini-5h", remaining_fraction: 1, reset_time: null },
+                { id: "gemini-weekly", remaining_fraction: 0.996, reset_time: "2030-01-02T00:00:00Z" },
+                { id: "other-bucket", remaining_fraction: 0.5, reset_time: 1893542400 },
+              ],
+            },
+          ],
+        },
+      },
+    }),
+  ].join("\n");
+
+  expect(parseAntigravityStdout(agyStdout)).toEqual([
+    { name: "5h", remaining: 100, reset: null },
+    { name: "7d", remaining: 99.6, reset: Math.floor(Date.parse("2030-01-02T00:00:00Z") / 1000) },
+  ]);
+  expect(parseAntigravityStdout(JSON.stringify({ status: "ERROR", command: { name: "usage" } }))).toEqual([]);
+});
+
+test("ai-usage/limits mounted as extension widget exposes dynamic ⌘K actions and mod+2 triggers Antigravity", async () => {
+  const triggered: Array<{ widget: string; actionId: string }> = [];
+
+  const app = await open("./WidgetsHarness.tsx", {
+    platform: "macos",
+    width: 748,
+    height: 476,
+    host: {},
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: {}, bindings: [], sources: {} },
+        "Extensions.list": () => [],
+        "Extensions.triggerCardAction": (widget: string, actionId: string) => {
+          triggered.push({ widget, actionId });
+        },
+      },
+    },
   });
+
   await app.waitFor("Suggestions");
-  await app.waitFor("Not started");
-  expect(app.shows("id:widget-codex-ring")).toBe(true);
-  expect(app.shows("id:widget-antigravity-ring")).toBe(true);
-  expect(app.texts()).toContain("7d 20%");
-  expect(app.texts()).toContain("7d 96%");
-  expect(app.texts()).not.toContain("7d 4%");
-  for (const [nextUsed, expectedLeft, previousLeft] of [[5, 95, 96], [100, 0, 95]] as const) {
-    used = nextUsed;
-    await app.clock!.fastForward(180000);
-    await app.waitFor(`7d ${expectedLeft}%`);
-    expect(app.texts()).not.toContain(`7d ${previousLeft}%`);
-    expect(app.texts()).toContain("7d 20%");
-  }
-  const weekly = app.layout("id:widget-codex-7d")!;
-  const short = app.layout("id:widget-antigravity-5h")!;
-  const long = app.layout("id:widget-antigravity-7d")!;
-  expect(weekly.y).toBe(short.y);
-  expect(short.y).toBe(long.y);
-  expect(weekly.x + weekly.width <= short.x && short.x + short.width <= long.x).toBe(true);
-  expect([weekly, short, long].some(item => item.clipped || item.hidden)).toBe(false);
-  await app.hover("id:widget-antigravity-7d");
-  await app.clock!.runFor(1200);
-  expect(app.texts().some(t => t.startsWith("Resets "))).toBe(true);
+  await app.waitFor("id:widget-ai-usage/limits");
+
+  await app.host.send("launcher-event", {
+    kind: "card-actions",
+    widget: "ai-usage/limits",
+    actions: [
+      { id: "codex", label: "Open Codex Usage", shortcut: "mod+1" },
+      { id: "antigravity", label: "Open Antigravity Usage", shortcut: "mod+2" },
+      { id: "refresh", label: "Refresh AI Limits", shortcut: "mod+r" },
+    ],
+  });
+
   await app.keyboard.press("up");
   await app.keyboard.press("mod+k");
-  await app.waitFor("Open Antigravity Usage");
+  await app.waitFor("Open Codex Usage");
+  expect(app.texts()).toContain("Open Antigravity Usage");
+  expect(app.texts()).toContain("Refresh AI Limits");
+
   await app.keyboard.press("escape");
   await app.keyboard.press("mod+2");
-  expect(opened).toEqual(["antigravity"]);
-});
-
-test("AI limits rings floor 0.4% used to 99%, never round up, and have zero decorative dots", async () => {
-  const app = await open("../App.tsx", {
-    platform: "macos",
-    modules: {
-      "bip-native": {
-        "Bip.start": { values: { launcher: { usage: true } }, bindings: [] },
-        "Bip.widget": (source: string) => {
-          if (source === "codex") return [{ name: "5h", used: 85, reset: 1893456000 }];
-          if (source === "antigravity") return [{ name: "5h", used: 0.4, reset: 1893542400 }];
-          throw new Error("No current player");
-        },
-      },
-    },
-  });
-  await app.waitFor("Suggestions");
-  await app.waitFor("5h 99.6%");
-  const texts = app.texts();
-  expect(texts).toContain("15%");
-  expect(texts).toContain("99%");
-  expect(texts).not.toContain("100%");
-  expect(texts.includes("•")).toBe(false);
-  expect(texts.includes("○")).toBe(false);
-  const codexRing = app.layout("id:widget-codex-ring")!;
-  const agyRing = app.layout("id:widget-antigravity-ring")!;
-  expect(codexRing.clipped || agyRing.clipped).toBe(false);
-  expect(codexRing.x + codexRing.width < agyRing.x).toBe(true);
-});
-
-test("AI limits hydrate immediately from Storage cache without Checking flash and persist across reveals", async () => {
-  let resolveSlow!: (rows: { name: string; used: number; reset: number | null }[]) => void;
-  const slowCodex = new Promise<{ name: string; used: number; reset: number | null }[]>(r => {
-    resolveSlow = r;
-  });
-
-  const app = await open("../App.tsx", {
-    platform: "macos",
-    storage: {
-      "bip.limits.cache.codex": JSON.stringify({
-        value: [{ name: "5h", used: 35, reset: 1893456000 }],
-        fetchedAt: Date.now() - 120_000,
-      }),
-      "bip.limits.cache.antigravity": JSON.stringify({
-        value: [{ name: "5h", used: 10, reset: 1893542400 }],
-        fetchedAt: Date.now() - 10_000,
-      }),
-    },
-    modules: {
-      "bip-native": {
-        "Bip.start": { values: { launcher: { usage: true } }, bindings: [] },
-        "Bip.widget": (source: string) => {
-          if (source === "codex") return slowCodex;
-          if (source === "antigravity") return [{ name: "5h", used: 10, reset: 1893542400 }];
-          throw new Error("No current player");
-        },
-      },
-    },
-  });
-
-  // Hydrated values render immediately even before slowCodex resolves
-  await app.waitFor("5h 65%");
-  expect(app.texts()).toContain("5h 90%");
-  expect(app.texts()).not.toContain("Checking…");
-
-  // Once the background refresh completes, the UI updates seamlessly and persists to Storage
-  resolveSlow([{ name: "5h", used: 42, reset: 1893456000 }]);
-  await app.waitFor("5h 58%");
-  const saved = JSON.parse(app.storage()["bip.limits.cache.codex"] ?? "{}");
-  expect(saved.value?.[0]?.used).toBe(42);
+  await app.waitUntil(() => triggered.length === 1);
+  expect(triggered).toEqual([{ widget: "ai-usage/limits", actionId: "antigravity" }]);
 });

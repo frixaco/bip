@@ -237,6 +237,7 @@ dependencies = [
  "bip-core",
  "bip-platform",
  "cap-std",
+ "notify",
  "nsh-base",
  "nsh-bundler",
  "nsh-core",

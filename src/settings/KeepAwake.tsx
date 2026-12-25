@@ -33,10 +33,11 @@ function Preference(p: {
   title: string;
   hint?: string;
   configPath?: string;
+  last?: boolean;
   children?: JSX.Element;
 }) {
   return (
-    <Option title={p.title} note={p.hint} configPath={p.configPath ?? overridePath(p.name)}>
+    <Option title={p.title} note={p.hint} configPath={p.configPath ?? overridePath(p.name)} last={p.last}>
       {p.children}
       <Toggle
         id={`power-${p.name}`}
@@ -382,6 +383,7 @@ export function KeepAwake() {
           name="stop_when_hot"
           title="Stop if the Mac gets hot with the lid closed"
           hint="Protects a closed MacBook inside a bag or on a power bank."
+          last
         />
       </View>
 
@@ -418,13 +420,14 @@ export function KeepAwake() {
           set={n => save("keep_awake", "stop_at_battery", n)}
         />
         <Preference name="pause_while_locked" title="Pause while locked" />
-        <Preference name="start_at_launch" title="Start a session when Bip opens" />
+        <Preference name="start_at_launch" title="Start a session when Bip opens" last={alerts() !== "default" && alerts() !== "denied"} />
         <If when={alerts() === "default" || alerts() === "denied"}>
           <Option
             title="Session notifications"
             note={alerts() === "denied"
               ? "Allow Bip in System Settings → Notifications."
               : "Get notified when your timer ends or a safety limit stops a session."}
+            last
           >
             <If when={alerts() === "default"}>
               <Control id="power-alerts" label="Allow…" press={requestAlerts} />
@@ -451,7 +454,7 @@ export function KeepAwake() {
             <Accessibility id="power-access" onGrant={() => runPower("status")} />
           </View>
         </If>
-        <Option title="Pointer interval" configPath={overridePath("pointer_interval")}>
+        <Option title="Pointer interval" configPath={overridePath("pointer_interval")} last>
           <Choices
             id="power-interval"
             options={{ "1m": "1m", "2m": "2m", "5m": "5m", "10m": "10m", "15m": "15m" }}

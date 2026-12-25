@@ -345,6 +345,12 @@ pub(super) fn exec(spec: ExecSpec<'_>) -> io::Result<ExecOutput> {
         result
     }?;
     drop((out_w, err_w));
+    let (stdin_done_tx, stdin_done_rx) = if spec.until_stdout.is_some() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
     if let (Some(bytes), Some((in_r, mut in_w))) = (spec.stdin, stdin_pipe) {
         drop(in_r);
         let bytes = bytes.to_vec();
@@ -352,39 +358,66 @@ pub(super) fn exec(spec: ExecSpec<'_>) -> io::Result<ExecOutput> {
             .name("bip-exec-stdin".into())
             .spawn(move || {
                 let _ = in_w.write_all(&bytes);
+                let _ = in_w.flush();
+                if let Some(rx) = stdin_done_rx {
+                    let _ = rx.recv();
+                }
             });
+    } else {
+        drop(stdin_done_rx);
     }
 
     const LIMIT: usize = 1024 * 1024;
     let (mut text, mut errors) = (VecDeque::new(), VecDeque::new());
     let start = Instant::now();
-    let mut read = || -> io::Result<bool> {
-        Ok(drain(&mut stdout, &mut text, LIMIT, &mut |_| {})?
-            | drain(&mut stderr, &mut errors, LIMIT, &mut |_| {})?)
-    };
+    let mut matched_early = false;
     let status = loop {
+        let got = drain(&mut stdout, &mut text, LIMIT, &mut |_| {})?
+            | drain(&mut stderr, &mut errors, LIMIT, &mut |_| {})?;
+        if let Some(needle) = spec.until_stdout
+            && !needle.is_empty()
+        {
+            let slice = text.make_contiguous();
+            if let Some(last_nl) = slice.iter().rposition(|&b| b == b'\n')
+                && String::from_utf8_lossy(&slice[..=last_nl]).contains(needle)
+            {
+                matched_early = true;
+                drop(stdin_done_tx);
+                break None;
+            }
+        }
         if let Some(status) = child.wait(libc::WNOHANG)? {
-            break status;
+            drop(stdin_done_tx);
+            break Some(status);
         }
         if start.elapsed() >= spec.timeout {
+            drop(stdin_done_tx);
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!("Program timed out after {:?}", spec.timeout),
             ));
         }
-        if !read()? {
+        if !got {
             std::thread::sleep(Duration::from_millis(8));
         }
     };
-    for _ in 0..64 {
-        if !read()? {
-            break;
+    if !matched_early {
+        for _ in 0..64 {
+            let got = drain(&mut stdout, &mut text, LIMIT, &mut |_| {})?
+                | drain(&mut stderr, &mut errors, LIMIT, &mut |_| {})?;
+            if !got {
+                break;
+            }
         }
     }
-    Ok(ExecOutput {
-        status: status
+    let exit_code = match status {
+        Some(status) => status
             .code()
             .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)),
+        None => 0,
+    };
+    Ok(ExecOutput {
+        status: exit_code,
         stdout: String::from_utf8_lossy(text.make_contiguous()).into_owned(),
         stderr: String::from_utf8_lossy(errors.make_contiguous()).into_owned(),
     })

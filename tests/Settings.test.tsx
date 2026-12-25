@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { formatChordParts, keyEventToChord, normalizeChord } from "../src/settings/Bindings";
+import type { GuestExtension } from "../src/state/profile";
 
 test("chord helpers normalize, format keycaps, and convert hardware key events cleanly", () => {
   expect(normalizeChord("Command + Shift + C")).toBe("shift+cmd+c");
@@ -311,16 +312,106 @@ test("first-run toggle-hotkey onboarding opens Keyboard Shortcuts and binds ⌘S
   await app.waitFor("⌘Space");
 });
 
-test("Surfaces island module toggles/order and Mixer Discord/Teams opt-in persist cleanly", async () => {
+const MOCK_EXTENSIONS = [
+  {
+    name: "ai-usage",
+    title: "AI Usage",
+    version: "1.0.0",
+    bundled: true,
+    installed: true,
+    source: "bundled",
+    canUpdate: false,
+    enabled: true,
+    approved: true,
+    commands: [{ id: "ext:ai-usage/show", title: "AI Usage", action: false }],
+    search: false,
+    background: [180],
+    launcher: ["ai-usage/limits"],
+    island: ["ai-usage/limits"],
+    widgets: [
+      {
+        id: "ai-usage/limits",
+        title: "AI Limits",
+        surfaces: ["launcher", "island"],
+        launcherSpan: 8,
+        islandSize: "half",
+      },
+    ],
+    settings: [
+      {
+        key: "limit_warning",
+        title: "Low quota threshold (%)",
+        kind: "choice",
+        options: ["10", "20", "30"],
+        defaultValue: "20",
+        value: "20",
+        hasSecret: false,
+      },
+      {
+        key: "claude_api_key",
+        title: "Claude API Key",
+        kind: "secret",
+        options: [],
+        placeholder: "sk-ant-…",
+        defaultValue: null,
+        value: null,
+        hasSecret: true,
+      },
+    ],
+    permissions: [],
+    error: null,
+    running: true,
+    activeViews: 1,
+    lastUsedMs: null,
+    calls: 12,
+    heapLimitMb: 256,
+    logs: ["[ai-usage] refreshed"],
+  },
+  {
+    name: "amp",
+    title: "Amp",
+    version: "1.0.0",
+    bundled: true,
+    installed: true,
+    source: "bundled",
+    canUpdate: false,
+    enabled: true,
+    approved: true,
+    commands: [{ id: "ext:amp/show", title: "Amp Threads", action: false }],
+    search: false,
+    background: [15],
+    launcher: ["amp/threads"],
+    island: ["amp/threads"],
+    widgets: [
+      {
+        id: "amp/threads",
+        title: "Amp Threads",
+        surfaces: ["launcher", "island"],
+        launcherSpan: 6,
+        islandSize: "half",
+      },
+    ],
+    settings: [],
+    permissions: [],
+    error: null,
+    running: true,
+    activeViews: 0,
+    lastUsedMs: null,
+    calls: 0,
+    heapLimitMb: 256,
+    logs: [],
+  },
+];
+
+test("Surfaces unified island tiles/indicators, Widgets extension list, and Mixer Discord/Teams opt-in persist cleanly", async () => {
   const edits: Array<{ group: string; key: string; value: unknown }> = [];
   const island: Record<string, unknown> = {
     enabled: true,
     show_awake: true,
-    show_ai_limits: true,
     show_servers: true,
     show_shelf: true,
     show_media_hud: true,
-    modules: ["ai_limits", "servers", "shelf"],
+    modules: ["ai-usage/limits", "servers", "shelf"],
   };
   let allowExcluded: string[] = [];
 
@@ -340,6 +431,7 @@ test("Surfaces island module toggles/order and Mixer Discord/Teams opt-in persis
     modules: {
       "bip-native": {
         "Bip.start": state(),
+        "Extensions.list": () => MOCK_EXTENSIONS,
         "Bip.request": () => ({ granted: true, settingsFront: false }),
         "Bip.edit": (group: string, key: string, value: unknown) => {
           edits.push({ group, key, value });
@@ -365,24 +457,69 @@ test("Surfaces island module toggles/order and Mixer Discord/Teams opt-in persis
   await app.press("id:mixer-allow-discord");
   await app.waitUntil(() => !allowExcluded.includes("com.hnc.Discord") && allowExcluded.includes("com.microsoft.teams2"));
 
-  // Dynamic Island per-module visibility & ordering in Surfaces.
+  // Dynamic Island Indicators & unified Tiles UI in Surfaces.
   await app.press("id:settings-island");
   await app.waitFor("id:island-show-awake");
+  await app.waitFor("id:island-tile-toggle-ai-usage/limits");
+
+  // Legacy hardcoded toggles ("Amp threads", "Agent sounds", "AI limits tile") are gone.
+  const islandTexts = app.texts();
+  expect(islandTexts).not.toContain("Amp threads");
+  expect(islandTexts).not.toContain("Agent sounds");
+  expect(islandTexts).not.toContain("AI limits tile");
+  expect(app.shows("id:island-show-ai-limits")).toBe(false);
+
+  // Indicators: Keep Awake pill & Volume and brightness HUD toggle cleanly.
   await app.press("id:island-show-awake");
-  await app.press("id:island-show-ai-limits");
-  await app.press("id:island-show-servers");
-  await app.press("id:island-show-shelf");
   await app.press("id:island-show-media-hud");
+  await app.waitUntil(() => island.show_awake === false && island.show_media_hud === false);
+
+  // Unified tile reordering writes cleanly to island.modules.
+  await app.press("id:island-tile-down-ai-usage/limits");
   await app.waitUntil(() =>
-    island.show_awake === false
-    && island.show_ai_limits === false
-    && island.show_servers === false
-    && island.show_shelf === false
-    && island.show_media_hud === false,
+    JSON.stringify(island.modules) === JSON.stringify(["servers", "ai-usage/limits", "shelf"]),
+  );
+  await app.press("id:island-tile-up-shelf");
+  await app.waitUntil(() =>
+    JSON.stringify(island.modules) === JSON.stringify(["servers", "shelf", "ai-usage/limits"]),
   );
 
-  await app.press("id:island-module-down-ai_limits");
-  await app.waitUntil(() => JSON.stringify(island.modules) === JSON.stringify(["servers", "ai_limits", "shelf"]));
+  // Toggling an inactive extension tile ON appends it to island.modules.
+  await app.press("id:island-tile-toggle-amp/threads");
+  await app.waitUntil(() =>
+    JSON.stringify(island.modules) === JSON.stringify(["servers", "shelf", "ai-usage/limits", "amp/threads"]),
+  );
+
+  // Toggling active tiles OFF removes them from island.modules and persists built-in flags.
+  await app.press("id:island-tile-toggle-ai-usage/limits");
+  await app.press("id:island-tile-toggle-servers");
+  await app.press("id:island-tile-toggle-shelf");
+  await app.waitUntil(() =>
+    island.show_servers === false
+    && island.show_shelf === false
+    && JSON.stringify(island.modules) === JSON.stringify(["amp/threads"]),
+  );
+
+  // Widgets Settings removes legacy Music/presets/Swap cards/Available Widgets labels and exposes spatial grid + clean toggles.
+  await app.press("id:settings-widgets");
+  await app.waitFor("id:widgets-stage");
+  await app.waitFor("id:card-ai-usage/limits");
+  expect(app.shows("id:usage")).toBe(false);
+  expect(app.shows("id:card-now-playing")).toBe(false);
+  expect(app.shows("id:swap")).toBe(false);
+  expect(app.shows("id:layout-Default")).toBe(false);
+  expect(app.shows("id:widget-resize-ai-usage/limits")).toBe(true);
+  expect(app.texts()).not.toContain("Now Playing");
+  expect(app.texts()).not.toContain("Available Widgets");
+  expect(app.texts()).not.toContain("Swap cards");
+  expect(app.texts()).not.toContain("Read AI limits");
+  expect(app.shows("id:card-amp/threads")).toBe(true);
+
+  // Dragging the right-edge resize sash dynamically resizes AI Limits and persists launcher.widgets.
+  await app.drag("id:widget-resize-ai-usage/limits", { x: -110, y: 0 });
+  await app.waitUntil(() =>
+    edits.some(e => e.group === "launcher" && e.key === "widgets" && JSON.stringify(e.value) !== JSON.stringify([["ai-usage/limits:8", "keep-awake:4"]])),
+  );
 
   // Switcher pane has zero H/Q shortcut claims.
   await app.press("id:settings-switcher");
@@ -390,9 +527,120 @@ test("Surfaces island module toggles/order and Mixer Discord/Teams opt-in persis
   expect(app.texts().some(t => /\bH\b.*\bQ\b|Press H to hide|Press Q to quit/i.test(t))).toBe(false);
 });
 
-test("Settings search filters and navigates panes, persists updates.mode, resets recording on tab switch, and normalizes island modules", async () => {
+test("Settings Extensions tab shows version, running/idle status, update, delete, inline settings, and bundled install cleanly", async () => {
+  let rows: GuestExtension[] = [
+    { ...MOCK_EXTENSIONS[0] },
+    {
+      name: "linear",
+      title: "Linear Issues",
+      version: "0.4.2",
+      bundled: false,
+      installed: true,
+      source: "git",
+      canUpdate: true,
+      enabled: true,
+      approved: true,
+      commands: [{ id: "ext:linear/list", title: "My Issues", action: false }],
+      search: false,
+      background: [],
+      launcher: ["linear/issues"],
+      island: [],
+      widgets: [],
+      settings: [],
+      permissions: [],
+      error: null,
+      running: false,
+      activeViews: 0,
+      lastUsedMs: null,
+      calls: 0,
+      heapLimitMb: 256,
+      logs: [],
+    },
+    {
+      ...MOCK_EXTENSIONS[1],
+      installed: false,
+      enabled: false,
+      running: false,
+    },
+  ];
+  const actions: string[] = [];
+
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.start": { values: { hotkeys: { "cmd+space": "bip.toggle" } }, sources: {}, bindings: [] },
+        "Bip.refresh": () => ({ values: { hotkeys: { "cmd+space": "bip.toggle" } }, sources: {}, bindings: [] }),
+        "Extensions.list": () => rows.map(r => ({ ...r })),
+        "Extensions.setEnabled": (name: string, enabled: boolean) => {
+          actions.push(`enable:${name}:${enabled}`);
+          rows = rows.map(r => r.name === name ? { ...r, enabled } : r);
+        },
+        "Extensions.update": (name: string) => {
+          actions.push(`update:${name}`);
+          rows = rows.map(r => r.name === name ? { ...r, version: "0.5.0", canUpdate: false } : r);
+        },
+        "Extensions.remove": (name: string) => {
+          actions.push(`remove:${name}`);
+          rows = rows.filter(r => r.name !== name);
+        },
+        "Extensions.install": (source: string) => {
+          actions.push(`install:${source}`);
+          if (source === "bundled:amp") {
+            rows = rows.map(r => r.name === "amp" ? { ...r, installed: true, enabled: true, running: true } : r);
+          }
+        },
+        "Extensions.verify": (target: string) => {
+          actions.push(`verify:${target}`);
+          return { ok: true, name: target, title: "AI Usage", permissions: [], entries: 3, error: null };
+        },
+        "Extensions.setSetting": (name: string, key: string, value: unknown) => {
+          actions.push(`setting:${name}:${key}:${String(value)}`);
+          rows = rows.map(r => r.name === name
+            ? { ...r, settings: (r.settings ?? []).map(s => s.key === key ? { ...s, value } : s) }
+            : r);
+        },
+      },
+    },
+  });
+
+  await app.waitFor("Suggestions");
+  await app.keyboard.press("mod+,");
+  await app.press("id:settings-extensions");
+  await app.waitFor("id:settings-extensions-installed");
+
+  // Clean scannable rows with version, running/idle state, and zero useless section headings.
+  expect(app.texts()).toContain("v1.0.0");
+  expect(app.texts()).toContain("v0.4.2");
+  expect(app.texts()).toContain("Running");
+  expect(app.texts()).toContain("Idle");
+  expect(app.texts()).not.toContain("Available Built-in");
+
+  // Expand AI Usage inline settings drawer, change choice setting, and run Verify.
+  await app.press("id:settings-ext-expand-ai-usage");
+  await app.waitFor("id:settings-ext-drawer-ai-usage");
+  await app.press("id:settings-ext-setting-ai-usage-limit_warning-30");
+  await app.waitUntil(() => actions.includes("setting:ai-usage:limit_warning:30"));
+  await app.press("id:settings-ext-verify-ai-usage");
+  await app.waitFor("id:settings-ext-verify-result-ai-usage");
+
+  // Update & Delete removable Git extension cleanly.
+  await app.press("id:settings-ext-update-linear");
+  await app.waitUntil(() => actions.includes("update:linear"));
+  await app.waitFor("v0.5.0");
+  await app.press("id:settings-ext-delete-linear");
+  await app.waitFor("id:settings-remove-extension-confirm");
+  await app.press("id:settings-remove-extension-confirm");
+  await app.waitUntil(() => actions.includes("remove:linear") && !app.shows("id:settings-ext-row-linear"));
+
+  // One-click Install for bundled optional Amp extension.
+  await app.press("id:settings-ext-install-amp");
+  await app.waitUntil(() => actions.includes("install:bundled:amp") && app.shows("id:settings-ext-row-amp"));
+});
+
+test("Settings search filters and navigates panes, persists updates.mode, resets recording on tab switch, and deduplicates island tiles", async () => {
   let updatesMode = "ask";
-  let islandModules: string[] = ["shelf", "shelf"];
+  let islandModules: string[] = ["shelf", "shelf", "ai-usage/limits", "servers"];
   let powerState = {
     active: true,
     paused: true,
@@ -421,6 +669,7 @@ test("Settings search filters and navigates panes, persists updates.mode, resets
     modules: {
       "bip-native": {
         "Bip.start": state(),
+        "Extensions.list": () => MOCK_EXTENSIONS,
         "Bip.request": ({ method }: { method: string }) => {
           if (method === "power.status") return powerState;
           if (method === "power.display") return null;
@@ -474,13 +723,13 @@ test("Settings search filters and navigates panes, persists updates.mode, resets
   expect(app.texts()).not.toContain("Paused");
   expect(app.shows("id:power-session-duration")).toBe(false);
 
-  // Island module order normalizes duplicate/partial configs and enforces move bounds.
+  // Island tiles deduplicate repeated entries and move cleanly within bounds.
   await app.press("id:settings-island");
-  await app.waitFor("id:island-module-up-shelf");
-  expect(app.shows("id:island-module-up-ai_limits")).toBe(true);
-  expect(app.shows("id:island-module-down-servers")).toBe(true);
-  await app.press("id:island-module-down-shelf");
-  await app.waitUntil(() => JSON.stringify(islandModules) === JSON.stringify(["ai_limits", "shelf", "servers"]));
+  await app.waitFor("id:island-tile-up-shelf");
+  expect(app.shows("id:island-tile-up-ai-usage/limits")).toBe(true);
+  expect(app.shows("id:island-tile-down-servers")).toBe(true);
+  await app.press("id:island-tile-down-shelf");
+  await app.waitUntil(() => JSON.stringify(islandModules) === JSON.stringify(["ai-usage/limits", "shelf", "servers"]));
 
   // Switching directly between two ChordRecorders keeps recording active, and switching tabs resets it so Esc closes Settings.
   await app.press("id:settings-hotkeys");

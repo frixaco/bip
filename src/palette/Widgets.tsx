@@ -1,26 +1,24 @@
-import { Scroll, Text, View, computed, effect, keymap, linkedSignal, signal } from "nsh";
-import { Button, Tooltip } from "nsh/base";
-import { Bip, ExtensionSurface } from "bip-native";
+import { Text, View, computed, effect, keymap, linkedSignal, signal } from "nsh";
+import { Button } from "nsh/base";
+import { Bip, Extensions, ExtensionSurface } from "bip-native";
 import { columnAcross, type CardAction } from "../state/cards";
-import {
-  limitLabel,
-  limitStatus,
-  remainingPercent,
-  remainingRingText,
-  remainingText,
-  resetTime,
-  usageProviders,
-  type Limit,
-} from "../state/limits";
-import { useLimits, useMedia, type SharedFeed, type Track } from "../state/media";
+import { useMedia, type Track } from "../state/media";
 import { activeAwakePreset, power, runPower } from "../state/power";
-import { Chip, Icon, Ring, Toggle } from "../ui";
-import { frosted } from "../ui/glass";
-import { cardSurface, tooltipSurface } from "../ui/tokens";
+import { cardActions } from "../state/profile";
+import { Chip, Icon, Toggle } from "../ui";
+import { cardSurface } from "../ui/tokens";
 
-const limitsId = "ai-usage/limits";
 const playerId = "now-playing";
 const powerId = "keep-awake";
+
+function triggerCardAction(widget: string, actionId: string) {
+  const trigger = (Extensions as unknown as {
+    triggerCardAction?: (widget: string, actionId: string) => Promise<void> | void;
+  }).triggerCardAction;
+  if (typeof trigger === "function") {
+    void Promise.resolve(trigger(widget, actionId)).catch(() => {});
+  }
+}
 
 const AWAKE_DURATIONS = [
   { value: "30m", label: "30m" },
@@ -29,71 +27,6 @@ const AWAKE_DURATIONS = [
   { value: "4h", label: "4h" },
   { value: "forever", label: "∞" },
 ] as const;
-
-function Provider(p: {
-  id: string; name: string; shortcut: string; usage: SharedFeed<Limit[]>; compact: boolean; open: () => void;
-}) {
-  const stale = () => !!p.usage.error() && !!p.usage()?.length;
-  const status = () => (p.usage.loading() || p.usage.state() === "unresolved") ? "Checking…" : limitStatus(p.usage.error());
-  const primary = computed(() => {
-    const list = p.usage();
-    if (!list?.length) return undefined;
-    return list[0];
-  });
-  const primaryLeft = () => primary() ? remainingPercent(primary()!.used) : 0;
-  return <View class="flex-1 min-w-0 flex-row items-center gap-2.5 px-2.5 overflow-hidden">
-    <If when={primary()}>
-      {first => (
-        <Button
-          testID={`widget-${p.id}-ring-button`}
-          accessibilityLabel={`Open ${p.name} usage, ${remainingText(first().used)} remaining`}
-          onPress={p.open}
-          class="rounded-full focus-visible:bg-accent"
-        >
-          <Ring
-            testID={`widget-${p.id}-ring`}
-            percent={primaryLeft()}
-            size={38}
-            strokeWidth={3.5}
-            tone={primaryLeft() <= 20 ? "primary" : "foreground"}
-            trackTone="divider"
-            label={remainingRingText(first().used)}
-          />
-        </Button>
-      )}
-    </If>
-    <View class="flex-1 min-w-0 h-full justify-center py-1.5 overflow-hidden">
-      <Button testID={`widget-${p.id}`} accessibilityLabel={`Open ${p.name} usage${stale() ? ". Refresh failed" : ""}`} onPress={p.open}
-        class="h-5 flex-row items-center justify-between gap-1 rounded-[6px] px-1 focus-visible:bg-accent">
-        <Text class="text-[12px] font-medium text-foreground line-clamp-1">{p.name}</Text>
-        <If when={stale()}><Text class="text-[10px] text-destructive">{p.compact ? "!" : "Stale"}</Text></If>
-      </Button>
-      <If when={p.usage()?.length} else={
-        <Button testID={`widget-${p.id}-status`} accessibilityLabel={`${p.name}: ${status()}. Open usage`}
-          onPress={p.open} class="h-7 items-start justify-center px-1 rounded-[6px] focus-visible:bg-accent">
-          <Text class="line-clamp-1 text-[11px] text-muted-foreground">{status()}</Text>
-        </Button>
-      }>
-        <Scroll horizontal scrollbar={false} keyboardShouldPersistTaps="always"
-          testID={`widget-${p.id}-limits`} accessibilityLabel={`${p.name} limits`} class="h-8" contentClass="flex-row items-center gap-1 grow">
-          <Each of={p.usage()} key={limit => `${limit.name}:${limit.reset}`}>{limit => {
-            const reading = computed(() => limitLabel(limit(), p.compact));
-            const left = () => remainingText(limit().used);
-            const usage = () => `${stale() ? "Last known: " : ""}${p.name} ${limit().name}: ${left()} remaining`;
-            const reset = () => limit().reset ? `Resets ${resetTime(limit().reset)}` : "Not started";
-            return <Button testID={`widget-${p.id}-${limit().name}`} onPress={p.open}
-              accessibilityLabel={`${usage()}. ${reset()}`} accessibilityHint={`Open ${p.name} usage`}
-              tooltip={<Tooltip style={frosted()} class={tooltipSurface}><Text class="text-[11px] text-popover-foreground">{`${reset()}\n${usage()}`}</Text></Tooltip>}
-              class="grow shrink-0 min-w-12 items-start justify-center px-1 rounded-[6px] hover:bg-secondary focus-visible:bg-accent">
-              <Text class="line-clamp-1 tabular-nums text-[11px] text-foreground">{reading().label}</Text>
-              <Text class="line-clamp-1 tabular-nums text-[10px] text-muted-foreground">{reading().detail}</Text>
-            </Button>;
-          }}</Each>
-        </Scroll>
-      </If>
-    </View>
-  </View>;
-}
 
 function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; extend: () => void; compact: boolean }) {
   const chosenPreset = signal<string | null>(null);
@@ -180,7 +113,7 @@ function Player(p: { track?: Track; status: string; checking: boolean; toggling:
 export function Widgets(p: {
   rows: string[][]; visible: boolean; active: boolean; selected: number; select: (index: number) => void;
   onReady: (controls: (id: string) => CardAction[]) => void;
-  settings: () => void; error: (message: string) => void; hide: () => void; connect: boolean;
+  settings: () => void; error: (message: string) => void; hide: () => void;
 }) {
   const grid = computed(() => {
     let index = 0;
@@ -191,17 +124,12 @@ export function Widgets(p: {
   });
   const cards = computed(() => grid().flat());
   const selected = computed(() => cards()[p.selected]);
-  const hasLimits = computed(() => p.visible && cards().some(c => c.id === limitsId));
   const hasPlayer = computed(() => p.visible && cards().some(c => c.id === playerId));
   const media = useMedia(hasPlayer);
   const track = () => media.error() ? undefined : media() ?? undefined;
   const checking = () => !track() && media() !== null && media.loading();
   const status = () => checking() ? "Checking…" : media.error() ? "Unavailable" : "Nothing playing";
   const toggling = linkedSignal(() => { track(); return false; });
-  const providers = usageProviders.map(provider => ({
-    ...provider,
-    usage: useLimits(provider.id, () => hasLimits() && p.connect),
-  }));
 
   let running = false;
   let session = 0;
@@ -211,10 +139,9 @@ export function Widgets(p: {
 
   async function press(action: string, value?: string) {
     if (!p.active || running) return;
-    const provider = providers.some(provider => provider.id === action);
     const toggle = action === "play" || action === "pause";
     if (toggle && toggling()) return;
-    if (action === "settings" || (provider && !p.connect)) return p.settings();
+    if (action === "settings") return p.settings();
     const started = session;
     running = true;
     try {
@@ -223,14 +150,13 @@ export function Widgets(p: {
         await runPower(action, value);
         return;
       }
-      if (!provider && !track()) {
+      if (!track()) {
         if (!media.loading()) media.refetch();
         return;
       }
-      if (provider) await Bip.provider(action);
-      else await Bip.media(action);
+      await Bip.media(action);
       if (started !== session) return;
-      if (provider || action === "open") p.hide();
+      if (action === "open") p.hide();
       else if (hasPlayer()) {
         if (toggle) toggling.set(true);
         media.refetch();
@@ -255,16 +181,34 @@ export function Widgets(p: {
   }
 
   effect(() => {
-    if (!p.active || !hasLimits()) return;
-    for (const provider of providers) {
-      if (p.connect && selected()?.id === limitsId && provider !== providers[0]) continue;
-      keymap.bind(provider.shortcut, () => press(provider.id), { when: "always" });
+    if (!p.active || !p.visible) return;
+    const allActions = cardActions();
+    const selId = selected()?.id;
+    const bound = new Set<string>();
+    for (const card of cards()) {
+      if (card.id === powerId || card.id === playerId) continue;
+      const list = allActions[card.id] ?? [];
+      for (let i = 0; i < list.length; i++) {
+        const act = list[i];
+        if (!act.shortcut || bound.has(act.shortcut)) continue;
+        // When this card is selected, Search.tsx binds shortcuts for actions after index 0.
+        if (selId === card.id && i > 0) continue;
+        bound.add(act.shortcut);
+        const widgetId = card.id;
+        const actionId = act.id;
+        keymap.bind(act.shortcut, () => triggerCardAction(widgetId, actionId), { when: "always" });
+      }
     }
   });
   const activations = signal<Record<number, number>>({});
   function open(id: string) {
     if (id === powerId) return press("toggle");
-    if (id === playerId || id === limitsId) return press(id === playerId ? "open" : providers[0].id);
+    if (id === playerId) return press("open");
+    const extActions = cardActions()[id] ?? [];
+    if (extActions.length > 0) {
+      triggerCardAction(id, extActions[0].id);
+      return;
+    }
     const index = p.selected;
     activations.update(all => ({ ...all, [index]: (all[index] ?? 0) + 1 }));
   }
@@ -278,12 +222,18 @@ export function Widgets(p: {
       if (mode === "timed") actions.push({ id: "extend", label: "Extend by 30 Minutes", run: () => press("extend", "30m") });
       return actions;
     }
-    if (id === limitsId) {
-      if (!p.connect) return [primary("Set Up AI Limits")];
-      return providers.map(({ id, name, shortcut }, i) => i === 0 ? primary(`Open ${name} Usage`) :
-        { id: "globe", label: `Open ${name} Usage`, shortcut, run: () => press(id) });
+    if (id !== playerId) {
+      const extActions = cardActions()[id] ?? [];
+      if (extActions.length > 0) {
+        return extActions.map((a, i) => ({
+          id: a.id,
+          label: a.label,
+          shortcut: i === 0 ? "enter" : a.shortcut,
+          run: () => triggerCardAction(id, a.id),
+        }));
+      }
+      return [primary("Open Widget")];
     }
-    if (id !== playerId) return [primary("Open Widget")];
     const current = track();
     if (!current) return [primary(checking() ? "Checking Now Playing…" : "Refresh Now Playing")];
     return [
@@ -307,57 +257,41 @@ export function Widgets(p: {
   });
 
   return <View class="px-3 pt-2.5 gap-2">
-    <Each of={grid()}>{row => (
-      <View class="h-[76px] flex-row gap-2">
-        <Each of={row()}>{card => {
-          const isAwakeActive = () => card().id === powerId && power().active;
-          return <View style={{ flex: card().span }} testID={`widget-${card().id}`}
-            accessibilityState={{ selected: p.selected === card().index }}
-            class={`min-w-0 overflow-hidden ${cardSurface} ${isAwakeActive() ? "border-primary-border" : ""} selected:bg-accent selected:border-primary`}>
-            <If when={p.visible && card().id === powerId}>
-              <KeepAwake
-                compact={card().span < 4}
-                toggle={() => { p.select(card().index); void open(powerId); }}
-                start={duration => { p.select(card().index); void press("start", duration); }}
-                extend={() => {
-                  if (!power().active) return;
-                  p.select(card().index);
-                  void press("extend", "30m");
-                }}
-              />
-            </If>
-            <If when={card().id === playerId}>
-              <Player track={track()} status={status()} checking={checking()} toggling={toggling()}
-                press={action => { p.select(card().index); void press(action); }} />
-            </If>
-            <If when={card().id === limitsId}>
-              <If when={p.connect} else={
-                <Button testID="widget-enable-limits" accessibilityLabel="Enable AI limits in Settings"
-                  class="flex-1 flex-row items-center gap-3 px-3.5 focus-visible:bg-accent" onPress={() => press("settings")}>
-                  <Ring percent={100} size={36} strokeWidth={3} tone="muted" trackTone="divider" label="AI" />
-                  <View class="flex-1 min-w-0 gap-0.5">
-                    <Text class="text-[13px] font-medium text-foreground">AI limits</Text>
-                    <Text class="text-[11px] text-muted-foreground line-clamp-1">
-                      {card().span >= 6 ? "Codex and Antigravity · Enable in Settings" : "Enable in Settings"}
-                    </Text>
-                  </View>
-                </Button>
-              }>
-                <View class="flex-1 flex-row">
-                  <Each of={providers}>{(provider, i) => <>
-                    <If when={i() > 0}><View class="w-px my-2.5 bg-divider" /></If>
-                    <Provider id={provider().id} name={provider().name} shortcut={provider().shortcut}
-                      usage={provider().usage} compact={card().span < 6} open={() => press(provider().id)} />
-                  </>}</Each>
-                </View>
+    <Each of={grid()}>{row => {
+      const remainder = () => Math.max(0, 12 - row().reduce((sum, card) => sum + card.span, 0));
+      return (
+        <View class="h-[76px] flex-row gap-2">
+          <Each of={row()}>{card => {
+            const isAwakeActive = () => card().id === powerId && power().active;
+            return <View style={{ flex: card().span }} testID={`widget-${card().id}`}
+              accessibilityState={{ selected: p.selected === card().index }}
+              class={`min-w-0 overflow-hidden ${cardSurface} ${isAwakeActive() ? "border-primary-border" : ""} selected:bg-accent selected:border-primary`}>
+              <If when={p.visible && card().id === powerId}>
+                <KeepAwake
+                  compact={card().span < 4}
+                  toggle={() => { p.select(card().index); void open(powerId); }}
+                  start={duration => { p.select(card().index); void press("start", duration); }}
+                  extend={() => {
+                    if (!power().active) return;
+                    p.select(card().index);
+                    void press("extend", "30m");
+                  }}
+                />
               </If>
-            </If>
-            <If when={p.visible && card().id !== playerId && card().id !== limitsId && card().id !== powerId}>
-              <ExtensionSurface command={`launcher:${card().id}`} activation={activations()[card().index] ?? 0} class="flex-1" />
-            </If>
-          </View>;
-        }}</Each>
-      </View>
-    )}</Each>
+              <If when={card().id === playerId}>
+                <Player track={track()} status={status()} checking={checking()} toggling={toggling()}
+                  press={action => { p.select(card().index); void press(action); }} />
+              </If>
+              <If when={p.visible && card().id !== playerId && card().id !== powerId}>
+                <ExtensionSurface command={`launcher:${card().id}`} activation={activations()[card().index] ?? 0} class="flex-1" />
+              </If>
+            </View>;
+          }}</Each>
+          <If when={remainder() > 0}>
+            <View style={{ flex: remainder() }} />
+          </If>
+        </View>
+      );
+    }}</Each>
   </View>;
 }

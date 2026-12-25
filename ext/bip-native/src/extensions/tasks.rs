@@ -1,7 +1,7 @@
 //! An offscreen AppView shares the guest policy, never the shell's modules.
 //! Search and task engines stay warm between calls and shut down after 30s idle.
 
-use super::{STATUS, manifest, runtime, status};
+use super::{STATUS, is_session_disabled, manifest, runtime, status};
 #[cfg(target_os = "macos")]
 use super::surface::Surface;
 use nsh_core::{JsonValue, prelude::*};
@@ -18,10 +18,22 @@ use std::{
 
 /// Idle duration after which an inactive task/search engine is shut down (30s).
 pub(super) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Maximum duration a single `bip.invoke` task/search/action call may run (2s).
-pub(super) const CALL_TIMEOUT: Duration = runtime::CALL_TIMEOUT;
+/// Maximum duration a `search` task call may run (2s).
+pub(super) const SEARCH_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Maximum duration an `action` command call may run (15s).
+pub(super) const ACTION_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum duration a `background` task call may run (30s).
+pub(super) const BACKGROUND_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Background reaper polling cadence.
 const REAPER_INTERVAL: Duration = Duration::from_secs(5);
+
+pub(super) fn timeout_for_kind(kind: &str) -> Duration {
+    match kind {
+        "action" => ACTION_CALL_TIMEOUT,
+        "background" => BACKGROUND_CALL_TIMEOUT,
+        _ => SEARCH_CALL_TIMEOUT,
+    }
+}
 
 pub(super) struct Slot<T> {
     pub(super) owner: String,
@@ -214,7 +226,7 @@ pub(super) fn stop_owner(_owner: &str) {}
 pub(super) fn reap_idle_with(timeout: Duration) -> usize {
     let now = Instant::now();
     SLOTS.with_borrow_mut(|slots| {
-        let mut reaped = slots.reap_disabled(|owner| status(owner).disabled);
+        let mut reaped = slots.reap_disabled(is_session_disabled);
         let idle = slots.reap_idle_at(now, timeout);
         let count = reaped.len() + idle.len();
         let mut touched = HashSet::new();
@@ -406,11 +418,14 @@ async fn run(
     seq: u64,
     query: String,
 ) -> Result<JsonValue, String> {
-    let (name, id, kind) = (owner.to_owned(), id.to_owned(), kind.to_owned());
+    let timeout = timeout_for_kind(kind);
+    let (name, id, kind_owned) = (owner.to_owned(), id.to_owned(), kind.to_owned());
     let program = crate::worker(move || {
-        let (sources, access) = manifest::source(&manifest::root()?, &name, &id, &kind)?;
-        let mut program = runtime::compile(&sources, &access)?;
+        let (sources, access, bundled_trusted, surface_meta) =
+            manifest::source(&manifest::root()?, &name, &id, &kind_owned)?;
+        let mut program = runtime::compile_surface(&sources, &access, &surface_meta)?;
         program["task"] = true.into();
+        program["bundled"] = bundled_trusted.into();
         program["revision"] = status(&name).revision.into();
         Ok(program)
     })
@@ -421,18 +436,22 @@ async fn run(
         SLOTS.with_borrow_mut(|slots| {
             let slot = slots
                 .get_mut(&key)
-                .filter(|s| s.seq == seq && !status(&name).disabled)
+                .filter(|s| s.seq == seq && !is_session_disabled(&name))
                 .ok_or("Task superseded")?;
             if slot.engine.as_ref().is_none_or(|(old, _)| old != &program) {
                 let mut surface = Surface::new_task();
+                let bundled_trusted = program["bundled"].as_bool().unwrap_or(false);
                 surface.load(
                     &name,
                     runtime::access_of(&program),
+                    bundled_trusted,
+                    None,
                     runtime::bundle(&name, &program).ok_or("Invalid task bundle")?,
+                    false,
                 );
                 slot.engine = Some((program, surface));
             }
-            let host = slot.engine.as_ref().unwrap().1.view.host();
+            let host = slot.engine.as_ref().unwrap().1.host();
             sync_owner_tasks(slots, &name);
             host.handle("bip.answer", move |mut call| {
                 let mut data = call.take_data();
@@ -450,7 +469,7 @@ async fn run(
     })
     .await
     .map_err(|e| e.to_string())??;
-    await_reply(rx, CALL_TIMEOUT).await
+    await_reply(rx, timeout).await
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 name = "{{name}}"
 title = "{{title}}"
+version = "0.1.0"
 api = "1"
 
 [[command]]
@@ -10,5 +11,8 @@ entry = "View.tsx"
 
 [[widget]]
 id = "card"
+title = "{{title}}"
 entry = "Card.tsx"
 surfaces = ["launcher", "island"]
+launcher_span = 6
+island_size = "half"

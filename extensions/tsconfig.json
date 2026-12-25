@@ -2,7 +2,7 @@
   "extends": "../.nsh/tsconfig.json",
   "compilerOptions": {
     "paths": {
-      "@bip/api": ["../packages/api/index.ts"],
+      "@bip/api": ["../packages/api/index.tsx"],
       "nsh": ["../.nsh/types/nsh/index.d.ts"],
       "nsh/*": ["../.nsh/types/nsh/*.d.ts"]
     }

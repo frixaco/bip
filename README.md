@@ -34,9 +34,9 @@ Rendered on macOS against a synthetic demo profile (`scripts/demo`, zero persona
 | **File Search** | Typo-tolerant background index (`fff-search`) with reversed 64/36 split, Quick Look, and inline top hits from the 3rd character |
 | **Calculator & Translate** | Pure Rust math, SI units, currency/crypto, pace, dates, time zones (`25% off $120 split 3`, `5pm london in sf`), and on-device macOS translation |
 | **Clipboard History** | Opt-in local SQLite history for text, links, colors, images (with Vision OCR), and files — paste straight into the previous app |
-| **Dynamic Island** | Solid-black notch panel with remaining AI usage rings (Codex / Antigravity), live dev servers, a draggable multi-file shelf, and inline volume/brightness HUD |
+| **Dynamic Island** | Solid-black notch panel with a unified `island.modules` tile grid combining built-ins (`servers`, draggable multi-file `shelf`) and warm-cached extension tiles (`ai-usage/limits` active by default, `amp/threads` one-click installable), plus inline volume/brightness HUD |
 | **System Utilities** | Keep Awake (timers, power/display automation, optional closed-lid guard), per-app Core Audio mixer up to 200% boost, keyboard Cleaning Mode, and zero-chrome `⌘Tab` App Switcher |
-| **TSX Extensions & CLI** | Live-reloading widgets, commands, and search providers in `~/.config/bip/extensions/` gated by explicit `[access]` permissions, plus a `bip` CLI over the local Unix socket |
+| **TSX Extensions & CLI** | Event-driven hot-reloading widgets (unified across launcher cards with direct edge-drag resizing in **Settings → Widgets** and Dynamic Island), commands, search providers, and background tasks (`~/.config/bip/extensions/` plus bundled `ai-usage` and optional `amp`), managed in **Settings → Extensions** (version, running/idle state, install from bundled/local/Git, verify, update, delete, inline settings, and `[access]` approval), plus a `bip` CLI over the local Unix socket |
 | **Plain-Text Dotfiles** | Layered TOML configuration (`~/.config/bip/config.toml`, `theme.toml`) with live reload through symlinks and comment-preserving Settings writes |
 
 ## Architecture

@@ -1,6 +1,5 @@
 import { Storage, batch, effect, signal, type Resource } from "nsh";
 import { Bip } from "bip-native";
-import { usageProviders, type Limit } from "./limits";
 
 export type Track = {
   title: string;
@@ -162,23 +161,6 @@ function sharedPoller<T>(period: number, load: () => Promise<T>, options: Poller
   return Object.assign(subscribe, { reset });
 }
 
-function parseLimits(raw: unknown): Limit[] | undefined {
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const rows: Limit[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object") return undefined;
-    const entry = item as Record<string, unknown>;
-    if (typeof entry.name !== "string" || typeof entry.used !== "number" || !Number.isFinite(entry.used)) {
-      return undefined;
-    }
-    const reset = entry.reset === null || (typeof entry.reset === "number" && Number.isFinite(entry.reset))
-      ? entry.reset
-      : null;
-    rows.push({ name: entry.name, used: entry.used, reset });
-  }
-  return rows;
-}
-
 export async function nowPlaying(): Promise<Track | null> {
   try {
     return (await Bip.widget("media")) as Track;
@@ -190,53 +172,3 @@ export async function nowPlaying(): Promise<Track | null> {
 }
 
 export const useMedia = sharedPoller<Track | null>(3000, nowPlaying);
-
-const LIMIT_POLL_MS = 180_000;
-const LIMIT_FRESH_MS = 60_000;
-
-const limitFeeds = new Map<string, ReturnType<typeof sharedPoller<Limit[]>>>();
-function getLimitPoller(id: string) {
-  let feed = limitFeeds.get(id);
-  if (!feed) {
-    feed = sharedPoller<Limit[]>(
-      LIMIT_POLL_MS,
-      () => Bip.widget(id) as Promise<Limit[]>,
-      {
-        retain: true,
-        freshMs: LIMIT_FRESH_MS,
-        storageKey: `bip.limits.cache.${id}`,
-        parse: parseLimits,
-      },
-    );
-    limitFeeds.set(id, feed);
-  }
-  return feed;
-}
-
-export function useLimits(id: string, enabled: () => boolean): SharedFeed<Limit[]> {
-  return getLimitPoller(id)(enabled);
-}
-
-/**
- * Keep AI usage limits warm in the background while `launcher.usage` is enabled
- * so revealing Bip shows up-to-date rings in 0 ms without a cold probe.
- * Clears persisted cache when the user turns `launcher.usage` off.
- */
-export function warmLimits(enabled: () => boolean) {
-  for (const provider of usageProviders) {
-    useLimits(provider.id, enabled);
-  }
-  let wasEnabled = false;
-  effect(() => {
-    const on = enabled();
-    if (wasEnabled && !on) {
-      queueMicrotask(() => {
-        if (enabled()) return;
-        for (const provider of usageProviders) {
-          limitFeeds.get(provider.id)?.reset();
-        }
-      });
-    }
-    wasEnabled = on;
-  });
-}

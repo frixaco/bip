@@ -1,8 +1,6 @@
-//! Dynamic Island state, file shelf, display context, and Amp agent feed.
-mod amp;
+//! Dynamic Island state, file shelf, and display context.
 
 use crate::{api::Event, kernel::Kernel, store::StateDb};
-pub use amp::{AmpFeed, configure_agents};
 use bip_platform::{Platform, pasteboard::Pasteboard};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,23 +9,31 @@ use url::Url;
 
 pub(crate) fn list<P: Platform>(k: &Kernel<P>, request: &Value) -> Result<Value, String> {
     let front = k.platform.frontmost_bundle_id();
-    let mut list = k.activities.dispatch(request, front.as_deref())?;
-    if let Some(items) = list.as_array_mut() {
-        k.amp
-            .append(items, front.as_deref(), &k.current_settings())?;
+    k.activities.dispatch(request, front.as_deref())
+}
+
+pub(crate) fn parse_sound(request: &Value) -> Result<Option<bool>, String> {
+    match request.get("sound") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_str() {
+            Some("attention") => Ok(Some(true)),
+            Some("done") => Ok(Some(false)),
+            _ => Err("Invalid island sound; expected \"done\" or \"attention\"".into()),
+        },
     }
-    Ok(list)
 }
 
 pub(crate) fn update<P: Platform>(k: &Kernel<P>, request: &Value) -> Result<(), String> {
-    if request["id"]
-        .as_str()
-        .is_some_and(|id| id.starts_with("amp:"))
-    {
-        return Err("Reserved island activity id".into());
+    let sound = parse_sound(request)?;
+    let mut clean = request.clone();
+    if let Some(obj) = clean.as_object_mut() {
+        obj.remove("sound");
     }
-    k.activities.dispatch(request, None)?;
+    k.activities.dispatch(&clean, None)?;
     k.emit(Event::Island);
+    if let Some(waiting) = sound {
+        k.platform.agent_sound(waiting);
+    }
     Ok(())
 }
 
@@ -52,7 +58,6 @@ pub(crate) fn context<P: Platform>(k: &Kernel<P>, bounds: [f64; 4]) -> Result<Va
         "limitWarning": current.island_limit_warning(),
         "modules": current.island_modules(),
         "showAwake": current.island_show_awake(),
-        "showAiLimits": current.island_show_ai_limits(),
         "showServers": current.island_show_servers(),
         "showShelf": current.island_show_shelf(),
         "showMediaHud": current.island_show_media_hud(),
@@ -64,11 +69,6 @@ pub(crate) fn haptic<P: Platform>(k: &Kernel<P>, opening: bool) {
     if current.island_enabled() && current.island_haptics() && k.platform.interactive() {
         k.platform.feedback(opening);
     }
-}
-
-pub(crate) fn open_agent<P: Platform>(k: &Kernel<P>, id: &str) -> Result<(), String> {
-    let url = k.amp.source(id, &k.current_settings())?;
-    k.platform.open(&url, false)
 }
 
 #[derive(Deserialize)]
@@ -196,5 +196,22 @@ mod tests {
         })
         .unwrap();
         assert_eq!(send(Shelf::List {}).unwrap(), json!([]));
+    }
+
+    #[test]
+    fn parse_sound_accepts_done_attention_and_rejects_other_values() {
+        assert_eq!(parse_sound(&json!({"id": "a"})).unwrap(), None);
+        assert_eq!(parse_sound(&json!({"id": "a", "sound": null})).unwrap(), None);
+        assert_eq!(
+            parse_sound(&json!({"id": "a", "sound": "done"})).unwrap(),
+            Some(false)
+        );
+        assert_eq!(
+            parse_sound(&json!({"id": "a", "sound": "attention"})).unwrap(),
+            Some(true)
+        );
+        for bad in [json!(""), json!("glass"), json!(1), json!(false), json!([])] {
+            assert!(parse_sound(&json!({"id": "a", "sound": bad})).is_err());
+        }
     }
 }

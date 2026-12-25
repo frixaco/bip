@@ -105,10 +105,11 @@ export function Option(p: {
   path?: boolean;
   note?: string;
   configPath?: string;
+  last?: boolean;
   children?: JSX.Element;
 }) {
   return (
-    <View class="flex-row items-center min-h-11 gap-2 border-b border-divider py-2">
+    <View class={`flex-row items-center min-h-11 gap-2 py-2 ${p.last ? "" : "border-b border-divider"}`}>
       <View class="flex-1 gap-0.5">
         <View class="flex-row items-center gap-1.5">
           <Text

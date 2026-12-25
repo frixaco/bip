@@ -156,7 +156,8 @@ fn check_reports_source_lines_even_in_shadowed_files() {
         "launcher.reopen_within = 'soon'",
         "calculator.currency = 'ABC123'",
         "island.limit_warning = 101",
-        "launcher.widgets = [['one:6']]",
+        "launcher.widgets = [['one:2']]",
+        "launcher.widgets = [['a:8', 'b:6']]",
         "launcher.widgets = [['a:12'],['b:12'],['c:12']]",
         "[bad]",
         "files = ",
@@ -170,7 +171,7 @@ fn check_reports_source_lines_even_in_shadowed_files() {
     assert!(error.contains("extra.toml:4: duplicate chord"), "{error}");
     fs::write(
         &path,
-        "[hotkeys]\n'ctrl+alt+space' = 'other'\n[launcher]\nwidgets = [['a:6','b:3','c:3']]\n",
+        "[hotkeys]\n'ctrl+alt+space' = 'other'\n[launcher]\nwidgets = [['a:7','b:5'],['c:6']]\n",
     )
     .unwrap();
     check(&path, "lab").unwrap();
@@ -273,10 +274,9 @@ fn calculator_rate_sources_island_modules_and_mixer_allow_excluded_validate_and_
     );
     assert_eq!(
         defaults.island_modules(),
-        vec!["ai_limits", "servers", "shelf"]
+        vec!["ai-usage/limits", "servers", "shelf"]
     );
     assert!(defaults.island_show_awake());
-    assert!(defaults.island_show_ai_limits());
     assert!(defaults.island_show_servers());
     assert!(defaults.island_show_shelf());
     assert!(defaults.island_show_media_hud());
@@ -291,9 +291,8 @@ fiat_url = "https://rates.example.com/v2/rates?base=USD"
 crypto_url = "https://crypto.example.com/{date}/usd.json"
 
 [island]
-modules = ["shelf", "servers", "ai_limits"]
+modules = ["shelf", "ai-usage/limits", "servers", "custom_ext/card-1"]
 show_awake = false
-show_ai_limits = true
 show_servers = false
 show_shelf = true
 show_media_hud = false
@@ -315,10 +314,9 @@ allow_excluded = ["com.hnc.Discord", "com.microsoft.teams2"]
     );
     assert_eq!(
         settings.island_modules(),
-        vec!["shelf", "servers", "ai_limits"]
+        vec!["shelf", "ai-usage/limits", "servers", "custom_ext/card-1"]
     );
     assert!(!settings.island_show_awake());
-    assert!(settings.island_show_ai_limits());
     assert!(!settings.island_show_servers());
     assert!(settings.island_show_shelf());
     assert!(!settings.island_show_media_hud());
@@ -339,7 +337,7 @@ allow_excluded = ["com.hnc.Discord", "com.microsoft.teams2"]
     );
     assert_eq!(
         json["island"]["modules"],
-        serde_json::json!(["shelf", "servers", "ai_limits"])
+        serde_json::json!(["shelf", "ai-usage/limits", "servers", "custom_ext/card-1"])
     );
     assert_eq!(json["island"]["show_awake"], false);
     assert_eq!(json["island"]["show_servers"], false);
@@ -349,19 +347,23 @@ allow_excluded = ["com.hnc.Discord", "com.microsoft.teams2"]
         serde_json::json!(["com.hnc.Discord", "com.microsoft.teams2"])
     );
 
-    // Schema exposes the new properties
+    // Schema exposes the active properties and omits removed legacy ones
     let s = schema();
     assert!(s["properties"]["calculator"]["properties"]["fiat_url"].is_object());
     assert!(s["properties"]["calculator"]["properties"]["crypto_url"].is_object());
-    assert!(s["properties"]["island"]["properties"]["modules"].is_object());
+    assert!(s["properties"]["island"]["properties"]["modules"]["items"]["pattern"].is_string());
     assert!(s["properties"]["island"]["properties"]["show_awake"].is_object());
-    assert!(s["properties"]["island"]["properties"]["show_ai_limits"].is_object());
     assert!(s["properties"]["island"]["properties"]["show_servers"].is_object());
     assert!(s["properties"]["island"]["properties"]["show_shelf"].is_object());
     assert!(s["properties"]["island"]["properties"]["show_media_hud"].is_object());
     assert!(s["properties"]["mixer"]["properties"]["allow_excluded"].is_object());
+    assert!(s["properties"]["launcher"]["properties"].get("usage").is_none());
+    assert!(s["properties"]["island"]["properties"].get("agents").is_none());
+    assert!(s["properties"]["island"]["properties"].get("widgets").is_none());
+    assert!(s["properties"]["island"]["properties"].get("show_ai_limits").is_none());
+    assert!(s["properties"].get("sounds").is_none());
 
-    // Invalid values must be rejected
+    // Invalid values and removed legacy keys must be rejected
     for bad in [
         "calculator.fiat_url = 'http://rates.example.com/usd'",
         "calculator.fiat_url = 'not-a-url'",
@@ -370,8 +372,20 @@ allow_excluded = ["com.hnc.Discord", "com.microsoft.teams2"]
         "calculator.crypto_url = 'https://crypto.example.com/{unknown}/usd.json'",
         "calculator.crypto_url = 'https://'",
         "island.modules = ['unknown_tile']",
+        "island.modules = ['ai_limits']",
         "island.modules = ['servers', 'servers']",
+        "island.modules = ['ai-usage/limits', 'ai-usage/limits']",
+        "island.modules = ['a/b/c']",
+        "island.modules = ['Ext/widget']",
+        "island.modules = ['ext/']",
+        "island.modules = ['/widget']",
+        "island.modules = ['ext/bad key']",
         "island.show_awake = 'yes'",
+        "launcher.usage = true",
+        "island.agents = true",
+        "island.widgets = ['ai-usage/limits']",
+        "island.show_ai_limits = true",
+        "[sounds]\nagents = false",
         "mixer.allow_excluded = ['']",
         "mixer.allow_excluded = 'com.hnc.Discord'",
     ] {

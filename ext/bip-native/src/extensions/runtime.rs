@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-const API: &str = include_str!("../../../../packages/api/index.ts");
+const API: &str = include_str!("../../../../packages/api/index.tsx");
 const THEME: &str = include_str!("../../../../theme.json");
 
 /// Maximum synchronous JS call budget and host `bip.invoke` reply timeout (2s).
@@ -40,6 +40,8 @@ const FS_MAX_FILES: usize = 256;
 const FS_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 /// Maximum UTF-8 bytes accepted by `bip.clipboard.writeText` (1 MiB).
 const CLIPBOARD_MAX_BYTES: usize = 1024 * 1024;
+/// Maximum serialized JSON bytes for a single `bip.state` value (64 KiB).
+const STATE_MAX_VALUE_BYTES: usize = 64 * 1024;
 
 /// Permission-free host API methods served directly by `bip-native`.
 pub(super) const HOST_BASE_METHODS: &[&str] = &[
@@ -51,6 +53,7 @@ pub(super) const HOST_BASE_METHODS: &[&str] = &[
     "bip.launcher.hud",
     "bip.launcher.close",
     "bip.launcher.push_view",
+    "bip.launcher.set_card_actions",
     "bip.hotkeys.list",
     "bip.audio.snapshot",
     "bip.audio.set_app_volume",
@@ -95,7 +98,38 @@ pub(super) fn merged_theme_json() -> String {
         .unwrap_or_else(|_| THEME.to_owned())
 }
 
-pub(super) fn compile(sources: &[Module], access: &Access) -> Result<JsonValue, String> {
+/// Produce a forced-dark island theme JSON so island tiles always render on the
+/// dark blackout palette even when macOS is in Light Mode.
+pub(super) fn island_theme_from(base_json: &str) -> String {
+    let Ok(mut root) = serde_json::from_str::<JsonValue>(base_json) else {
+        return base_json.to_owned();
+    };
+    if let Some(vars) = root.get_mut("cssVars").and_then(JsonValue::as_object_mut)
+        && let Some(mut dark) = vars.get("dark").and_then(JsonValue::as_object).cloned()
+    {
+        let tile = dark
+            .get("island-tile")
+            .and_then(JsonValue::as_str)
+            .or_else(|| dark.get("card").and_then(JsonValue::as_str))
+            .unwrap_or("#141416")
+            .to_owned();
+        dark.insert("background".into(), JsonValue::String(tile.clone()));
+        dark.insert("card".into(), JsonValue::String(tile));
+        vars.insert("dark".into(), JsonValue::Object(dark.clone()));
+        vars.insert("light".into(), JsonValue::Object(dark));
+    }
+    serde_json::to_string(&root).unwrap_or_else(|_| base_json.to_owned())
+}
+
+pub(super) fn island_theme_json() -> String {
+    island_theme_from(&merged_theme_json())
+}
+
+pub(super) fn compile_surface(
+    sources: &[Module],
+    access: &Access,
+    surface: &manifest::SurfaceMeta,
+) -> Result<JsonValue, String> {
     let mut chunks = Vec::with_capacity(sources.len());
     for Module { path, source } in sources {
         let js =
@@ -103,12 +137,21 @@ pub(super) fn compile(sources: &[Module], access: &Access) -> Result<JsonValue, 
         chunks.push(js);
     }
     static API_CODE: OnceLock<Result<String, String>> = OnceLock::new();
-    let api = API_CODE.get_or_init(|| nsh_bundler::compile_module("index.ts", API, &[]));
+    let api = API_CODE.get_or_init(|| nsh_bundler::compile_module("index.tsx", API, &[]));
     Ok(json!({
         "chunks": chunks,
         "api": api.as_ref().map_err(Clone::clone)?,
         "access": access,
+        "surface": {
+            "kind": surface.kind,
+            "size": surface.size,
+        },
     }))
+}
+
+#[cfg(test)]
+pub(super) fn compile(sources: &[Module], access: &Access) -> Result<JsonValue, String> {
+    compile_surface(sources, access, &manifest::SurfaceMeta::view())
 }
 
 pub(super) fn access_of(program: &JsonValue) -> Access {
@@ -153,9 +196,25 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
         grants.network.hosts = patterns.clone();
         grants.webview = Some(patterns);
     }
-    let theme_json = merged_theme_json();
+    let surface = match program.get("surface") {
+        Some(v) if v.is_object() => v.clone(),
+        _ => json!({ "kind": "view", "size": "full" }),
+    };
+    let is_island = surface["kind"].as_str() == Some("island");
+    let theme_json = if is_island {
+        island_theme_json()
+    } else {
+        merged_theme_json()
+    };
+    let surface_json = serde_json::to_string(&surface).ok()?;
+    // Put theme + __bipSurface in a separate preceding chunk so ESM evaluates it
+    // synchronously BEFORE @bip/module/0 (and its @bip/api import) runs.
+    let bootstrap = format!(
+        "import {{ setTheme }} from 'nsh'; import theme from '@bip/theme'; setTheme(theme); globalThis.__bipSurface = {surface_json};"
+    );
     let mut chunks = vec![
         Chunk::source("@bip/theme", format!("export default {theme_json};")),
+        Chunk::source("@bip/bootstrap", bootstrap),
         Chunk::source("@bip/api", program["api"].as_str()?.into()),
     ];
     for (id, code) in program["chunks"].as_array()?.iter().enumerate() {
@@ -165,11 +224,8 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
         ));
     }
     Some(
-        Bundle::source(
-            "import { setTheme } from 'nsh'; import theme from '@bip/theme'; setTheme(theme); import '@bip/module/0';"
-                .into(),
-        )
-        .with_chunks(chunks)
+        Bundle::source("import '@bip/bootstrap'; import '@bip/module/0';".into())
+            .with_chunks(chunks)
             .with_app_id(Some(&format!("com.frixaco.bip.ext.{name}")))
             .with_policy(Policy {
                 harden: true,
@@ -192,6 +248,15 @@ pub(super) fn clear_state(scope: &str) {
     STATES.lock().unwrap().remove(scope);
 }
 
+pub(super) fn broadcast_settings(owner: &str, settings: JsonValue) {
+    let mut states = STATES.lock().unwrap();
+    if let Some(state) = states.get_mut(owner) {
+        state
+            .listeners
+            .retain(|sender| sender.send("bip.settings", settings.clone()) == Ok(true));
+    }
+}
+
 pub(super) fn subscribe_launcher() -> Receiver<JsonValue> {
     let (tx, rx) = async_channel::bounded(64);
     let mut subs = LAUNCHER_SUBSCRIBERS.lock().unwrap();
@@ -211,7 +276,7 @@ fn emit_launcher_event(event: JsonValue) {
 // AppView reuses a channel across loads. A late call from the outgoing VM
 // must not run against the next guest's newly installed handlers.
 fn available(scope: &str, call: &HostCall) -> bool {
-    !call.sender().is_closed() && manifest::slug(scope) && !super::status(scope).disabled
+    !call.sender().is_closed() && manifest::slug(scope) && !super::is_session_disabled(scope)
 }
 
 type GuestCall = Box<dyn Fn(&str, &str, JsonValue) -> Result<JsonValue, String> + Send + Sync>;
@@ -242,13 +307,36 @@ fn worker(scope: String, run: Arc<GuestCall>) -> Result<SyncSender<HostCall>, St
     Ok(tx)
 }
 
-pub(super) fn connect(channel: &HostChannel, name: &str, access: Access) {
+pub(super) fn connect(
+    channel: &HostChannel,
+    name: &str,
+    access: Access,
+    bundled_trusted: bool,
+    widget_route: Option<String>,
+) {
     connect_with(channel, name, move |owner, method, args| {
         let k = crate::kernel()?;
-        if !access.is_empty()
-            && !extensions::is_approved(&k.state_db, &k.platform, owner, &access)?
-        {
-            return Err("Extension permissions have not been approved".into());
+        if !access.is_empty() {
+            if bundled_trusted {
+                // Pure-bundled extensions are signed with Bip.app; ensure the kernel's
+                // ext_grants table accepts their declared [access] without nagging.
+                if !extensions::is_approved(&k.state_db, &k.platform, owner, &access)? {
+                    extensions::approve(&k.state_db, &k.platform, owner, &access)?;
+                    if extensions::get_state(&k.state_db, owner)?
+                        .and_then(|(_, src)| src)
+                        .is_none()
+                    {
+                        extensions::set_source(&k.state_db, owner, Some("bundled"))?;
+                    }
+                }
+            } else {
+                let db_source = extensions::get_state(&k.state_db, owner)?.and_then(|(_, s)| s);
+                if db_source.as_deref() == Some("bundled")
+                    || !extensions::is_approved(&k.state_db, &k.platform, owner, &access)?
+                {
+                    return Err("Extension permissions have not been approved".into());
+                }
+            }
         }
         if method.starts_with("bip.fs.") {
             return fs_call(&k.data, owner, method, args);
@@ -263,7 +351,7 @@ pub(super) fn connect(channel: &HostChannel, name: &str, access: Access) {
             );
         }
         if method.starts_with("bip.launcher.") {
-            return launcher_call_with(owner, method, args, |route| {
+            return launcher_call_with(owner, widget_route.as_deref(), method, args, |route| {
                 let is_view = k
                     .catalog
                     .read()
@@ -633,6 +721,21 @@ struct PushViewArg {
     command: String,
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct CardActionArg {
+    id: String,
+    label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortcut: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetCardActionsArg {
+    actions: Vec<CardActionArg>,
+}
+
 fn valid_ui_text(text: &str, max_len: usize) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty() && text.len() <= max_len && !text.chars().any(char::is_control)
@@ -640,6 +743,7 @@ fn valid_ui_text(text: &str, max_len: usize) -> bool {
 
 pub(super) fn launcher_call_with(
     owner: &str,
+    widget_route: Option<&str>,
     method: &str,
     args: JsonValue,
     emit_run: impl FnOnce(String) -> Result<(), String>,
@@ -716,6 +820,34 @@ pub(super) fn launcher_call_with(
                 "kind": "push-view",
                 "owner": owner,
                 "command": route,
+            }));
+            Ok(JsonValue::Null)
+        }
+        "bip.launcher.set_card_actions" => {
+            let SetCardActionsArg { actions } =
+                serde_json::from_value(args).map_err(|e| e.to_string())?;
+            if actions.len() > 12 {
+                return Err("At most 12 card actions are permitted".into());
+            }
+            let mut seen = std::collections::HashSet::new();
+            for action in &actions {
+                if !manifest::slug(&action.id) || !seen.insert(action.id.as_str()) {
+                    return Err("Card action ids must be unique slugs".into());
+                }
+                if !valid_ui_text(&action.label, 64) {
+                    return Err("Card action labels must be 1–64 printable characters".into());
+                }
+                if let Some(ref sc) = action.shortcut
+                    && !valid_ui_text(sc, 32)
+                {
+                    return Err("Card action shortcuts must be 1–32 printable characters".into());
+                }
+            }
+            emit_launcher_event(json!({
+                "kind": "card-actions",
+                "owner": owner,
+                "widget": widget_route,
+                "actions": actions,
             }));
             Ok(JsonValue::Null)
         }
@@ -831,11 +963,17 @@ pub(super) fn connect_with(
             return call.reject("Extension unavailable");
         }
         if !subscribed.swap(true, Ordering::Relaxed) {
+            let initial_settings = crate::kernel()
+                .ok()
+                .and_then(|k| extensions::list_settings(&k.state_db, &scope).ok())
+                .map(|m| json!(m))
+                .unwrap_or_else(|| json!({}));
             let mut states = STATES.lock().unwrap();
             let state = states.entry(scope.clone()).or_default();
             state.listeners.retain(|listener| !listener.is_closed());
             let sender = call.sender();
             if sender.send("bip.state", JsonValue::Object(state.values.clone())) == Ok(true) {
+                let _ = sender.send("bip.settings", initial_settings);
                 state.listeners.push(sender);
             }
         }
@@ -853,11 +991,12 @@ pub(super) fn connect_with(
             return call.reject("Invalid state key");
         };
         let value = &call.data()["value"];
-        if !(value.is_number()
-            || value.is_boolean()
-            || value.as_str().is_some_and(|s| s.len() <= 1024))
-        {
-            return call.reject("Expected a scalar of at most 1 KiB");
+        let encoded_len = match serde_json::to_string(value) {
+            Ok(text) => text.len(),
+            Err(_) => return call.reject("Invalid JSON state value"),
+        };
+        if encoded_len > STATE_MAX_VALUE_BYTES {
+            return call.reject("State value exceeds 64 KiB");
         }
         let mut states = STATES.lock().unwrap();
         let state = states.entry(scope.clone()).or_default();

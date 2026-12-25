@@ -1,17 +1,39 @@
 name = "amp"
 title = "Amp"
+version = "1.0.0"
 api = "1"
 
 [[command]]
 id = "show"
 title = "Amp Threads"
 mode = "view"
-entry = "src/index.tsx"
+entry = "src/View.tsx"
 
 [[widget]]
 id = "threads"
-entry = "src/index.tsx"
+title = "Amp Threads"
+entry = "src/Widget.tsx"
 surfaces = ["launcher", "island"]
+launcher_span = 6
+island_size = "half"
+
+[[background]]
+entry = "src/poll.ts"
+every = "15s"
+
+[[setting]]
+key = "api_token"
+title = "Amp API Token"
+type = "secret"
+placeholder = "amp_…"
+description = "Optional token stored in Keychain for awaiting_approval thread checks."
+
+[[setting]]
+key = "sounds"
+title = "Agent Sounds"
+type = "bool"
+default = true
+description = "Play a subtle sound when a thread finishes or needs approval."
 
 [access]
 exec = ["amp"]

@@ -468,7 +468,7 @@ export function Search(p: {
     const items = widget();
     if (items) {
       close();
-      return items.find(a => a.id === (action ?? "open"))?.run();
+      return (action ? items.find(a => a.id === action) : items.find(a => a.id === "open") ?? items[0])?.run();
     }
     if (row && action === "open-with") {
       if (opening) return;
@@ -511,6 +511,10 @@ export function Search(p: {
   keymap.bind("mod+k", toggle, { when: "always" });
   effect(() => {
     if (panel() || handlers()) return;
+    keymap.bind("escape", () => {
+      if (p.query) change("");
+      else p.back();
+    }, { when: "notEditing" });
     if (isCalcHero()) {
       keymap.bind("enter", () => run(selected()), { when: "always", overFocused: true });
     }
@@ -763,7 +767,7 @@ export function Search(p: {
       </If>
       <If when={cards().length > 0}>
         <View class="absolute inset-x-0" style={{ top: SEARCH_HEIGHT + lensHeight() + updateBannerHeight() }}>
-          <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()} connect={!!profile()?.values.launcher?.usage}
+          <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()}
             hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
         </View>
       </If>

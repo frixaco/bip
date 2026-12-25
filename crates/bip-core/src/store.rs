@@ -115,16 +115,27 @@ impl StateDb {
                  CREATE TABLE IF NOT EXISTS link_grants(invocation BLOB PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS ext_storage(owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, key)) WITHOUT ROWID;
                  CREATE TABLE IF NOT EXISTS ext_grants(owner TEXT PRIMARY KEY, digest BLOB NOT NULL);
-                 PRAGMA user_version = 2;
+                 CREATE TABLE IF NOT EXISTS ext_state(owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL, source TEXT);
+                 CREATE TABLE IF NOT EXISTS ext_settings(owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, key)) WITHOUT ROWID;
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )?,
             1 => db.execute_batch(
                 "BEGIN IMMEDIATE;
                  CREATE TABLE IF NOT EXISTS ext_grants(owner TEXT PRIMARY KEY, digest BLOB NOT NULL);
-                 PRAGMA user_version = 2;
+                 CREATE TABLE IF NOT EXISTS ext_state(owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL, source TEXT);
+                 CREATE TABLE IF NOT EXISTS ext_settings(owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, key)) WITHOUT ROWID;
+                 PRAGMA user_version = 3;
                  COMMIT;",
             )?,
-            2 => {}
+            2 => db.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS ext_state(owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL, source TEXT);
+                 CREATE TABLE IF NOT EXISTS ext_settings(owner TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, key)) WITHOUT ROWID;
+                 PRAGMA user_version = 3;
+                 COMMIT;",
+            )?,
+            3 => {}
             _ => {
                 return Err(rusqlite::Error::ToSqlConversionFailure(
                     "Unsupported Bip state database schema".into(),

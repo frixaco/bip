@@ -1,4 +1,3 @@
-mod limits;
 mod probe;
 
 use crate::Mac;
@@ -8,7 +7,6 @@ use std::io::{self, BufRead};
 pub trait Widgets: Send + Sync + 'static {
     fn media(&self) -> Result<Value, String>;
     fn control(&self, action: &str) -> Result<(), String>;
-    fn limits(&self, provider: &str) -> Result<Value, String>;
 }
 
 impl Widgets for Mac {
@@ -28,10 +26,6 @@ impl Widgets for Mac {
         } else {
             Err("The player did not accept the command".into())
         }
-    }
-
-    fn limits(&self, provider: &str) -> Result<Value, String> {
-        limits::read(provider)
     }
 }
 

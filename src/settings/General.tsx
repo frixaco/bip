@@ -137,6 +137,7 @@ export function General() {
         <Option
           title="Software updates"
           note={updateNote()}
+          last
         >
           <View class="flex-row items-center gap-2">
             <If when={updateStatus().message}>
@@ -204,6 +205,7 @@ export function General() {
             title="Allow Microsoft Teams in Volume Mixer"
             note="Excluded by default so call audio stays out of screen shares. Opting in lets Bip adjust Teams’s volume, which may include call audio in screen recordings."
             configPath={overridePath("mixer.allow_excluded")}
+            last
           >
             <Toggle
               id="mixer-allow-teams"
@@ -220,8 +222,8 @@ export function General() {
           <Text class="px-1 text-[11px] font-medium text-muted-foreground">Hidden Results</Text>
           <View class={`${cardSurface} px-4 py-1`}>
             <Each of={hiddenIds()}>
-              {id => (
-                <Option title={Bip.find(id())?.label || id()} note="Hidden from search">
+              {(id, idx) => (
+                <Option title={Bip.find(id())?.label || id()} note="Hidden from search" last={idx() === hiddenIds().length - 1}>
                   <Control id={`restore-${id()}`} label="Restore" press={() => save("hidden", id(), null)} />
                 </Option>
               )}
@@ -308,7 +310,7 @@ export function Files() {
             set={v => save("files", "enter", v)}
           />
         </Option>
-        <Option title="Include hidden files" configPath={overridePath("files.hidden")}>
+        <Option title="Include hidden files" configPath={overridePath("files.hidden")} last>
           <Toggle
             id="hidden"
             label="Include hidden files"
@@ -340,7 +342,7 @@ export function ClipboardSettings() {
         >
           <Toggle label="Capture clipboard history" id="capture" checked={!!status()?.running} set={toggle} />
         </Option>
-        <Option title="Storage" note="History is unencrypted on this Mac.">
+        <Option title="Storage" note="History is unencrypted on this Mac." last>
           <Text class="text-[13px] tabular-nums text-foreground">{Math.ceil((status()?.bytes ?? 0) / 1024)} KB</Text>
         </Option>
       </View>
@@ -350,6 +352,7 @@ export function ClipboardSettings() {
           title="Keep unpinned items"
           note="Shortening this period deletes older items immediately."
           configPath={overridePath("clipboard.keep")}
+          last
         />
         <View class="gap-1.5 pb-1">
           <Each of={[["1d", "3d", "1w", "2w"], ["1mo", "3mo", "1y", "forever"]]}>

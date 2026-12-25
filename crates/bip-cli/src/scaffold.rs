@@ -30,7 +30,7 @@ fn write(dir: &Path, name: &str, sdk: &Path) -> io::Result<()> {
     let config = serde_json::json!({
         "extends": sdk.join("tsconfig.json"),
         "compilerOptions": {"paths": {
-            "@bip/api": [sdk.join("index.ts")],
+            "@bip/api": [sdk.join("index.tsx")],
             "nsh": [sdk.join("types/nsh/index.d.ts")],
             "nsh/*": [sdk.join("types/nsh/*.d.ts")]
         }},
@@ -58,7 +58,7 @@ pub fn create(name: &str) -> Result<(), String> {
         .and_then(Path::parent)
         .ok_or("No app bundle")?
         .join("Resources/ExtensionSDK");
-    if !sdk.join("index.ts").is_file() {
+    if !sdk.join("index.tsx").is_file() {
         return Err(
             "Run ext new with the packaged app's Contents/Helpers/bip for editor types".into(),
         );
