@@ -79,7 +79,7 @@ Items that cannot be verified headlessly or need dedicated measurement/VM runs b
 
 ## 4. Already Built on `main` (Verified Baseline)
 
-Implemented across `crates/bip-core`, `crates/bip-platform`, `crates/bip-calc`, `crates/bip-cli`, `ext/bip-native`, and `src/` with **264 Rust tests + 86 UI tests** passing and boundary/CI checks active.
+Implemented across `crates/bip-core`, `crates/bip-platform`, `crates/bip-calc`, `crates/bip-cli`, `ext/bip-native`, and `src/` with **265 Rust tests + 86 UI tests** passing and boundary/CI checks active.
 
 ### Groundwork, Kernel & Infrastructure
 - [x] `G-1` Pinned NSH `0.11.0` via `scripts/nsh` (with isolated dev/test profiles).

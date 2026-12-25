@@ -96,7 +96,7 @@ flowchart TB
 
 - **Native stack:** Rust workspace (`bip-core`, `bip-platform`, `bip-calc`, `bip-cli`) + NSH `0.11.0` (`TSX → AppKit`) + `fff-search` + SQLite + TOML.
 - **Measured benchmarks (`scripts/bench`, release build):** `0.049 ms` catalog fuzzy p95, `1.46 ms` 20k-file search p95, `0.062 ms` IPC p95, `0.0%` idle CPU, `123 MB` packaged idle RSS.
-- **Verification (`scripts/prove`):** 22 automated checks — architectural boundary enforcement, `264` Rust unit/integration tests, and `86` UI tests across 17 suites.
+- **Verification (`scripts/prove`):** 22 automated checks — architectural boundary enforcement, `265` Rust unit/integration tests, and `86` UI tests across 17 suites.
 - **Patched updates:** Ed25519-signed `.nshpkg` OTA UI patches and zstd delta whole-app archives, restoring Keep Awake and Volume Mixer state across restarts.
 
 ## Quick start (macOS)

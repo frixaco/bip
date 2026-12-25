@@ -12,7 +12,7 @@ func focusWindow(_ id: UInt32) -> Bool { bipFocusWindow(id) }
 
 private typealias TrustCheck = @convention(c) () -> Bool
 private typealias KeyDecider = @convention(c) (Bool, Int32, Bool, Bool) -> UInt8
-private typealias InitialSelector = @convention(c) (Int32, Bool, Bool) -> Int32
+private typealias InitialSelector = @convention(c) (Int32, Int32, Bool) -> Int32
 private typealias SelectionStepper = @convention(c) (Int32, Int32, Bool, Bool) -> Int32
 private var current: AppSwitcher?
 
@@ -20,7 +20,7 @@ private var current: AppSwitcher?
 func configureSwitcher(_ enabled: Bool, _ pictures: Bool, _ filter: UInt8,
                        _ trusted: @escaping @convention(c) () -> Bool,
                        _ decide: @escaping @convention(c) (Bool, Int32, Bool, Bool) -> UInt8,
-                       _ initial: @escaping @convention(c) (Int32, Bool, Bool) -> Int32,
+                       _ initial: @escaping @convention(c) (Int32, Int32, Bool) -> Int32,
                        _ step: @escaping @convention(c) (Int32, Int32, Bool, Bool) -> Int32) -> UInt8 {
     guard Thread.isMainThread else { return 3 }
     if enabled, let active = current, active.pictures == pictures, active.filter == filter,
@@ -48,9 +48,9 @@ private final class AppSwitcher {
     private let workspace = NSWorkspace.shared
     private var port: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private var monitor: Timer?
-    private var recent: [pid_t] = []
+    private var knownOrder: [pid_t] = []
     private var windows: [BipWindow] = []
     private var updating = false
     private var pendingWindowRefresh = false
@@ -92,13 +92,32 @@ private final class AppSwitcher {
         port = tap
         runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        observer = workspace.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil, queue: .main) { [weak self] note in
-            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
-                self?.record(app)
-            }
-        }
-        if let front = workspace.frontmostApplication { record(front) }
+        observers = [
+            workspace.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.updateWindows()
+            },
+            workspace.notificationCenter.addObserver(
+                forName: NSWorkspace.didLaunchApplicationNotification,
+                object: nil, queue: .main
+            ) { [weak self] note in
+                if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                    self?.trackLaunched(app)
+                }
+            },
+            workspace.notificationCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification,
+                object: nil, queue: .main
+            ) { [weak self] note in
+                if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                    self?.knownOrder.removeAll { $0 == app.processIdentifier }
+                    self?.updateWindows()
+                }
+            },
+        ]
+        syncOrder(runningRegularApps())
         updateWindows()
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -123,10 +142,10 @@ private final class AppSwitcher {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             runLoopSource = nil
         }
-        if let observer {
+        for observer in observers {
             workspace.notificationCenter.removeObserver(observer)
-            self.observer = nil
         }
+        observers.removeAll()
         monitor?.invalidate()
         monitor = nil
         swallowed.removeAll()
@@ -135,12 +154,30 @@ private final class AppSwitcher {
         cancel()
     }
 
-    private func record(_ app: NSRunningApplication) {
-        guard app.activationPolicy == .regular else { return }
-        recent.removeAll { $0 == app.processIdentifier }
-        recent.insert(app.processIdentifier, at: 0)
-        if recent.count > 256 { recent.removeLast() }
+    private func runningRegularApps() -> [NSRunningApplication] {
+        workspace.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
+    }
+
+    private func trackLaunched(_ app: NSRunningApplication) {
+        guard app.activationPolicy == .regular, !app.isTerminated else { return }
+        if !knownOrder.contains(app.processIdentifier) {
+            knownOrder.append(app.processIdentifier)
+        }
         updateWindows()
+    }
+
+    /// Preserve a fixed app order across switches: prune terminated PIDs and append
+    /// newly launched apps at the end without ever reordering existing entries.
+    private func syncOrder(_ running: [NSRunningApplication]) {
+        let live = Set(running.map(\.processIdentifier))
+        knownOrder.removeAll { !live.contains($0) }
+        var tracked = Set(knownOrder)
+        for app in running {
+            let pid = app.processIdentifier
+            if tracked.insert(pid).inserted {
+                knownOrder.append(pid)
+            }
+        }
     }
 
     private func updateWindows() {
@@ -169,19 +206,26 @@ private final class AppSwitcher {
         guard available else { return false }
         updateWindows()
         let owners = currentOwners(windows)
-        let running = workspace.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
+        let running = runningRegularApps()
+        syncOrder(running)
         if !pictures && filter == 1 && running.contains(where: {
             $0.bundleIdentifier == "com.apple.finder" && owners.contains($0.processIdentifier)
         }) { return false }
-        let order = recent + windows.map(\.pid)
-        func rank(_ app: NSRunningApplication) -> Int { order.firstIndex(of: app.processIdentifier) ?? Int.max }
+        var ranks: [pid_t: Int] = [:]
+        ranks.reserveCapacity(knownOrder.count)
+        for (index, pid) in knownOrder.enumerated() {
+            ranks[pid] = index
+        }
+        func rank(_ app: NSRunningApplication) -> Int { ranks[app.processIdentifier] ?? Int.max }
         apps = running.filter {
             owners.contains($0.processIdentifier) || filter == 0 || (filter == 1 && $0.bundleIdentifier != "com.apple.finder")
         }.sorted { rank($0) < rank($1) }
         guard !apps.isEmpty else { return false }
-        let front = workspace.frontmostApplication
-        let frontIsFirst = front != nil && apps.first?.processIdentifier == front?.processIdentifier
-        selection = Int(initial(Int32(apps.count), frontIsFirst, backwards))
+        let frontPid = workspace.frontmostApplication?.processIdentifier
+        let frontIndex = frontPid.flatMap { pid in
+            apps.firstIndex(where: { $0.processIdentifier == pid })
+        } ?? -1
+        selection = Int(initial(Int32(apps.count), Int32(frontIndex), backwards))
         return true
     }
 

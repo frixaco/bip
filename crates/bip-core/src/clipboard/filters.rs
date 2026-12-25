@@ -16,6 +16,8 @@ impl Default for Filters {
                 "com.apple.Passwords",
                 "com.apple.keychainaccess",
                 "com.1password.1password",
+                "com.1password.safari",
+                "com.agilebits.onepassword7",
             ]
             .map(str::to_owned)
             .into(),

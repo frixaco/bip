@@ -57,17 +57,18 @@ fn decide_key(active: bool, key: i32, shift: bool, repeating: bool) -> KeyAction
     }
 }
 
-/// Initial selection index when the switcher opens.
-fn initial_selection(count: usize, front_is_first: bool, backward: bool) -> usize {
+/// Initial selection index when the switcher opens in fixed app order.
+/// When the frontmost app is present, step forward/backward from its fixed slot;
+/// otherwise start at the first (forward) or last (backward) app.
+fn initial_selection(count: usize, front_index: Option<usize>, backward: bool) -> usize {
     if count == 0 {
         return 0;
     }
-    if backward {
-        count - 1
-    } else if front_is_first {
-        1 % count
-    } else {
-        0
+    match front_index.filter(|&index| index < count) {
+        Some(index) if backward => (index + count - 1) % count,
+        Some(index) => (index + 1) % count,
+        None if backward => count - 1,
+        None => 0,
     }
 }
 
@@ -97,7 +98,7 @@ unsafe extern "C" {
         filter: u8,
         trusted: extern "C" fn() -> bool,
         decide: extern "C" fn(bool, i32, bool, bool) -> u8,
-        initial: extern "C" fn(i32, bool, bool) -> i32,
+        initial: extern "C" fn(i32, i32, bool) -> i32,
         step: extern "C" fn(i32, i32, bool, bool) -> i32,
     ) -> u8;
     fn bip_windows() -> *mut c_char;
@@ -114,11 +115,12 @@ extern "C" fn decide(active: bool, key: i32, shift: bool, repeating: bool) -> u8
     decide_key(active, key, shift, repeating) as u8
 }
 
-extern "C" fn initial(count: i32, front_is_first: bool, backward: bool) -> i32 {
+extern "C" fn initial(count: i32, front_index: i32, backward: bool) -> i32 {
     if count <= 0 {
         return 0;
     }
-    initial_selection(count as usize, front_is_first, backward) as i32
+    let front = usize::try_from(front_index).ok();
+    initial_selection(count as usize, front, backward) as i32
 }
 
 extern "C" fn step(count: i32, current: i32, backward: bool, repeating: bool) -> i32 {
@@ -293,12 +295,20 @@ mod tests {
 
     #[test]
     fn selection_cycling_wraps_on_tap_and_clamps_on_repeat() {
-        // Initial selection skips frontmost app when moving forward, wraps to last when backward.
-        assert_eq!(initial_selection(4, true, false), 1);
-        assert_eq!(initial_selection(4, false, false), 0);
-        assert_eq!(initial_selection(4, true, true), 3);
-        assert_eq!(initial_selection(1, true, false), 0);
-        assert_eq!(initial_selection(0, true, false), 0);
+        // Initial selection steps forward/backward from the frontmost app's fixed slot.
+        assert_eq!(initial_selection(4, Some(0), false), 1);
+        assert_eq!(initial_selection(4, Some(0), true), 3);
+        assert_eq!(initial_selection(4, Some(2), false), 3);
+        assert_eq!(initial_selection(4, Some(2), true), 1);
+        assert_eq!(initial_selection(4, Some(3), false), 0);
+        assert_eq!(initial_selection(4, Some(3), true), 2);
+        assert_eq!(initial_selection(4, None, false), 0);
+        assert_eq!(initial_selection(4, None, true), 3);
+        assert_eq!(initial_selection(4, Some(99), false), 0);
+        assert_eq!(initial_selection(4, Some(99), true), 3);
+        assert_eq!(initial_selection(1, Some(0), false), 0);
+        assert_eq!(initial_selection(1, Some(0), true), 0);
+        assert_eq!(initial_selection(0, Some(0), false), 0);
 
         // Non-repeating taps wrap cleanly in both directions.
         assert_eq!(next_selection(3, 0, false, false), 1);
@@ -319,19 +329,21 @@ mod tests {
     }
 
     #[test]
-    fn switcher_session_flow_ignores_h_and_q_and_preserves_apps() {
+    fn switcher_session_flow_ignores_h_and_q_and_preserves_fixed_app_order() {
         let apps = vec!["Safari", "Rex", "Finder", "Notes"];
         let mut active = false;
-        // Open forward with ⌘Tab (frontmost app is index 0 -> selects index 1: Rex).
+        let mut front = 0usize; // Safari is frontmost
+
+        // Open forward with ⌘Tab (frontmost is Safari at 0 -> selects Rex at 1).
         assert_eq!(
             decide_key(active, KEY_TAB, false, false),
             KeyAction::BeginForward
         );
         active = true;
-        let mut selection = initial_selection(apps.len(), true, false);
+        let mut selection = initial_selection(apps.len(), Some(front), false);
         assert_eq!(apps[selection], "Rex");
 
-        // Cycle forward with Right arrow -> Finder.
+        // Cycle forward with Right arrow -> Finder, commit -> front becomes Finder (2).
         assert_eq!(
             decide_key(active, KEY_RIGHT, false, false),
             KeyAction::SelectNext
@@ -348,23 +360,40 @@ mod tests {
             decide_key(active, KEY_Q, false, false),
             KeyAction::PassThrough
         );
-        assert_eq!(apps.len(), 4);
+        assert_eq!(apps, vec!["Safari", "Rex", "Finder", "Notes"]);
         assert_eq!(apps[selection], "Finder");
 
-        // Cycle backward with ⇧⌘Tab -> Rex, then Left arrow -> Safari, then Esc cancels.
+        assert_eq!(
+            decide_key(active, KEY_RETURN, false, false),
+            KeyAction::Commit
+        );
+        front = selection;
+        active = false;
+
+        // Re-opening after switching to Finder keeps exact app order and advances from Finder (2) -> Notes (3).
+        assert_eq!(
+            decide_key(active, KEY_TAB, false, false),
+            KeyAction::BeginForward
+        );
+        active = true;
+        selection = initial_selection(apps.len(), Some(front), false);
+        assert_eq!(apps, vec!["Safari", "Rex", "Finder", "Notes"]);
+        assert_eq!(apps[selection], "Notes");
+
+        // Cycle backward with ⇧⌘Tab -> Finder, then Left arrow -> Rex, then Esc cancels.
         assert_eq!(
             decide_key(active, KEY_TAB, true, false),
             KeyAction::SelectPrev
         );
         selection = next_selection(apps.len(), selection, true, false);
-        assert_eq!(apps[selection], "Rex");
+        assert_eq!(apps[selection], "Finder");
 
         assert_eq!(
             decide_key(active, KEY_LEFT, false, false),
             KeyAction::SelectPrev
         );
         selection = next_selection(apps.len(), selection, true, false);
-        assert_eq!(apps[selection], "Safari");
+        assert_eq!(apps[selection], "Rex");
 
         assert_eq!(
             decide_key(active, KEY_ESCAPE, false, false),
@@ -382,10 +411,14 @@ mod tests {
         );
         assert_eq!(decide(true, KEY_H, false, false), KeyAction::PassThrough as u8);
         assert_eq!(decide(true, KEY_Q, false, false), KeyAction::PassThrough as u8);
-        assert_eq!(initial(4, true, false), 1);
-        assert_eq!(initial(4, true, true), 3);
-        assert_eq!(initial(0, true, false), 0);
-        assert_eq!(initial(-5, true, false), 0);
+        assert_eq!(initial(4, 0, false), 1);
+        assert_eq!(initial(4, 0, true), 3);
+        assert_eq!(initial(4, 2, false), 3);
+        assert_eq!(initial(4, 2, true), 1);
+        assert_eq!(initial(4, -1, false), 0);
+        assert_eq!(initial(4, -1, true), 3);
+        assert_eq!(initial(0, 0, false), 0);
+        assert_eq!(initial(-5, 0, false), 0);
         assert_eq!(step(3, 2, false, false), 0);
         assert_eq!(step(3, 2, false, true), 2);
         assert_eq!(step(0, 0, false, false), 0);
@@ -448,7 +481,7 @@ mod tests {
     #[test]
     fn large_app_list_cycling_wraps_and_clamps_cleanly() {
         let count = 18;
-        let mut sel = initial_selection(count, true, false);
+        let mut sel = initial_selection(count, Some(0), false);
         assert_eq!(sel, 1);
 
         // Step across all 18 apps and wrap back to index 1.
