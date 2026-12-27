@@ -507,6 +507,7 @@ final class SwitcherPanel {
             return content
         }
 
+        #if compiler(>=6.2)
         if NSClassFromString("NSGlassEffectView") != nil {
             let glass = NSGlassEffectView(frame: frame)
             glass.cornerRadius = Self.trayCornerRadius
@@ -520,6 +521,7 @@ final class SwitcherPanel {
             glass.contentView = content
             return glass
         }
+        #endif
 
         let effect = NSVisualEffectView(frame: frame)
         effect.material = .hudWindow

@@ -521,7 +521,7 @@ impl StdoutCollector {
             self.tail.extend(chunk);
         }
 
-        let Some(ref marker) = self.marker else {
+        let Some(marker) = self.marker.as_deref() else {
             return false;
         };
 
@@ -530,12 +530,12 @@ impl StdoutCollector {
             let end = start + rel_nl + 1;
             let piece = &chunk[start..end];
             if self.line_buf.is_empty() {
-                if String::from_utf8_lossy(piece).contains(marker.as_str()) {
+                if String::from_utf8_lossy(piece).contains(marker) {
                     return true;
                 }
             } else {
-                self.append_line_buf(piece);
-                let matched = String::from_utf8_lossy(&self.line_buf).contains(marker.as_str());
+                Self::append_line_buf(&mut self.line_buf, self.cap, piece);
+                let matched = String::from_utf8_lossy(&self.line_buf).contains(marker);
                 self.line_buf.clear();
                 if matched {
                     return true;
@@ -544,22 +544,21 @@ impl StdoutCollector {
             start = end;
         }
         if start < chunk.len() {
-            self.append_line_buf(&chunk[start..]);
+            Self::append_line_buf(&mut self.line_buf, self.cap, &chunk[start..]);
         }
         false
     }
 
-    fn append_line_buf(&mut self, bytes: &[u8]) {
-        if bytes.len() >= self.cap {
-            self.line_buf.clear();
-            self.line_buf
-                .extend_from_slice(&bytes[bytes.len() - self.cap..]);
+    fn append_line_buf(line_buf: &mut Vec<u8>, cap: usize, bytes: &[u8]) {
+        if bytes.len() >= cap {
+            line_buf.clear();
+            line_buf.extend_from_slice(&bytes[bytes.len() - cap..]);
         } else {
-            let total = self.line_buf.len() + bytes.len();
-            if total > self.cap {
-                self.line_buf.drain(..(total - self.cap));
+            let total = line_buf.len() + bytes.len();
+            if total > cap {
+                line_buf.drain(..(total - cap));
             }
-            self.line_buf.extend_from_slice(bytes);
+            line_buf.extend_from_slice(bytes);
         }
     }
 
