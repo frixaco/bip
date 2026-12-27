@@ -559,23 +559,19 @@ pub fn servers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bip_platform::processes::Process;
-    #[cfg(unix)]
     use bip_platform::Native;
+    use bip_platform::processes::Process;
     #[cfg(unix)]
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
     };
-    #[cfg(unix)]
     use tempfile::tempdir;
 
-    #[cfg(unix)]
     #[test]
     fn private_versioned_socket_and_kernel_errors() {
         let temp = tempdir().unwrap();
         let data = temp.path();
-        let path = data.join("run/bip.sock");
         let cmd = json!({"method":"run", "id":"demo", "args":["a\nb"]});
         assert_eq!(call(&Native, data, &cmd).unwrap_err(), "Bip is not running");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -588,11 +584,15 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(
-            data.join("run").metadata().unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        #[cfg(unix)]
+        {
+            let path = data.join("run/bip.sock");
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                data.join("run").metadata().unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
         assert!(serve(&Native, data, Ok).is_err());
         let mut wrong = BufReader::new(Native.connect(data).unwrap());
         write(wrong.get_mut(), &json!({"version":VERSION + 1})).unwrap();
@@ -604,7 +604,8 @@ mod tests {
             "Unknown method"
         );
         drop(server);
-        assert!(!path.exists());
+        #[cfg(unix)]
+        assert!(!data.join("run/bip.sock").exists());
         assert!(serve(&Native, data, Ok).is_ok());
     }
 
@@ -696,7 +697,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     fn wait_for_subscribers(hub: &EventHub, expected: usize) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while hub.subscriber_count() != expected {
@@ -709,7 +709,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn event_subscriptions_fanout_and_allow_concurrent_rpc() {
         let temp = tempdir().unwrap();
@@ -769,7 +768,6 @@ mod tests {
         drop(server);
     }
 
-    #[cfg(unix)]
     #[test]
     fn slow_and_disconnected_subscribers_never_block_publishers() {
         let temp = tempdir().unwrap();
@@ -823,7 +821,6 @@ mod tests {
         drop(server);
     }
 
-    #[cfg(unix)]
     #[test]
     fn server_stop_closes_active_subscribers_cleanly() {
         let temp = tempdir().unwrap();
@@ -853,7 +850,6 @@ mod tests {
         assert_eq!(hub.subscriber_count(), 0);
     }
 
-    #[cfg(unix)]
     #[test]
     fn subscribe_rejects_unavailable_hub_and_unknown_fields() {
         let temp = tempdir().unwrap();
@@ -869,7 +865,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn abrupt_eof_with_trailing_bytes_and_oversized_messages() {
         let temp = tempdir().unwrap();
@@ -937,7 +932,6 @@ mod tests {
         drop(server);
     }
 
-    #[cfg(unix)]
     #[test]
     fn concurrent_subscribers_and_rpc_stress() {
         let temp = tempdir().unwrap();

@@ -677,7 +677,6 @@ mod tests {
         assert_eq!(clip["enabled"], json!(false));
     }
 
-    #[cfg(unix)]
     #[test]
     fn bridge_and_socket_return_identical_results_for_shared_api() {
         let dir = tempfile::tempdir().unwrap();
@@ -717,7 +716,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn updates_rpc_check_and_restart_work_over_both_transports() {
         let dir = tempfile::tempdir().unwrap();

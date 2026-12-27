@@ -19,9 +19,11 @@ use std::{
 };
 #[cfg(target_os = "macos")]
 use std::{mem::MaybeUninit, process::Command, ptr::null};
+#[cfg(not(any(unix, target_os = "windows")))]
+use std::io::ErrorKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, ErrorKind, Read, Write},
+    io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     time::Duration,
@@ -32,7 +34,9 @@ use std::{
 pub struct LocalStream {
     #[cfg(unix)]
     inner: UnixStream,
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    inner: crate::windows::ipc::PipeStream,
+    #[cfg(not(any(unix, target_os = "windows")))]
     _private: (),
 }
 
@@ -42,12 +46,17 @@ impl LocalStream {
         Self { inner }
     }
 
+    #[cfg(target_os = "windows")]
+    pub(crate) fn from_windows(inner: crate::windows::ipc::PipeStream) -> Self {
+        Self { inner }
+    }
+
     pub fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         {
             self.inner.set_read_timeout(dur)
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, target_os = "windows")))]
         {
             let _ = dur;
             Err(io::Error::new(
@@ -58,11 +67,11 @@ impl LocalStream {
     }
 
     pub fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         {
             self.inner.set_write_timeout(dur)
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, target_os = "windows")))]
         {
             let _ = dur;
             Err(io::Error::new(
@@ -99,7 +108,11 @@ impl LocalStream {
             }
             closed
         }
-        #[cfg(not(unix))]
+        #[cfg(target_os = "windows")]
+        {
+            self.inner.peer_closed()
+        }
+        #[cfg(not(any(unix, target_os = "windows")))]
         {
             true
         }
@@ -108,11 +121,11 @@ impl LocalStream {
 
 impl Read for LocalStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         {
             self.inner.read(buf)
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, target_os = "windows")))]
         {
             let _ = buf;
             Err(io::Error::new(
@@ -125,11 +138,11 @@ impl Read for LocalStream {
 
 impl Write for LocalStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         {
             self.inner.write(buf)
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, target_os = "windows")))]
         {
             let _ = buf;
             Err(io::Error::new(
@@ -140,11 +153,11 @@ impl Write for LocalStream {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "windows"))]
         {
             self.inner.flush()
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, target_os = "windows")))]
         {
             Ok(())
         }
@@ -171,6 +184,15 @@ pub struct SocketServer {
     stopped: Arc<AtomicBool>,
     #[cfg(unix)]
     worker: Option<thread::JoinHandle<()>>,
+    #[cfg(target_os = "windows")]
+    _inner: crate::windows::ipc::PipeServer,
+}
+
+#[cfg(target_os = "windows")]
+impl SocketServer {
+    pub(crate) fn from_windows(inner: crate::windows::ipc::PipeServer) -> Self {
+        Self { _inner: inner }
+    }
 }
 
 #[cfg(unix)]

@@ -1,24 +1,19 @@
-use bip_core::config;
-#[cfg(unix)]
 use bip_core::{
     api::{self, Event},
+    config,
     ipc::{Island, serve, serve_with_events},
     kernel::Kernel,
 };
 use bip_platform::{Desktop, Native};
-use serde_json::Value;
-#[cfg(unix)]
-use serde_json::json;
-#[cfg(unix)]
+use serde_json::{Value, json};
 use std::{
-    process::Stdio,
+    fs,
+    process::{Command, Stdio},
     sync::Arc,
     thread,
     time::{Duration, Instant},
 };
-use std::{fs, process::Command};
 
-#[cfg(unix)]
 #[test]
 fn separate_cli_invocations_share_one_kernel() {
     let data = tempfile::tempdir().unwrap();
@@ -74,7 +69,6 @@ fn separate_cli_invocations_share_one_kernel() {
     assert!(!bip(&["island", "end", "--id", "unknown"]).status.success());
 }
 
-#[cfg(unix)]
 #[test]
 fn socket_subscriptions_fanout_concurrently_without_blocking_rpc_or_bridge() {
     let dir = tempfile::tempdir().unwrap();

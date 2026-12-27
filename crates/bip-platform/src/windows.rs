@@ -4,6 +4,8 @@
 //! routing, pure-Rust SHA-256 digests, and safe defaults today, while marking
 //! Win32/WASAPI-native hooks cleanly for M5 milestone tasks.
 
+pub(crate) mod ipc;
+
 use crate::{
     Accessibility, Bundle, Capabilities, Desktop, Region,
     audio::{Audio, Endpoint, HeadphoneAudio, Output, Outputs, Process as AudioProcess, Speakers, Stream},
@@ -26,7 +28,7 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     env, fs,
-    io::{self, ErrorKind},
+    io,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -468,20 +470,14 @@ impl LocalSocket for Windows {
 
     fn listen(
         &self,
-        _data: &Path,
-        _accept: impl Fn(LocalStream) + Send + 'static,
+        data: &Path,
+        accept: impl Fn(LocalStream) + Send + 'static,
     ) -> io::Result<SocketServer> {
-        Err(io::Error::new(
-            ErrorKind::Unsupported,
-            "Named pipe IPC is not implemented on Windows yet (M5-04)",
-        ))
+        ipc::listen(data, accept)
     }
 
-    fn connect(&self, _data: &Path) -> io::Result<LocalStream> {
-        Err(io::Error::new(
-            ErrorKind::NotFound,
-            "Named pipe IPC is not implemented on Windows yet (M5-04)",
-        ))
+    fn connect(&self, data: &Path) -> io::Result<LocalStream> {
+        ipc::connect(data)
     }
 }
 
