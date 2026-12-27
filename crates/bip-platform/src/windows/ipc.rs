@@ -72,8 +72,9 @@ impl SecurityDescriptor {
     fn current_user_only() -> io::Result<Self> {
         let sid_str = current_user_sid_string()?;
 
-        // Protected DACL: grant Generic All only to the current user SID.
-        let sddl = wide(&format!("D:P(A;;GA;;;{sid_str})"));
+        // Explicit owner = current user SID (so elevated admin tokens don't default owner
+        // to BUILTIN\Administrators) + protected DACL granting Generic All only to this user.
+        let sddl = wide(&format!("O:{sid_str}D:P(A;;GA;;;{sid_str})"));
         let mut sd = PSECURITY_DESCRIPTOR::default();
         // SAFETY: `sddl` is null-terminated UTF-16 and `sd` is freed in Drop.
         unsafe {

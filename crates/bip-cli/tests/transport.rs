@@ -38,7 +38,12 @@ fn separate_cli_invocations_share_one_kernel() {
     .unwrap();
     let read = |args: &[&str]| {
         let output = bip(args);
-        assert!(output.status.success());
+        assert!(
+            output.status.success(),
+            "bip {args:?} failed ({:?}): stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     assert_eq!(

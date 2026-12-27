@@ -148,6 +148,7 @@ pub(super) struct ParsedProgram<'a> {
     pub(super) route: Option<&'a str>,
     pub(super) widget: Option<&'a str>,
     pub(super) bundled_trusted: bool,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub(super) is_island: bool,
 }
 
