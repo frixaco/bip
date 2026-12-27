@@ -1,5 +1,8 @@
 use super::*;
-use std::{os::unix::fs::symlink, sync::mpsc, time::Duration};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(unix)]
+use std::{sync::mpsc, time::Duration};
 use tempfile::tempdir;
 
 #[test]
@@ -11,7 +14,7 @@ fn layers_override_individual_keys_and_removal_reveals_the_next_supplier() {
         "config.toml",
         "config.d/a.toml",
         "config.d/z.toml",
-        "os/macos.toml",
+        os_config_file(),
         "hosts/lab.toml",
     ];
     for (n, name) in files.iter().enumerate().rev() {
@@ -58,6 +61,7 @@ fn empty_profile_writes_only_explicit_settings() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn stale_edit_preserves_link_comments_and_intervening_changes() {
     let dir = tempdir().unwrap();
@@ -183,6 +187,7 @@ fn check_reports_source_lines_even_in_shadowed_files() {
     assert_eq!(schema["properties"]["files"]["additionalProperties"], false);
 }
 
+#[cfg(unix)]
 #[test]
 fn watches_in_place_saves_renames_broken_saves_and_new_fragments() {
     let profile = tempdir().unwrap();
@@ -194,7 +199,7 @@ fn watches_in_place_saves_renames_broken_saves_and_new_fragments() {
     let config = Config::load(&path, "lab").unwrap();
     let (tx, rx) = mpsc::channel();
     let guard = config
-        .watch(bip_platform::Mac, move || {
+        .watch(bip_platform::Native, move || {
             let _ = tx.send(Config::load(&path, "lab"));
         })
         .unwrap();
@@ -498,4 +503,21 @@ check_interval_hours = 12
         fs::write(&path, format!("{bad}\n")).unwrap();
         assert!(check(&path, "lab").is_err(), "expected error for: {bad}");
     }
+}
+
+#[test]
+fn files_roots_accept_windows_and_unix_paths_and_reject_traversal() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "[files]\nroots = ['~', '~/Projects', '~\\Documents', '/Users/demo', 'C:\\Users\\demo', 'D:/Code']\n",
+    )
+    .unwrap();
+    let loaded = Config::load(&path, "").unwrap();
+    let settings = loaded.settings().unwrap();
+    assert_eq!(settings.files.roots.as_ref().unwrap().len(), 6);
+
+    fs::write(&path, "[files]\nroots = ['C:\\Users\\..\\secret']\n").unwrap();
+    assert!(Config::load(&path, "").is_err());
 }

@@ -1,16 +1,8 @@
 //! Keep-awake primitives. The kernel owns the session and its timers.
+#[cfg(target_os = "macos")]
 mod observe;
+#[cfg(target_os = "macos")]
 mod pointer;
-
-use crate::Mac;
-use block2::{Block, RcBlock};
-use objc2::{
-    class, msg_send,
-    rc::{Retained, autoreleasepool},
-    runtime::AnyObject,
-};
-use objc2_foundation::{NSBundle, NSError, NSString, ns_string};
-use std::{process::Command, ptr};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Conditions {
@@ -32,6 +24,19 @@ pub trait Power {
     fn display_warning(&self) -> Option<String>;
     fn notify_power(&self, message: &str);
 }
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{Conditions, Power, observe, pointer};
+    use crate::Mac;
+    use block2::{Block, RcBlock};
+    use objc2::{
+        class, msg_send,
+        rc::{Retained, autoreleasepool},
+        runtime::AnyObject,
+    };
+    use objc2_foundation::{NSBundle, NSError, NSString, ns_string};
+    use std::{process::Command, ptr};
 
 impl Power for Mac {
     fn observe(&self, apps: &[String]) -> Result<Conditions, String> {
@@ -177,4 +182,5 @@ fn only_never_display_timers_name_their_power_sources() {
             .unwrap()
             .contains("on battery or on the charger.")
     );
+}
 }

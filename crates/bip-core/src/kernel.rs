@@ -399,6 +399,7 @@ impl<P: Platform> Kernel<P> {
             .warning
             .clone()
             .or_else(|| self.theme_warning.read().unwrap().clone());
+        let caps = self.platform.capabilities();
         json!({
             "values": &c.settings, "sites": sites, "sources": sources, "warning": warning,
             "files": c.files.is_some(), "bindings": registration.warnings,
@@ -412,6 +413,27 @@ impl<P: Platform> Kernel<P> {
             "reduceTransparency": self.platform.reduce_transparency(),
             "themeOverrides": &*theme_overrides,
             "headphones": self.headphones.status().ok(),
+            "capabilities": {
+                "os": caps.os,
+                "configDisplayDir": caps.config_display_dir,
+                "fileManagerName": caps.file_manager_name,
+                "trashName": caps.trash_name,
+                "settingsAppName": caps.settings_app_name,
+                "modifierStyle": caps.modifier_style,
+                "audioMaxVolume": caps.audio_max_volume,
+                "supportsSwitcher": caps.supports_switcher,
+                "supportsPermissionsPane": caps.supports_permissions_pane,
+                "supportsAccessibilityPrompt": caps.supports_accessibility_prompt,
+                "supportsScreenRecordingPrompt": caps.supports_screen_recording_prompt,
+                "supportsAudioRecordingPrompt": caps.supports_audio_recording_prompt,
+                "supportsPasteboardPermission": caps.supports_pasteboard_permission,
+                "supportsQuickLook": caps.supports_quick_look,
+                "supportsPackageContents": caps.supports_package_contents,
+                "supportsHaptics": caps.supports_haptics,
+                "supportsLidSetup": caps.supports_lid_setup,
+                "supportsThermalGuard": caps.supports_thermal_guard,
+                "supportsTranslation": caps.supports_translation,
+            },
         })
     }
 
@@ -665,21 +687,21 @@ impl<P: Platform> Kernel<P> {
     }
 
     pub fn open_provider(&self, name: &str) -> Result<(), String> {
-        let target = match name {
-            "settings" => self.config.to_str().ok_or("Invalid directory")?,
-            "lock-screen" => "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension",
-            "audio" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture",
-            "accessibility" => return self.platform.request_access(),
+        match name {
+            "settings" => {
+                let target = self.config.to_str().ok_or("Invalid directory")?;
+                self.platform.open(target, false)
+            }
+            "accessibility" => self.platform.request_access(),
             "screen-recording" => {
                 if !self.platform.screen_access() {
                     self.platform.request_screen_access();
                 }
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                self.platform.open_system_pane("screen-recording")
             }
-            "reveal-bip" => return self.platform.reveal_app(),
-            _ => return Err("Unknown provider".into()),
-        };
-        self.platform.open(target, false)
+            "reveal-bip" => self.platform.reveal_app(),
+            other => self.platform.open_system_pane(other),
+        }
     }
 
     pub fn widget(&self, source: &str) -> Result<Value, String> {
@@ -814,10 +836,7 @@ impl<P: Platform> Kernel<P> {
                 }
                 return Ok(json!(warning));
             }
-            "permissions" => self.platform.open(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard",
-                false,
-            )?,
+            "permissions" => self.platform.open_system_pane("pasteboard")?,
             _ => return Err("Unknown clipboard action".into()),
         }
         Ok(json!(""))
@@ -1001,7 +1020,7 @@ mod tests {
 
         // Kernel::open consumes update-restart.json, ignores missing mixer apps,
         // and seeds power.json so Manager::start resumes the Keep Awake session.
-        let _kernel = Kernel::open(bip_platform::Mac, config, data.clone()).unwrap();
+        let _kernel = Kernel::open(bip_platform::Native, config, data.clone()).unwrap();
         assert!(!data.join("update-restart.json").exists());
         assert!(!crate::updater::for_data(&data).has_restart_snapshot());
 

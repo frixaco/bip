@@ -80,6 +80,49 @@ enum Request {
     Schema {},
     #[serde(rename = "theme.get")]
     ThemeGet {},
+    #[serde(rename = "settings.get")]
+    SettingsGet {},
+    #[serde(rename = "hotkeys.conflicts")]
+    HotkeysConflicts {},
+    #[serde(rename = "login.status")]
+    LoginStatus {},
+    #[serde(rename = "icon")]
+    Icon { id: String },
+    #[serde(rename = "link")]
+    Link { url: String, decision: String },
+    #[serde(rename = "confirmation.cancel")]
+    CancelConfirmation { token: String },
+    #[serde(rename = "perform")]
+    Perform {
+        id: String,
+        query: String,
+        action: String,
+        #[serde(default)]
+        browse: bool,
+        #[serde(default)]
+        hidden: bool,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        token: Option<String>,
+    },
+    #[serde(rename = "calc.text")]
+    CalcText {
+        query: String,
+        answer: String,
+        action: String,
+    },
+    #[serde(rename = "emoji.tones")]
+    EmojiTones { symbol: String },
+    #[serde(rename = "clipboard.status")]
+    ClipboardStatus {},
+    #[serde(rename = "clipboard.search")]
+    ClipboardSearch {
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        kind: String,
+    },
     #[serde(rename = "accessibility.status")]
     Access {},
     #[serde(rename = "desktop.pointer")]
@@ -206,9 +249,12 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
         _ => match Request::deserialize(&request).map_err(|e| e.to_string())? {
             Request::Access {} => {
                 let granted = k.platform.full_access();
+                let settings_id = k.platform.system_settings_bundle_id();
                 return Ok(json!({
                     "granted": granted,
-                    "settingsFront": granted && k.platform.frontmost_bundle_id().as_deref() == Some("com.apple.systempreferences"),
+                    "settingsFront": granted
+                        && settings_id.is_some()
+                        && k.platform.frontmost_bundle_id().as_deref() == settings_id,
                 }));
             }
             Request::DesktopPointer {} => {
@@ -265,6 +311,53 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
             }
             Request::Schema {} => return Ok(config::schema()),
             Request::ThemeGet {} => return Ok(json!(k.theme_overrides())),
+            Request::SettingsGet {} => return Ok(k.settings()),
+            Request::HotkeysConflicts {} => return Ok(json!(k.hotkey_conflicts())),
+            Request::LoginStatus {} => return Ok(json!(format!("{:?}", k.login_status()))),
+            Request::Icon { id } => return Ok(json!(k.icon(&id))),
+            Request::Link { url, decision } => return crate::links::link(k, &url, &decision),
+            Request::CancelConfirmation { token } => k.confirmations.cancel(&token),
+            Request::Perform {
+                id,
+                query,
+                action,
+                browse,
+                hidden,
+                args,
+                token,
+            } => {
+                let row = k.resolve(&id, &query, browse, hidden)?;
+                let result = k.perform(row, &query, &action, &args, token.as_deref())?;
+                if action == "copy-file" || (action == "link" && result.is_none()) {
+                    k.emit(Event::Copied);
+                }
+                return Ok(json!(result));
+            }
+            Request::CalcText {
+                query,
+                answer,
+                action,
+            } => {
+                return Ok(json!(
+                    k.catalog
+                        .read()
+                        .map_err(|_| "Catalog unavailable")?
+                        .calculation_text(&query, &answer, &action)?
+                ));
+            }
+            Request::EmojiTones { symbol } => return Ok(json!(crate::kernel::tones(&symbol))),
+            Request::ClipboardStatus {} => {
+                let mut status = json!(k.clipboard.status()?);
+                status["bytes"] = json!(k.clipboard.disk_usage()?);
+                return Ok(status);
+            }
+            Request::ClipboardSearch { query, kind } => {
+                return Ok(json!(k.clipboard.search(
+                    &query,
+                    (!kind.is_empty()).then_some(kind.as_str()),
+                    100
+                )?));
+            }
             Request::Audio { action, id, value } => return k.audio_action(&action, &id, value),
             Request::Cleaning { action } => return k.cleaning_action(&action),
             Request::Widget { source } => return k.widget(&source),
@@ -561,18 +654,47 @@ mod tests {
     }
 
     #[test]
+    fn settings_capabilities_and_new_dispatch_methods_work_cross_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let data = dir.path().join("data");
+        let kernel = Kernel::open(bip_platform::Native, config, data).unwrap();
+
+        let settings = dispatch(&kernel, json!({"method": "settings.get"})).unwrap();
+        let caps = &settings["capabilities"];
+        assert!(caps["os"].is_string());
+        assert!(caps["configDisplayDir"].is_string());
+        assert!(caps["audioMaxVolume"].is_u64());
+        assert!(caps["supportsSwitcher"].is_boolean());
+
+        let conflicts = dispatch(&kernel, json!({"method": "hotkeys.conflicts"})).unwrap();
+        assert!(conflicts.is_array());
+
+        let tones = dispatch(&kernel, json!({"method": "emoji.tones", "symbol": "👍"})).unwrap();
+        assert!(tones.is_array());
+
+        let clip = dispatch(&kernel, json!({"method": "clipboard.status"})).unwrap();
+        assert_eq!(clip["enabled"], json!(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn bridge_and_socket_return_identical_results_for_shared_api() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let data = dir.path().join("data");
-        let kernel: &'static Kernel<bip_platform::Mac> = Box::leak(Box::new(
-            Kernel::open(bip_platform::Mac, config, data.clone()).unwrap(),
+        let kernel: &'static Kernel<bip_platform::Native> = Box::leak(Box::new(
+            Kernel::open(bip_platform::Native, config, data.clone()).unwrap(),
         ));
-        let _server = ipc::serve(&bip_platform::Mac, &data, move |req| dispatch(kernel, req))
+        let _server = ipc::serve(&bip_platform::Native, &data, move |req| dispatch(kernel, req))
             .unwrap();
         let cases = [
             json!({"method": "config.schema"}),
             json!({"method": "config.check"}),
+            json!({"method": "settings.get"}),
+            json!({"method": "hotkeys.conflicts"}),
+            json!({"method": "login.status"}),
+            json!({"method": "clipboard.status"}),
             json!({"method": "island.push", "id": "parity", "title": "Check", "progress": 0.5}),
             json!({"method": "island.list"}),
             json!({"method": "island.end", "id": "parity", "title": "Done"}),
@@ -583,30 +705,31 @@ mod tests {
             json!({"method": "desktop.pointer"}),
         ];
         for req in cases {
-            let via_socket = ipc::call(&bip_platform::Mac, &data, &req).unwrap();
+            let via_socket = ipc::call(&bip_platform::Native, &data, &req).unwrap();
             let direct = dispatch(kernel, req.clone()).unwrap_or_else(|_| via_socket.clone());
             // For idempotent queries, assert exact byte-for-byte JSON equality across transports.
             if matches!(
                 req["method"].as_str(),
-                Some("config.schema" | "config.check" | "island.list" | "shelf.list" | "cleaning" | "calc.history" | "updates.status")
+                Some("config.schema" | "config.check" | "settings.get" | "hotkeys.conflicts" | "login.status" | "clipboard.status" | "island.list" | "shelf.list" | "cleaning" | "calc.history" | "updates.status")
             ) {
                 assert_eq!(via_socket, direct, "transport mismatch for {req}");
             }
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn updates_rpc_check_and_restart_work_over_both_transports() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let data = dir.path().join("data");
-        let kernel: &'static Kernel<bip_platform::Mac> = Box::leak(Box::new(
-            Kernel::open(bip_platform::Mac, config, data.clone()).unwrap(),
+        let kernel: &'static Kernel<bip_platform::Native> = Box::leak(Box::new(
+            Kernel::open(bip_platform::Native, config, data.clone()).unwrap(),
         ));
-        let _server = ipc::serve(&bip_platform::Mac, &data, move |req| dispatch(kernel, req))
+        let _server = ipc::serve(&bip_platform::Native, &data, move |req| dispatch(kernel, req))
             .unwrap();
 
-        let status = ipc::call(&bip_platform::Mac, &data, &json!({"method": "updates.status"}))
+        let status = ipc::call(&bip_platform::Native, &data, &json!({"method": "updates.status"}))
             .unwrap();
         assert_eq!(status["mode"], "ask");
         assert_eq!(status["checkIntervalHours"], 24);
@@ -636,7 +759,7 @@ mod tests {
         .to_string();
 
         let checked = ipc::call(
-            &bip_platform::Mac,
+            &bip_platform::Native,
             &data,
             &json!({
                 "method": "updates.check",
@@ -667,7 +790,7 @@ mod tests {
 
         // Quiet moment succeeds and persists Keep Awake & Mixer snapshot
         let restarted = ipc::call(
-            &bip_platform::Mac,
+            &bip_platform::Native,
             &data,
             &json!({
                 "method": "updates.restart",

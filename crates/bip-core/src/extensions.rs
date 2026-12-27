@@ -743,7 +743,7 @@ mod tests {
             storage(&db, "demo", "bip.storage.get", json!({"key": "k"})).unwrap(),
             json!({"value": "kept"})
         );
-        let platform = bip_platform::Mac;
+        let platform = bip_platform::Native;
         let empty = Access::default();
         assert!(is_approved(&db, &platform, "ai-usage", &empty).unwrap());
 
@@ -1077,7 +1077,7 @@ mod tests {
     fn host_call_handles_settings_open_url_launch_and_island_sound() {
         let dir = tempfile::tempdir().unwrap();
         let kernel = Kernel::open(
-            bip_platform::Mac,
+            bip_platform::Native,
             dir.path().join("config"),
             dir.path().join("data"),
         )

@@ -1,4 +1,5 @@
-use super::{ImageText, Mac};
+use super::ImageText;
+use crate::Mac;
 use objc2::{
     available, msg_send,
     rc::{Allocated, Retained, autoreleasepool},

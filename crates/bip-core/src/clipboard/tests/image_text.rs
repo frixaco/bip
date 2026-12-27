@@ -54,6 +54,7 @@ fn only_an_explicit_request_reads_the_selected_preview_and_never_indexes_it() {
     assert_eq!(board.0.lock().unwrap().image_reads.len(), 2);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn vision_copies_text_but_leaves_the_board_alone_for_blank_and_invalid_images() {
     // A 24-bit BMP with a white background. Draw HELLO in a 5 × 7 font without

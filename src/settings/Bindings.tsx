@@ -2,7 +2,7 @@ import { Text, View, cleanup, computed, effect, keymap, linkedSignal, openUrl, r
 import { Button, Input } from "nsh/base";
 import { Bip } from "bip-native";
 import { canonicalChord, hotkeyConflicts } from "../state/hotkeys";
-import { assignment, message, profile, refresh, save } from "../state/profile";
+import { assignment, capabilities, message, profile, refresh, save } from "../state/profile";
 import { Control, DialogBox, Dropdown, Field, IconButton, Option } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
 import { cardSurface, inputBase } from "../ui/tokens";
@@ -77,7 +77,7 @@ const KEY_MAP: Record<string, string> = {
   backquote: "`",
 };
 
-const DISPLAY_KEYS: Record<string, string> = {
+const DISPLAY_KEYS_MAC: Record<string, string> = {
   cmd: "⌘",
   command: "⌘",
   meta: "⌘",
@@ -102,6 +102,25 @@ const DISPLAY_KEYS: Record<string, string> = {
   delete: "⌦",
 };
 
+const DISPLAY_KEYS_WIN: Record<string, string> = {
+  ...DISPLAY_KEYS_MAC,
+  cmd: "Win",
+  command: "Win",
+  meta: "Win",
+  super: "Win",
+  ctrl: "Ctrl",
+  control: "Ctrl",
+  alt: "Alt",
+  opt: "Alt",
+  option: "Alt",
+  shift: "Shift",
+  enter: "Enter",
+  return: "Enter",
+  tab: "Tab",
+  backspace: "Backspace",
+  delete: "Del",
+};
+
 const COMMAND_PRESETS = [
   { value: "bip.toggle", label: "Toggle Bip Launcher (bip.toggle)" },
   { value: "clipboard.history", label: "Clipboard History (clipboard.history)" },
@@ -118,7 +137,8 @@ export function normalizeChord(raw: string): string {
 export function formatChordParts(raw: string): string[] {
   const normalized = normalizeChord(raw);
   if (!normalized) return [];
-  return normalized.split("+").map(part => DISPLAY_KEYS[part] ?? part.toUpperCase());
+  const table = capabilities().modifierStyle === "mac" ? DISPLAY_KEYS_MAC : DISPLAY_KEYS_WIN;
+  return normalized.split("+").map(part => table[part] ?? part.toUpperCase());
 }
 
 export function keyEventToChord(e: KeyEvent): { chord?: string; cancelled?: boolean; cleared?: boolean; error?: string } {
@@ -155,10 +175,11 @@ export function keyEventToChord(e: KeyEvent): { chord?: string; cancelled?: bool
   const isFunctionKey = /^f([1-9]|1[0-9]|20)$/.test(key);
   const hasPrimaryModifier = mods.some(m => m === "cmd" || m === "alt" || m === "ctrl");
   if (!hasPrimaryModifier && !isFunctionKey) {
-    return { error: "Include a modifier key (⌘, ⌥, or ⌃) or use a function key." };
+    const modHint = capabilities().modifierStyle === "mac" ? "⌘, ⌥, or ⌃" : "Ctrl, Alt, or Win";
+    return { error: `Include a modifier key (${modHint}) or use a function key.` };
   }
   const chord = [...mods, key].join("+");
-  if (chord === "cmd+tab" || chord === "shift+cmd+tab") {
+  if (capabilities().supportsSwitcher && (chord === "cmd+tab" || chord === "shift+cmd+tab")) {
     return { error: "⌘Tab is reserved for the App Switcher." };
   }
   return { chord };
@@ -244,7 +265,7 @@ export function ChordRecorder(p: {
   function finishChord(raw: string) {
     const normalized = normalizeChord(raw);
     if (!normalized) return;
-    if (normalized === "cmd+tab" || normalized === "shift+cmd+tab") {
+    if (capabilities().supportsSwitcher && (normalized === "cmd+tab" || normalized === "shift+cmd+tab")) {
       hint.set("⌘Tab is reserved for the App Switcher.");
       return;
     }
@@ -421,15 +442,22 @@ export async function openKeyboardSettings() {
     // Fall through to system URL fallback below.
   }
   try {
-    await openUrl("x-apple.systempreferences:com.apple.Keyboard-Settings.extension");
+    await Bip.provider("keyboard");
   } catch {
-    message.set("Open System Settings → Keyboard → Keyboard Shortcuts → Spotlight to unbind ⌘Space.");
+    try {
+      await openUrl("x-apple.systempreferences:com.apple.Keyboard-Settings.extension");
+    } catch {
+      message.set(`Open ${capabilities().settingsAppName} → Keyboard to adjust system shortcuts.`);
+    }
   }
 }
 
 export function ToggleOnboarding() {
   const hasToggle = () => Object.values(values()?.hotkeys ?? {}).includes("bip.toggle");
   const saving = signal(false);
+  const macStyle = () => capabilities().modifierStyle === "mac";
+  const suggestedChord = () => (macStyle() ? "cmd+space" : "alt+space");
+  const suggestedLabel = () => (macStyle() ? "Use ⌘Space" : "Use Alt+Space");
 
   async function bindToggle(chord: string) {
     if (saving() || !chord) return;
@@ -448,19 +476,21 @@ export function ToggleOnboarding() {
           <View class="flex-1 gap-0.5">
             <Text class="text-[13px] font-medium text-foreground">Set your global shortcut to open Bip</Text>
             <Text class="text-[12px] text-secondary-foreground">
-              Bip ships with no global shortcut by default. Use ⌘Space or record any custom chord. To use ⌘Space, disable Spotlight’s shortcut in Keyboard Shortcuts.
+              {macStyle()
+                ? "Bip ships with no global shortcut by default. Use ⌘Space or record any custom chord. To use ⌘Space, disable Spotlight’s shortcut in Keyboard Shortcuts."
+                : "Bip ships with no global shortcut by default. Use Alt+Space or record any custom chord."}
             </Text>
           </View>
         </View>
         <View class="flex-row flex-wrap items-center gap-2">
           <Button
             testID="onboarding-use-cmd-space"
-            accessibilityLabel="Use ⌘Space"
+            accessibilityLabel={suggestedLabel()}
             disabled={saving()}
-            onPress={() => void bindToggle("cmd+space")}
+            onPress={() => void bindToggle(suggestedChord())}
             class="h-8 px-3 rounded-[8px] border border-primary-border bg-popover hover:bg-accent focus-visible:bg-accent flex-row items-center gap-2 disabled:opacity-50"
           >
-            <Text class="text-[12px] font-medium text-foreground">Use ⌘Space</Text>
+            <Text class="text-[12px] font-medium text-foreground">{suggestedLabel()}</Text>
           </Button>
           <ChordRecorder
             id="onboarding-record"
@@ -468,15 +498,17 @@ export function ToggleOnboarding() {
             idleLabel="Record Custom…"
             onRecord={chord => void bindToggle(chord)}
           />
-          <Button
-            testID="onboarding-keyboard-settings"
-            accessibilityLabel="Open Keyboard Shortcuts"
-            onPress={() => void openKeyboardSettings()}
-            class="h-8 px-3 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1.5"
-          >
-            <Icon name="external-link" size={12} tone="secondary" />
-            <Text class="text-[12px] text-foreground">Keyboard Shortcuts…</Text>
-          </Button>
+          <If when={macStyle()}>
+            <Button
+              testID="onboarding-keyboard-settings"
+              accessibilityLabel="Open Keyboard Shortcuts"
+              onPress={() => void openKeyboardSettings()}
+              class="h-8 px-3 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1.5"
+            >
+              <Icon name="external-link" size={12} tone="secondary" />
+              <Text class="text-[12px] text-foreground">Keyboard Shortcuts…</Text>
+            </Button>
+          </If>
         </View>
       </View>
     </If>

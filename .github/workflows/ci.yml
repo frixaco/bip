@@ -30,3 +30,15 @@ jobs:
           for f in tests/*.test.tsx; do
             scripts/nsh test "$f"
           done
+
+  windows:
+    name: Windows Rust build & test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Windows Rust tests (calc, platform, core, cli)
+        run: cargo test -p bip-calc -p bip-platform -p bip-core -p bip-cli --locked
+      - name: Check bip-native bridge compilation on Windows
+        run: cargo check -p bip-native --locked

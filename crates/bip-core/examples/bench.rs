@@ -5,7 +5,7 @@
 //! or prints private paths.
 
 use bip_core::{Catalog, ipc};
-use bip_platform::{Bundle, Desktop, Mac};
+use bip_platform::{Bundle, Desktop, Native};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -309,7 +309,7 @@ fn bench_ipc() -> Result<Stats, String> {
         .map_err(|e| e.to_string())?;
     let data = temp.path();
 
-    let server = ipc::serve(&Mac, data, |req| match req["method"].as_str() {
+    let server = ipc::serve(&Native, data, |req| match req["method"].as_str() {
         Some("ping") => Ok(json!({"pong": true, "seq": req["seq"]})),
         Some("search") => Ok(json!([{"id": "app:demo", "label": "Demo"}])),
         Some("island.list") => Ok(json!([])),
@@ -318,7 +318,7 @@ fn bench_ipc() -> Result<Stats, String> {
 
     // Warm up handshake path.
     for seq in 0..5 {
-        let _ = ipc::call(&Mac, data, &json!({"method": "ping", "seq": seq}))?;
+        let _ = ipc::call(&Native, data, &json!({"method": "ping", "seq": seq}))?;
     }
 
     let mut samples = Vec::with_capacity(IPC_CALLS);
@@ -329,7 +329,7 @@ fn bench_ipc() -> Result<Stats, String> {
             _ => json!({"method": "island.list"}),
         };
         let t0 = Instant::now();
-        let reply: Value = black_box(ipc::call(&Mac, data, &req)?);
+        let reply: Value = black_box(ipc::call(&Native, data, &req)?);
         let dt_ms = t0.elapsed().as_secs_f64() * 1000.0;
         if reply.is_null() {
             return Err("IPC benchmark returned null".into());

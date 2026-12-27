@@ -1,10 +1,4 @@
-use super::{Address, DEFAULT, MUTE, SYSTEM, confirm, current, global, hal::check, output};
-use crate::{Mac, widgets::Widgets};
-use block2::RcBlock;
-use objc2::rc::autoreleasepool;
-use objc2_app_kit::NSRunningApplication;
-use objc2_foundation::NSString;
-use std::{ffi::c_void, ptr, sync::mpsc::SyncSender, thread, time::Duration};
+use std::sync::mpsc::SyncSender;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Speakers {
@@ -28,6 +22,20 @@ pub trait HeadphoneAudio: Send + Sync + 'static {
     fn pause(&self) -> Result<(), String>;
     fn confirm_quiet(&self) -> Result<(), String>;
 }
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{Endpoint, HeadphoneAudio, Speakers};
+    use crate::{
+        Mac,
+        audio::{Address, DEFAULT, MUTE, SYSTEM, confirm, current, global, hal::check, output},
+        widgets::Widgets,
+    };
+    use block2::RcBlock;
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::NSRunningApplication;
+    use objc2_foundation::NSString;
+    use std::{ffi::c_void, ptr, sync::mpsc::SyncSender, thread, time::Duration};
 
 #[link(name = "CoreAudio", kind = "framework")]
 unsafe extern "C" {
@@ -178,4 +186,5 @@ impl HeadphoneAudio for Mac {
         }
         Ok(())
     }
+}
 }

@@ -1,7 +1,7 @@
 import { Text, View, computed, keymap, resource, signal } from "nsh";
 import { Button } from "nsh/base";
 import { Bip } from "bip-native";
-import { message, profile, refresh, save, section } from "../state/profile";
+import { configPathFor, message, profile, refresh, save, section } from "../state/profile";
 import {
   checkForUpdates,
   installReadyUpdate,
@@ -21,7 +21,7 @@ const values = () => profile()?.values as ExtendedValues | undefined;
 
 const overridePath = (key: string) => {
   const src = profile()?.sources?.[key];
-  return src && src !== "config.toml" ? `~/.config/bip/${src}` : undefined;
+  return src && src !== "config.toml" ? configPathFor(src) : undefined;
 };
 
 const DISCORD_BUNDLES = ["com.hnc.Discord", "com.hnc.DiscordPTB", "com.hnc.DiscordCanary"] as const;

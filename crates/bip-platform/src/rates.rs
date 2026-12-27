@@ -1,4 +1,6 @@
+#[cfg(target_os = "macos")]
 use crate::Mac;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 pub const DEFAULT_FIAT_URL: &str = "https://api.frankfurter.dev/v2/rates?base=USD";
@@ -79,6 +81,7 @@ pub trait Rates {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Rates for Mac {
     fn fiat(&self) -> Result<Vec<u8>, String> {
         self.fiat_from(None)
@@ -104,6 +107,7 @@ impl Rates for Mac {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn download(url: &str) -> Result<Option<Vec<u8>>, String> {
     let output = Command::new("/usr/bin/curl")
         .env_clear()

@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import { Bip } from "bip-native";
-import { extensionWidgets, guests, message, profile, refresh, save } from "../state/profile";
+import { capabilities, configPathFor, extensionWidgets, guests, message, profile, refresh, save } from "../state/profile";
 import { Choices, Control, Option, Toggle } from "../ui/Controls";
 import { cardSurface } from "../ui/tokens";
 import { Accessibility } from "./Accessibility";
@@ -11,7 +11,7 @@ const open = (id: string) => Bip.provider(id).catch(e => message.set(String(e)))
 
 const overridePath = (key: string) => {
   const src = profile()?.sources?.[key];
-  return src && src !== "config.toml" ? `~/.config/bip/${src}` : undefined;
+  return src && src !== "config.toml" ? configPathFor(src) : undefined;
 };
 
 const DEFAULT_MODULES = ["ai-usage/limits", "servers", "shelf"] as const;
@@ -101,14 +101,16 @@ export function IslandSettings() {
             set={v => save("island", "open_on", v)}
           />
         </Option>
-        <Option title="Trackpad feedback" configPath={overridePath("island.haptics")}>
-          <Toggle
-            id="haptics"
-            label="Trackpad feedback"
-            checked={islandValues()?.haptics !== false}
-            set={v => save("island", "haptics", v)}
-          />
-        </Option>
+        <If when={capabilities().supportsHaptics}>
+          <Option title="Trackpad feedback" configPath={overridePath("island.haptics")}>
+            <Toggle
+              id="haptics"
+              label="Trackpad feedback"
+              checked={islandValues()?.haptics !== false}
+              set={v => save("island", "haptics", v)}
+            />
+          </Option>
+        </If>
         <Option title="Full-screen apps" configPath={overridePath("island.full_screen")} last>
           <Choices
             id="fullscreen"
@@ -224,7 +226,7 @@ export function IslandSettings() {
         </Option>
       </View>
 
-      <If when={profile()?.needsAccessibility}>
+      <If when={profile()?.needsAccessibility && capabilities().supportsAccessibilityPrompt}>
         <Accessibility id="media-access" onGrant={() => refresh("accessibility")} />
       </If>
     </View>

@@ -188,7 +188,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bip_platform::Mac;
+    use bip_platform::Native;
     use std::process::Command;
     use tempfile::tempdir;
 
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn ordinary_launch_does_not_touch_crash_state() {
         let dir = tempdir().unwrap();
-        assert!(matches!(start(&Mac, dir.path()), Ok(Startup::Run(None))));
+        assert!(matches!(start(&Native, dir.path()), Ok(Startup::Run(None))));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
@@ -243,7 +243,7 @@ mod tests {
         // Install the real panic/atexit hooks only in disposable subprocesses.
         if let Ok(case) = std::env::var("BIP_TEST_EXIT") {
             let run = open(Path::new(&std::env::var_os("BIP_TEST_STATE").unwrap()), 0);
-            run.arm(&Mac).unwrap();
+            run.arm(&Native).unwrap();
             shell_thread();
             match case.as_str() {
                 "unexpected" => process::exit(0),
@@ -252,7 +252,7 @@ mod tests {
                 "quit" => (),
                 _ => unreachable!(),
             }
-            run.quit(&Mac).unwrap();
+            run.quit(&Native).unwrap();
             process::exit(0);
         }
         for (case, code) in [

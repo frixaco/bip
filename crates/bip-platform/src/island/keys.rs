@@ -1,27 +1,7 @@
 //! An active, system-defined-events-only session tap. Never register a shortcut
 //! or change a symbolic hotkey: closing the port alone gives every key back.
+#[cfg(target_os = "macos")]
 mod levels;
-
-use super::{CFRelease, IslandDisplay, Ref};
-use crate::{Accessibility, Mac, cleaning::InputGuard};
-use block2::RcBlock;
-use objc2::{
-    Encoding, RefEncode, class, msg_send,
-    rc::{Retained, autoreleasepool},
-    runtime::AnyObject,
-};
-use objc2_app_kit::NSRunningApplication;
-use objc2_foundation::{NSOperationQueue, NSProcessInfo, ns_string};
-use std::{
-    ffi::c_void,
-    panic::{AssertUnwindSafe, catch_unwind},
-    ptr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::{Duration, Instant},
-};
 
 pub trait MediaKeys {
     /// Only successful presses emit ("volume" or "brightness", 0..=1, muted).
@@ -40,8 +20,38 @@ pub trait MediaKeys {
     fn media_keys_visible(&self, visible: bool);
 }
 
+#[cfg(target_os = "macos")]
+use mac::Change;
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{MediaKeys, levels};
+    use crate::{
+        Accessibility, Mac,
+        cleaning::InputGuard,
+        island::{CFRelease, IslandDisplay, Ref},
+    };
+    use block2::RcBlock;
+    use objc2::{
+        Encoding, RefEncode, class, msg_send,
+        rc::{Retained, autoreleasepool},
+        runtime::AnyObject,
+    };
+    use objc2_app_kit::NSRunningApplication;
+    use objc2_foundation::{NSOperationQueue, NSProcessInfo, ns_string};
+    use std::{
+        ffi::c_void,
+        panic::{AssertUnwindSafe, catch_unwind},
+        ptr,
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Change {
+pub(super) enum Change {
     Volume(f32),
     Brightness(f32),
     Mute,
@@ -482,4 +492,5 @@ mod tests {
             .conflicts(20)
         );
     }
+}
 }

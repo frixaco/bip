@@ -1,6 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { formatChordParts, keyEventToChord, normalizeChord } from "../src/settings/Bindings";
-import type { GuestExtension } from "../src/state/profile";
+import { actions } from "../src/state/commands";
+import { profile, type GuestExtension } from "../src/state/profile";
 
 test("chord helpers normalize, format keycaps, and convert hardware key events cleanly", () => {
   expect(normalizeChord("Command + Shift + C")).toBe("shift+cmd+c");
@@ -812,4 +813,113 @@ test("Settings search filters and navigates panes, persists updates.mode, resets
   await app.waitFor("id:updates-mode-install");
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.window("settings").state()?.visible);
+});
+
+test("Windows capabilities hide macOS-only panes and adapt shortcuts, labels, and keycaps", async () => {
+  const winCaps = {
+    os: "windows" as const,
+    configDisplayDir: "%APPDATA%\\bip",
+    fileManagerName: "Explorer",
+    trashName: "Recycle Bin",
+    settingsAppName: "Windows Settings",
+    modifierStyle: "windows" as const,
+    audioMaxVolume: 100,
+    supportsSwitcher: false,
+    supportsPermissionsPane: false,
+    supportsAccessibilityPrompt: false,
+    supportsScreenRecordingPrompt: false,
+    supportsAudioRecordingPrompt: false,
+    supportsPasteboardPermission: false,
+    supportsQuickLook: false,
+    supportsPackageContents: false,
+    supportsHaptics: false,
+    supportsLidSetup: false,
+    supportsThermalGuard: false,
+    supportsTranslation: false,
+  };
+
+  const prev = profile();
+  try {
+    profile.set({
+      files: false,
+      sites: {},
+      currency: "USD",
+      bindings: [],
+      sources: {},
+      values: {},
+      capabilities: winCaps,
+    });
+
+    expect(formatChordParts("cmd+space")).toEqual(["Win", "Space"]);
+    expect(formatChordParts("ctrl+shift+c")).toEqual(["Ctrl", "Shift", "C"]);
+    expect(formatChordParts("alt+2")).toEqual(["Alt", "2"]);
+
+    const fileActions = actions(["reveal", "open", "quick-look", "contents", "copy-file", "trash"]);
+    expect(fileActions.map(a => a.id)).toEqual(["reveal", "open", "copy-file", "trash"]);
+    expect(fileActions.find(a => a.id === "reveal")?.label).toBe("Show in Explorer");
+    expect(fileActions.find(a => a.id === "trash")?.label).toBe("Move to Recycle Bin");
+    expect(fileActions.find(a => a.id === "copy-file")?.shortcut).toBe("ctrl+shift+c");
+  } finally {
+    profile.set(prev);
+  }
+
+  let savedHotkeys: Record<string, string> = {};
+  const makeState = () => ({
+    values: { hotkeys: savedHotkeys },
+    sites: {},
+    sources: {},
+    files: false,
+    bindings: [],
+    currency: "USD",
+    capabilities: winCaps,
+  });
+
+  const app = await open("../App.tsx", {
+    platform: "windows",
+    modules: {
+      "bip-native": {
+        "Bip.start": makeState,
+        "Bip.refresh": makeState,
+        "Bip.edit": (section: string, key: string, value: unknown) => {
+          if (section === "hotkeys") {
+            if (value == null) delete savedHotkeys[key];
+            else savedHotkeys[key] = String(value);
+          }
+          return makeState();
+        },
+        "Bip.request": (req: { method: string }) => {
+          if (req.method === "power.status") {
+            return { active: false, label: "Off", remaining: null, source: "", lid: false, lidReady: false, withheld: false, accessibility: true };
+          }
+          if (req.method === "commands.list" || req.method === "commands.targets") return [];
+          return null;
+        },
+        "Bip.login": () => "Unavailable",
+        "Extensions.list": () => [],
+      },
+    },
+  });
+
+  await app.waitFor("Suggestions");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-general");
+
+  // macOS-only App Switcher and Permissions panes are hidden on Windows.
+  expect(app.shows("id:settings-switcher")).toBe(false);
+  expect(app.shows("id:settings-permissions")).toBe(false);
+  expect(app.shows("id:settings-hotkeys")).toBe(true);
+
+  // Toggle onboarding suggests Alt+Space (not ⌘Space) and hides macOS Spotlight link.
+  await app.waitFor("Use Alt+Space");
+  expect(app.shows("id:onboarding-keyboard-settings")).toBe(false);
+
+  // Dynamic Island hides macOS trackpad haptics, Keep Awake hides macOS lid setup & thermal guard.
+  await app.press("id:settings-island");
+  await app.waitFor("id:enable-island");
+  expect(app.shows("id:haptics")).toBe(false);
+
+  await app.press("id:settings-keep_awake");
+  await app.waitFor("id:power-session-heading");
+  expect(app.shows("id:power-setup")).toBe(false);
+  expect(app.shows("id:power-stop_when_hot")).toBe(false);
 });

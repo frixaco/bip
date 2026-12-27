@@ -1,22 +1,37 @@
-use crate::{Bundle, Mac, pasteboard::Pasteboard};
-use block2::RcBlock;
-use objc2::{
-    available, class, msg_send,
-    rc::{Allocated, Retained, autoreleasepool},
-    runtime::AnyObject,
-};
-use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
-use objc2_foundation::{
-    NSArray, NSBundle, NSError, NSFileManager, NSOperationQueue, NSPoint, NSString, NSURL,
-};
-use std::{
-    collections::HashSet,
-    path::{Component, Path},
-    sync::mpsc,
-    time::Duration,
-};
+use crate::Bundle;
+use std::path::Path;
 
-pub(super) fn checked_name(path: &Path) -> Result<&str, String> {
+pub trait OpenWith {
+    fn open_with_apps(&self, path: &Path) -> Result<Vec<Bundle>, String>;
+    /// Use a fresh result from open_with_apps, never an app path from the view.
+    fn open_with(&self, path: &Path, app: &Bundle) -> Result<(), String>;
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::commands) use mac::{checked_name, copy, file_url, share};
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::OpenWith;
+    use crate::{Bundle, Mac, pasteboard::Pasteboard};
+    use block2::RcBlock;
+    use objc2::{
+        available, class, msg_send,
+        rc::{Allocated, Retained, autoreleasepool},
+        runtime::AnyObject,
+    };
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{
+        NSArray, NSBundle, NSError, NSFileManager, NSOperationQueue, NSPoint, NSString, NSURL,
+    };
+    use std::{
+        collections::HashSet,
+        path::{Component, Path},
+        sync::mpsc,
+        time::Duration,
+    };
+
+pub(in crate::commands) fn checked_name(path: &Path) -> Result<&str, String> {
     if !path.is_absolute()
         || path.file_name().is_none()
         || path.components().any(|c| c == Component::ParentDir)
@@ -28,7 +43,7 @@ pub(super) fn checked_name(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| "Invalid file name".into())
 }
 
-pub(super) fn file_url(path: &Path) -> Result<Retained<NSURL>, String> {
+pub(in crate::commands) fn file_url(path: &Path) -> Result<Retained<NSURL>, String> {
     let name = checked_name(path)?;
     let meta = path.metadata().map_err(|e| e.to_string())?;
     if !meta.is_dir() && !meta.is_file() {
@@ -40,7 +55,7 @@ pub(super) fn file_url(path: &Path) -> Result<Retained<NSURL>, String> {
     ))
 }
 
-pub(super) fn copy(board: &impl Pasteboard, url: &NSURL, paste: bool) -> Result<(), String> {
+pub(in crate::commands) fn copy(board: &impl Pasteboard, url: &NSURL, paste: bool) -> Result<(), String> {
     let reference = url.absoluteString().ok_or("Invalid file URL")?.to_string();
     board.write(&[vec![("public.file-url".into(), reference.into_bytes())]])?;
     // The write receipt belongs to this worker. Never retry against a different target.
@@ -50,7 +65,7 @@ pub(super) fn copy(board: &impl Pasteboard, url: &NSURL, paste: bool) -> Result<
     Ok(())
 }
 
-pub(super) fn share(url: Retained<NSURL>) -> Result<(), String> {
+pub(in crate::commands) fn share(url: Retained<NSURL>) -> Result<(), String> {
     if !available!(macos = 13.0) {
         return Err("Sharing requires macOS 13 or later".into());
     }
@@ -72,12 +87,6 @@ pub(super) fn share(url: Retained<NSURL>) -> Result<(), String> {
         }));
     }
     Ok(())
-}
-
-pub trait OpenWith {
-    fn open_with_apps(&self, path: &Path) -> Result<Vec<Bundle>, String>;
-    /// Use a fresh result from open_with_apps, never an app path from the view.
-    fn open_with(&self, path: &Path, app: &Bundle) -> Result<(), String>;
 }
 
 fn item_url(path: &Path) -> Result<Retained<NSURL>, String> {
@@ -218,4 +227,5 @@ mod tests {
             assert!(checked_name(Path::new(path)).is_err());
         }
     }
+}
 }

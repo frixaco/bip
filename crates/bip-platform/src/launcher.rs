@@ -1,36 +1,5 @@
-use crate::{
-    Bundle, Mac,
-    macos::{FINDER, PANES, app_roots},
-};
-use block2::RcBlock;
-use global_hotkey::{
-    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
-    hotkey::{Code, HotKey, Modifiers},
-};
-use notify::{EventKind, PathOp, Watcher};
-use objc2::{
-    MainThreadMarker, Message, class, msg_send,
-    rc::{Retained, autoreleasepool},
-    runtime::{NSObjectProtocol, ProtocolObject},
-};
-use objc2_app_kit::{
-    NSApplicationActivationOptions, NSApplicationActivationPolicy, NSFont, NSRunningApplication,
-    NSWorkspace, NSWorkspaceDidLaunchApplicationNotification,
-    NSWorkspaceDidTerminateApplicationNotification,
-};
-use objc2_foundation::{
-    NSArray, NSCharacterSet, NSDictionary, NSNotification, NSNotificationCenter, NSOperationQueue,
-    NSString, ns_string,
-};
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet},
-    ffi::c_void,
-    path::{Path, PathBuf},
-    ptr::NonNull,
-    sync::{Arc, OnceLock, RwLock, mpsc},
-    time::{Duration, Instant},
-};
+use crate::Bundle;
+use std::collections::BTreeMap;
 
 pub trait Launcher {
     fn running(&self) -> Vec<Bundle>;
@@ -52,6 +21,43 @@ pub trait Launcher {
         notify: impl Fn(String) + Send + Sync + 'static,
     ) -> Vec<String>;
 }
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::Launcher;
+    use crate::{
+        Bundle, Mac,
+        macos::{FINDER, PANES, app_roots},
+    };
+    use block2::RcBlock;
+    use global_hotkey::{
+        GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
+        hotkey::{Code, HotKey, Modifiers},
+    };
+    use notify::{EventKind, PathOp, Watcher};
+    use objc2::{
+        MainThreadMarker, Message, class, msg_send,
+        rc::{Retained, autoreleasepool},
+        runtime::{NSObjectProtocol, ProtocolObject},
+    };
+    use objc2_app_kit::{
+        NSApplicationActivationOptions, NSApplicationActivationPolicy, NSFont,
+        NSRunningApplication, NSWorkspace, NSWorkspaceDidLaunchApplicationNotification,
+        NSWorkspaceDidTerminateApplicationNotification,
+    };
+    use objc2_foundation::{
+        NSArray, NSCharacterSet, NSDictionary, NSNotification, NSNotificationCenter,
+        NSOperationQueue, NSString, ns_string,
+    };
+    use std::{
+        cell::{OnceCell, RefCell},
+        collections::{BTreeMap, HashMap, HashSet},
+        ffi::c_void,
+        path::{Path, PathBuf},
+        ptr::NonNull,
+        sync::{Arc, OnceLock, RwLock, mpsc},
+        time::{Duration, Instant},
+    };
 
 fn regular(app: &NSRunningApplication) -> bool {
     app.activationPolicy() == NSApplicationActivationPolicy::Regular && !app.isTerminated()
@@ -774,4 +780,5 @@ mod tests {
             "/Applications/Tool.app/Contents/MacOS/tool"
         )));
     }
+}
 }

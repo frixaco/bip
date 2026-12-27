@@ -1,46 +1,179 @@
 //! Local IPC and on-demand discovery of user processes. No background polling.
+#[cfg(target_os = "macos")]
 use crate::{Desktop, Mac};
+#[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
+#[cfg(unix)]
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
-    io::{self, ErrorKind},
-    mem::MaybeUninit,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         io::AsRawFd,
         net::{UnixListener, UnixStream},
     },
-    path::{Path, PathBuf},
-    process::Command,
-    ptr::null,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
     thread,
+};
+#[cfg(target_os = "macos")]
+use std::{mem::MaybeUninit, process::Command, ptr::null};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{self, ErrorKind, Read, Write},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::{Path, PathBuf},
     time::Duration,
 };
+
+/// Cross-platform local IPC stream (Unix domain socket on Unix, named pipe on Windows).
+#[derive(Debug)]
+pub struct LocalStream {
+    #[cfg(unix)]
+    inner: UnixStream,
+    #[cfg(not(unix))]
+    _private: (),
+}
+
+impl LocalStream {
+    #[cfg(unix)]
+    pub(crate) fn from_unix(inner: UnixStream) -> Self {
+        Self { inner }
+    }
+
+    pub fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.inner.set_read_timeout(dur)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = dur;
+            Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "Local IPC stream is not implemented on this platform yet",
+            ))
+        }
+    }
+
+    pub fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.inner.set_write_timeout(dur)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = dur;
+            Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "Local IPC stream is not implemented on this platform yet",
+            ))
+        }
+    }
+
+    pub fn peer_closed(&mut self) -> bool {
+        #[cfg(unix)]
+        {
+            if self.inner.set_nonblocking(true).is_err() {
+                return true;
+            }
+            let mut buf = [0u8; 256];
+            let mut closed = false;
+            for _ in 0..64 {
+                match self.inner.read(&mut buf) {
+                    Ok(0) => {
+                        closed = true;
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            if self.inner.set_nonblocking(false).is_err() {
+                return true;
+            }
+            closed
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+}
+
+impl Read for LocalStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            self.inner.read(buf)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = buf;
+            Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "Local IPC stream is not implemented on this platform yet",
+            ))
+        }
+    }
+}
+
+impl Write for LocalStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            self.inner.write(buf)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = buf;
+            Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "Local IPC stream is not implemented on this platform yet",
+            ))
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            self.inner.flush()
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(())
+        }
+    }
+}
 
 pub trait LocalSocket {
     fn data_dir(&self) -> Result<PathBuf, String>;
     fn listen(
         &self,
         data: &Path,
-        accept: impl Fn(UnixStream) + Send + 'static,
+        accept: impl Fn(LocalStream) + Send + 'static,
     ) -> io::Result<SocketServer>;
-    fn connect(&self, data: &Path) -> io::Result<UnixStream>;
+    fn connect(&self, data: &Path) -> io::Result<LocalStream>;
 }
 
 #[must_use = "keep the socket alive for the lifetime of the kernel"]
 pub struct SocketServer {
+    #[cfg(unix)]
     path: PathBuf,
+    #[cfg(unix)]
     _lock: File,
+    #[cfg(unix)]
     stopped: Arc<AtomicBool>,
+    #[cfg(unix)]
     worker: Option<thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl Drop for SocketServer {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
@@ -52,11 +185,13 @@ impl Drop for SocketServer {
     }
 }
 
+#[cfg(unix)]
 fn uid() -> u32 {
     // SAFETY: geteuid has no arguments or preconditions.
     unsafe { libc::geteuid() }
 }
 
+#[cfg(unix)]
 fn socket_path(data: &Path, create: bool) -> io::Result<PathBuf> {
     let dir = data.join("run");
     if create {
@@ -72,6 +207,7 @@ fn socket_path(data: &Path, create: bool) -> io::Result<PathBuf> {
     Ok(dir.join("bip.sock"))
 }
 
+#[cfg(unix)]
 fn check_socket(path: &Path) -> io::Result<()> {
     let meta = path.symlink_metadata()?;
     if !meta.file_type().is_socket() || meta.uid() != uid() || meta.mode() & 0o777 != 0o600 {
@@ -83,7 +219,8 @@ fn check_socket(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn private_stream(stream: UnixStream, timeout: u64) -> io::Result<UnixStream> {
+#[cfg(target_os = "macos")]
+fn private_stream(stream: UnixStream, timeout: u64) -> io::Result<LocalStream> {
     let (mut user, mut group) = (0, 0);
     // SAFETY: the connected stream owns this fd and both output pointers are writable.
     if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut user, &mut group) } != 0 || user != uid()
@@ -95,9 +232,10 @@ fn private_stream(stream: UnixStream, timeout: u64) -> io::Result<UnixStream> {
     }
     stream.set_read_timeout(Some(Duration::from_secs(timeout)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    Ok(stream)
+    Ok(LocalStream::from_unix(stream))
 }
 
+#[cfg(target_os = "macos")]
 impl LocalSocket for Mac {
     fn data_dir(&self) -> Result<PathBuf, String> {
         if let Some(data) = std::env::var_os("BIP_DATA_DIR") {
@@ -111,7 +249,7 @@ impl LocalSocket for Mac {
     fn listen(
         &self,
         data: &Path,
-        accept: impl Fn(UnixStream) + Send + 'static,
+        accept: impl Fn(LocalStream) + Send + 'static,
     ) -> io::Result<SocketServer> {
         let path = socket_path(data, true)?;
         let lock = OpenOptions::new()
@@ -166,7 +304,7 @@ impl LocalSocket for Mac {
         })
     }
 
-    fn connect(&self, data: &Path) -> io::Result<UnixStream> {
+    fn connect(&self, data: &Path) -> io::Result<LocalStream> {
         let path = socket_path(data, false)?;
         check_socket(&path)?;
         private_stream(UnixStream::connect(path)?, 60)
@@ -238,6 +376,7 @@ fn executable(path: &Path) -> Option<String> {
     (!name.contains(char::is_control)).then(|| name.to_owned())
 }
 
+#[cfg(target_os = "macos")]
 fn identity(pid: i32) -> Option<(String, u64)> {
     if pid <= 1 || pid as u32 == std::process::id() {
         return None;
@@ -304,6 +443,7 @@ fn collect(
     rows
 }
 
+#[cfg(target_os = "macos")]
 fn confirm(row: &Process, force: bool) -> bool {
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -360,6 +500,7 @@ fn confirmed_pid(
     Ok(target.pid)
 }
 
+#[cfg(target_os = "macos")]
 impl Processes for Mac {
     fn processes(&self, names: &[String]) -> Result<Vec<Process>, String> {
         let user = uid().to_string();

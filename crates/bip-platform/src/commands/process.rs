@@ -1,4 +1,5 @@
-use super::{Commands, ExecOutput, ExecSpec, Mac, Script};
+use super::{Commands, ExecOutput, ExecSpec, Script};
+use crate::Mac;
 use crate::shell_env;
 use std::{
     collections::{BTreeMap, VecDeque},

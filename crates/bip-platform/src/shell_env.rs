@@ -6,46 +6,54 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
-    io::{self, Read},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::PermissionsExt,
-        io::AsRawFd,
-        process::CommandExt,
-    },
+    io,
+    sync::OnceLock,
+};
+#[cfg(unix)]
+use std::{
+    io::Read,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt, io::AsRawFd, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
-    sync::OnceLock,
     thread,
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
 const START_MARKER: &[u8] = b"\0BIP_ENV_START\0";
+#[cfg(unix)]
 const END_MARKER: &[u8] = b"\0BIP_ENV_END\0";
+#[cfg(unix)]
 const MAX_ENV_BYTES: usize = 256 * 1024;
+#[cfg(unix)]
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
 static LOGIN_ENV: OnceLock<BTreeMap<OsString, OsString>> = OnceLock::new();
+#[cfg(unix)]
 static STARTED: OnceLock<()> = OnceLock::new();
 
 /// Start reading the login shell environment once in the background.
 /// Never blocks the caller, and is a no-op under unit tests.
 pub fn warm() {
-    if cfg!(test) {
-        return;
+    #[cfg(unix)]
+    {
+        if cfg!(test) {
+            return;
+        }
+        STARTED.get_or_init(|| {
+            let _ = thread::Builder::new()
+                .name("bip-login-env".into())
+                .spawn(|| {
+                    let shell = login_shell();
+                    if let Some(vars) = capture(&shell, &["-ilc"], CAPTURE_TIMEOUT) {
+                        let _ = LOGIN_ENV.set(vars);
+                    }
+                });
+        });
     }
-    STARTED.get_or_init(|| {
-        let _ = thread::Builder::new()
-            .name("bip-login-env".into())
-            .spawn(|| {
-                let shell = login_shell();
-                if let Some(vars) = capture(&shell, &["-ilc"], CAPTURE_TIMEOUT) {
-                    let _ = LOGIN_ENV.set(vars);
-                }
-            });
-    });
 }
 
+#[cfg(unix)]
 fn login_shell() -> OsString {
     env::var_os("SHELL")
         .filter(|path| {
@@ -57,6 +65,7 @@ fn login_shell() -> OsString {
         .unwrap_or_else(|| OsString::from("/bin/zsh"))
 }
 
+#[cfg(unix)]
 fn parse_env_block(bytes: &[u8]) -> Option<BTreeMap<OsString, OsString>> {
     let start = bytes
         .windows(START_MARKER.len())
@@ -82,6 +91,7 @@ fn parse_env_block(bytes: &[u8]) -> Option<BTreeMap<OsString, OsString>> {
     (!vars.is_empty()).then_some(vars)
 }
 
+#[cfg(unix)]
 fn capture(
     shell: &OsStr,
     flags: &[&str],
@@ -207,6 +217,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(unix)]
     #[test]
     fn parses_env_block_ignoring_shell_banners_and_keeping_multiline_values() {
         let raw = b"Welcome to zsh!\n\0BIP_ENV_START\0PATH=/opt/homebrew/bin:/usr/bin\0MULTI=line1\nline2\0EMPTY=\0\0BIP_ENV_END\0bye\n";
@@ -217,6 +228,7 @@ mod tests {
         assert!(parse_env_block(b"no markers here").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn captures_real_shell_env_and_kills_hanging_shell_within_timeout() {
         let vars = capture(OsStr::new("/bin/sh"), &["-c"], Duration::from_secs(2)).unwrap();

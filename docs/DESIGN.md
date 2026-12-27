@@ -930,13 +930,17 @@ Bip never builds or ships a browser engine. NSH draws with each platform's own t
 
 One `nsh` binary runs, checks, tests and packages the app. It installs with `brew install longbridge/tap/nsh` or NSH's install script. An app that is only TSX needs no Rust toolchain; bip has Rust crates, so it needs Cargo, and `fff-search` compiles its own copies of libgit2 and LMDB, which is what the C compiler is for.
 
+The kernel exports a typed `capabilities` object in `Kernel::settings()` (covering `os`, `configDisplayDir`, `fileManagerName`, `trashName`, `settingsAppName`, `modifierStyle`, `audioMaxVolume`, and feature flags such as `supportsSwitcher`, `supportsPermissionsPane`, `supportsQuickLook`, `supportsHaptics`, `supportsLidSetup`, and `supportsThermalGuard`). Shared TSX views read these capabilities instead of branching on the OS, so Windows automatically uses `Explorer` / `Recycle Bin` labels, `Ctrl`/`Alt`/`Win` key hints, `0–100%` mixer sliders, and `%APPDATA%\bip` config tooltips while hiding macOS-only App Switcher and TCC permission panes.
+
+Platform-specific implementations in `crates/bip-platform` are strictly `#[cfg(target_os = "macos")]` / `#[cfg(target_os = "windows")]` gated behind `Native`, `LocalSocket` exposes an OS-agnostic `LocalStream` (Unix domain sockets on macOS, named pipes on Windows), and `bip-core` resolves `os/<macos|windows|linux>.toml` automatically with Windows drive-path support in `[files].roots`.
+
 ```sh
-nsh run                              # develop: opens bip and reloads TSX on save
-nsh check                            # NSH's checks
-nsh test                             # UI tests against the real app, headless
-cargo test -p bip-core               # kernel tests, no window
-scripts/package.sh macos "<identity>"   # nsh package, then the steps below
-cargo build --release -p bip-cli     # Linux: the daemon. The QML is copied, not compiled.
+./scripts/nsh run                    # macOS: develop with isolated dev profile
+./scripts/nsh.ps1 run                # Windows: develop with isolated dev profile (pinned NSH 0.11.0)
+./scripts/nsh check                  # NSH's checks
+./scripts/nsh test                   # UI tests against the real app, headless
+cargo test --workspace --locked      # kernel & platform tests, no window
+./scripts/package out                # macOS: nsh package, helper + LaunchAgent + codesign
 ```
 
 During development a TSX change reaches the screen in about 120 ms without a restart, by NSH's own number, and a Rust change rebuilds and restarts the app. On Linux, Quickshell reloads QML on save and only a daemon change needs a rebuild.

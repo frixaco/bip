@@ -6,10 +6,10 @@ use bip_core::{
     kernel::{self, Kernel},
     recovery::{self, Recovery, Startup},
 };
-use bip_platform::{Native, island::IslandDisplay, login::Login, processes::LocalSocket};
+use bip_platform::{Desktop, Native, island::IslandDisplay, login::Login, processes::LocalSocket};
 use nsh_core::{JsonValue, prelude::*};
 use serde_json::json;
-use std::{path::PathBuf, sync::OnceLock};
+use std::sync::OnceLock;
 
 static INSTANCE: OnceLock<Result<Kernel<Native>, String>> = OnceLock::new();
 static STARTUP: OnceLock<Result<Startup, String>> = OnceLock::new();
@@ -17,11 +17,8 @@ static STARTUP: OnceLock<Result<Startup, String>> = OnceLock::new();
 pub(crate) fn kernel() -> Result<&'static Kernel<Native>, String> {
     INSTANCE
         .get_or_init(|| {
-            let home = std::env::home_dir().ok_or("Home folder unavailable")?;
-            let config = std::env::var_os("BIP_CONFIG_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".config/bip"));
             let platform = Native::default();
+            let config = platform.config_dir()?;
             let data = platform.data_dir()?;
             Kernel::open(platform, config, data)
         })
@@ -86,6 +83,7 @@ fn native(registry: &mut Registry) {
         .register::<drag::FileDragSource>();
 }
 
+#[cfg(target_os = "macos")]
 #[native_components(macos)]
 fn components(components: &nsh_platform_macos::Components) {
     extensions::register(components);

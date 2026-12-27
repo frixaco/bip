@@ -1,7 +1,7 @@
 mod scaffold;
 
 use bip_core::{config, ipc};
-use bip_platform::{Desktop, Mac, processes::LocalSocket};
+use bip_platform::{Desktop, Native, processes::LocalSocket};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -82,16 +82,12 @@ fn request(args: &[&str]) -> Result<Value, String> {
 }
 
 fn config_dir() -> Result<PathBuf, String> {
-    env::var_os("BIP_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|p| p.join(".config/bip")))
-        .ok_or_else(|| "Home folder unavailable".to_string())
+    Native.config_dir()
 }
 
 fn config_check() -> Result<(), String> {
     let dir = config_dir()?;
-    let host = Mac.hostname();
+    let host = Native.hostname();
     let loaded = config::Config::load(&dir.join("config.toml"), &host)?;
     loaded.settings()?;
     config::load_theme(&dir)?;
@@ -121,7 +117,7 @@ fn events(args: &[&str]) -> Result<(), String> {
     let count = parse_events_count(args)?;
     let mut out = io::stdout().lock();
     let mut seen = 0usize;
-    ipc::subscribe(&Mac, &Mac.data_dir()?, |event| {
+    ipc::subscribe(&Native, &Native.data_dir()?, |event| {
         if writeln!(out, "{event}").is_err() || out.flush().is_err() {
             return false;
         }
@@ -150,7 +146,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         ),
         _ => {
             let request = request(args)?;
-            let result = ipc::call(&Mac, &Mac.data_dir()?, &request)?;
+            let result = ipc::call(&Native, &Native.data_dir()?, &request)?;
             if !result.is_null() {
                 println!("{result}");
             }

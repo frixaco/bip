@@ -135,8 +135,8 @@ For fast local TSX iteration against an already-installed `~/Applications/Bip.ap
 | Platform | Status | UI / Backend |
 | --- | --- | --- |
 | **macOS (Apple silicon)** | Shipped (`M1`–`M4`) | NSH 0.11 (`TSX → AppKit`), Carbon hotkeys, Core Audio taps, ScreenCaptureKit |
-| **Windows 11** | Planned (`M5`) | NSH (`TSX → Win32`), Acrylic material, WASAPI per-app mixer (0–100%) |
-| **Linux (Wayland)** | Planned (`M6`) | `bip` Rust daemon + Quickshell QML layer-shell (Hyprland/Omarchy first, then KDE, Sway, niri, COSMIC) |
+| **Windows 11** | Preparing (`M5`) | Cross-platform core, `Windows` platform foundation, capability-driven TSX UI, `scripts/nsh.ps1`, and Windows CI ready; Win32/WASAPI/Acrylic runtime next |
+| **Linux (Wayland)** | Deferred (`M6`) | `bip` Rust daemon + Quickshell QML layer-shell (planned after Windows ships) |
 
 ## Docs & Credits
 

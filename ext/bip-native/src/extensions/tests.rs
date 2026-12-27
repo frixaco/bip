@@ -1806,7 +1806,7 @@ fn local_and_bundled_install_and_update_work_end_to_end() {
     let data_dir = temp.path().join("data");
     let repo_bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
     let db = bip_core::store::StateDb::open(&data_dir).unwrap();
-    let platform = bip_platform::Mac;
+    let platform = bip_platform::Native;
 
     // 1. Install opt-in bundled `amp` -> persisted as enabled + bundled source.
     let installed_name =

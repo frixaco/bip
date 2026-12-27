@@ -45,10 +45,17 @@ impl FileSource {
         };
         let mut paths = Vec::with_capacity(roots.len());
         for root in roots {
-            let path = if root == "~" || root.starts_with("~/") && !root.starts_with("~//") {
+            let path = if root == "~"
+                || (root.starts_with("~/") && !root.starts_with("~//"))
+                || (root.starts_with("~\\") && !root.starts_with("~\\\\"))
+            {
                 std::env::home_dir()
                     .ok_or("Home folder unavailable")?
-                    .join(root.strip_prefix("~/").unwrap_or_default())
+                    .join(
+                        root.strip_prefix("~/")
+                            .or_else(|| root.strip_prefix("~\\"))
+                            .unwrap_or_default(),
+                    )
             } else {
                 PathBuf::from(root)
             };

@@ -56,6 +56,8 @@ pub(super) fn text_kind(text: &str) -> &'static str {
 pub(super) fn plain(item: &Item) -> Option<&str> {
     [
         "public.utf8-plain-text",
+        "text/plain;charset=utf-8",
+        "text/plain",
         "public.plain-text",
         "NSStringPboardType",
         "public.url",
@@ -79,7 +81,7 @@ pub(super) fn describe(
     for (_, bytes) in items
         .iter()
         .flatten()
-        .filter(|(ty, _)| ty == "public.file-url")
+        .filter(|(ty, _)| ty == "public.file-url" || ty == "text/uri-list")
     {
         let path = std::str::from_utf8(bytes)
             .ok()

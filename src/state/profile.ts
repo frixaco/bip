@@ -43,10 +43,55 @@ export type GuestExtension = ExtensionInfo & {
 
 export type ExtensionCardAction = { id: string; label: string; shortcut?: string };
 
+export type PlatformCapabilities = {
+  os: "macos" | "windows" | "linux";
+  configDisplayDir: string;
+  fileManagerName: string;
+  trashName: string;
+  settingsAppName: string;
+  modifierStyle: "mac" | "windows";
+  audioMaxVolume: number;
+  supportsSwitcher: boolean;
+  supportsPermissionsPane: boolean;
+  supportsAccessibilityPrompt: boolean;
+  supportsScreenRecordingPrompt: boolean;
+  supportsAudioRecordingPrompt: boolean;
+  supportsPasteboardPermission: boolean;
+  supportsQuickLook: boolean;
+  supportsPackageContents: boolean;
+  supportsHaptics: boolean;
+  supportsLidSetup: boolean;
+  supportsThermalGuard: boolean;
+  supportsTranslation: boolean;
+};
+
+export const DEFAULT_CAPABILITIES: PlatformCapabilities = {
+  os: "macos",
+  configDisplayDir: "~/.config/bip",
+  fileManagerName: "Finder",
+  trashName: "Trash",
+  settingsAppName: "System Settings",
+  modifierStyle: "mac",
+  audioMaxVolume: 200,
+  supportsSwitcher: true,
+  supportsPermissionsPane: true,
+  supportsAccessibilityPrompt: true,
+  supportsScreenRecordingPrompt: true,
+  supportsAudioRecordingPrompt: true,
+  supportsPasteboardPermission: true,
+  supportsQuickLook: true,
+  supportsPackageContents: true,
+  supportsHaptics: true,
+  supportsLidSetup: true,
+  supportsThermalGuard: true,
+  supportsTranslation: true,
+};
+
 type Profile = {
   files: boolean;
   sites: Record<string, string>;
   currency: string;
+  capabilities?: Partial<PlatformCapabilities>;
   shortcutError?: string;
   hotkeyConflicts?: { action: string; chord: string; reason: string }[];
   needsAccessibility?: boolean;
@@ -105,6 +150,16 @@ type Profile = {
 };
 
 export const profile = signal<Profile>();
+export const capabilities = (): PlatformCapabilities => ({
+  ...DEFAULT_CAPABILITIES,
+  ...(profile()?.capabilities ?? {}),
+});
+export const configPathFor = (relative: string): string => {
+  const base = capabilities().configDisplayDir;
+  const sep = base.includes("\\") ? "\\" : "/";
+  const normalized = sep === "\\" ? relative.replace(/\//g, "\\") : relative;
+  return `${base}${sep}${normalized}`;
+};
 export const guests = signal<GuestExtension[]>([]);
 export const cardActions = signal<Record<string, ExtensionCardAction[]>>({});
 export const fileRevision = signal(0);

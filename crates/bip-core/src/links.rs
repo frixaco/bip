@@ -213,7 +213,7 @@ impl PendingLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bip_platform::Mac;
+    use bip_platform::Native;
 
     fn find(id: &str) -> Option<Row> {
         let (kind, action) = match id {
@@ -294,7 +294,7 @@ mod tests {
         let db = StateDb::open(dir.path()).unwrap();
         let pending = PendingLink::default();
         let send = |url: &str, decision: &str| {
-            pending.authorize(&Mac, &db, url, decision, find)
+            pending.authorize(&Native, &db, url, decision, find)
         };
         let ask = |url: &str| {
             let prompt = send(url, "check").unwrap();
@@ -319,7 +319,7 @@ mod tests {
         ask(&url.replace("demo", "second"));
         ask("bip://run/cmd:demo?arg=x%20%26%3D");
         let moved = pending
-            .authorize(&Mac, &db, url, "check", |id| {
+            .authorize(&Native, &db, url, "check", |id| {
                 Some(Row {
                     target: "/new/path".into(),
                     ..find(id)?

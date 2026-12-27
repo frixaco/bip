@@ -167,7 +167,7 @@ mod tests {
         std::fs::write(&file, b"example").unwrap();
         let uri = Url::from_file_path(&file).unwrap().to_string();
         let db = StateDb::open(dir.path()).unwrap();
-        let send = |action| shelf(&bip_platform::Mac, &db, action);
+        let send = |action| shelf(&bip_platform::Native, &db, action);
         for bad in [
             "https://example.test/",
             "file://remote/path",

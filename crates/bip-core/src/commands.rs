@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 const MAX_ICON_LEN: usize = 256;
@@ -356,14 +356,7 @@ pub fn run(
         if !args.is_empty() {
             return Err("System actions take no arguments".into());
         }
-        let default_prompt = match target {
-            "restart" => Some("Restart this Mac?"),
-            "shut-down" => Some("Shut down this Mac?"),
-            "log-out" => Some("Log out of this Mac?"),
-            "empty-trash" => Some("Permanently delete everything in the Trash?"),
-            "quit-all" => Some("Quit all applications except Finder and bip?"),
-            _ => None,
-        };
+        let default_prompt = platform.system_action_confirm_prompt(target);
         let ask = context
             .settings
             .should_confirm_action(target, default_prompt.is_some());
@@ -768,7 +761,11 @@ pub fn save_script(config_dir: &Path, spec: SaveScriptSpec) -> Result<ScriptReco
         return Err("Refusing to overwrite symlinked command file".into());
     }
 
-    let mut content = String::from("#!/bin/sh\n");
+    let mut content = if cfg!(target_os = "windows") {
+        String::new()
+    } else {
+        String::from("#!/bin/sh\n")
+    };
     content.push_str(&format!("# bip.title = {title}\n"));
     content.push_str(&format!("# bip.mode = {mode}\n"));
     if let Some(ref ic) = icon {

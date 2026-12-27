@@ -3,7 +3,7 @@ import { Button } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { power, runPower } from "../state/power";
-import { message, profile, save } from "../state/profile";
+import { capabilities, configPathFor, message, profile, save } from "../state/profile";
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
 import { cardSurface } from "../ui/tokens";
 import { Accessibility } from "./Accessibility";
@@ -13,13 +13,13 @@ const open = (id: string) => Bip.provider(id).catch(e => message.set(String(e)))
 
 const overridePath = (key: string) => {
   const src = profile()?.sources?.[`keep_awake.${key}`];
-  return src && src !== "config.toml" ? `~/.config/bip/${src}` : undefined;
+  return src && src !== "config.toml" ? configPathFor(src) : undefined;
 };
 
 const lidConfigPath = () => {
   const src = profile()?.sources?.["keep_awake.lid_closed"];
-  if (src && src.startsWith("hosts/")) return `~/.config/bip/${src}`;
-  return "~/.config/bip/hosts/<hostname>.toml";
+  if (src && src.startsWith("hosts/")) return configPathFor(src);
+  return configPathFor("hosts/<hostname>.toml");
 };
 
 const defaults = {
@@ -347,44 +347,49 @@ export function KeepAwake() {
           <Text class="py-1 text-[12px] text-destructive">{String(display.error())}</Text>
         </If>
 
-        <Option
-          title="Keep awake with the lid closed"
-          note={lidHint()}
-          configPath={lidConfigPath()}
-        >
-          <If
-            when={power().lidReady && !power().withheld}
-            else={
-              <Control
-                id="power-setup"
-                label={power().lidReady ? "Enable Again…" : "Set Up…"}
-                disabled={authorizing()}
-                press={setup}
-              />
-            }
+        <If when={capabilities().supportsLidSetup}>
+          <Option
+            title="Keep awake with the lid closed"
+            note={lidHint()}
+            configPath={lidConfigPath()}
           >
-            <Toggle
-              id="power-lid_closed"
-              label="Keep awake with the lid closed"
-              checked={lid()}
-              set={v => save("keep_awake", "lid_closed", v)}
-            />
+            <If
+              when={power().lidReady && !power().withheld}
+              else={
+                <Control
+                  id="power-setup"
+                  label={power().lidReady ? "Enable Again…" : "Set Up…"}
+                  disabled={authorizing()}
+                  press={setup}
+                />
+              }
+            >
+              <Toggle
+                id="power-lid_closed"
+                label="Keep awake with the lid closed"
+                checked={lid()}
+                set={v => save("keep_awake", "lid_closed", v)}
+              />
+            </If>
+          </Option>
+          <If when={setupError()}>
+            <Text class="py-1 text-[12px] text-destructive">{setupError()}</Text>
           </If>
-        </Option>
-        <If when={setupError()}>
-          <Text class="py-1 text-[12px] text-destructive">{setupError()}</Text>
+          <Preference
+            name="display_off_when_lid_closed"
+            title="Turn off the built-in display when the lid closes"
+            hint="Sleeps internal panel without dimming external displays."
+            last={!capabilities().supportsThermalGuard}
+          />
         </If>
-        <Preference
-          name="display_off_when_lid_closed"
-          title="Turn off the built-in display when the lid closes"
-          hint="Sleeps internal panel without dimming external displays."
-        />
-        <Preference
-          name="stop_when_hot"
-          title="Stop if the Mac gets hot with the lid closed"
-          hint="Protects a closed MacBook inside a bag or on a power bank."
-          last
-        />
+        <If when={capabilities().supportsThermalGuard}>
+          <Preference
+            name="stop_when_hot"
+            title="Stop if the Mac gets hot with the lid closed"
+            hint="Protects a closed MacBook inside a bag or on a power bank."
+            last
+          />
+        </If>
       </View>
 
       <View class={`${cardSurface} px-4 py-1`}>
@@ -449,7 +454,7 @@ export function KeepAwake() {
             set={movePointer}
           />
         </Option>
-        <If when={denied() && !power().accessibility}>
+        <If when={denied() && !power().accessibility && capabilities().supportsAccessibilityPrompt}>
           <View class="py-2">
             <Accessibility id="power-access" onGrant={() => runPower("status")} />
           </View>

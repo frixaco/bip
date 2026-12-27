@@ -105,6 +105,13 @@ const NON_GIT_EXCLUDES: &[&str] = &[
     "Library/Preferences",
     "Library/Messages",
     "Library/IdentityServices",
+    "AppData/Local/Temp",
+    "AppData/Local/Packages",
+    "AppData/Local/Microsoft",
+    "AppData/Local/Cache",
+    "AppData/Roaming/npm-cache",
+    "$RECYCLE.BIN",
+    "System Volume Information",
 ];
 
 fn excluded(name: &str) -> bool {
@@ -359,7 +366,7 @@ impl Index {
                 let result = walker.options(WalkFlags::GITIGNORE).run_serial(|item| {
                     if (item.is_file() || item.is_dir())
                         && let Some(path) = item.relative_path().to_str()
-                        && (path.starts_with('.') || path.contains("/."))
+                        && (path.starts_with('.') || path.contains("/.") || path.contains("\\."))
                     {
                         entries.push(Entry {
                             relative: path.to_owned(),

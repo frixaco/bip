@@ -1,5 +1,7 @@
+#[cfg(target_os = "macos")]
 use crate::{Accessibility, Mac};
 use serde_json::Value;
+#[cfg(target_os = "macos")]
 use std::ffi::{CStr, c_char};
 
 pub trait Switcher {
@@ -91,6 +93,7 @@ fn next_selection(count: usize, current: usize, backward: bool, repeating: bool)
     }
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn bip_switcher(
         enabled: bool,
@@ -107,6 +110,7 @@ unsafe extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
+#[cfg(target_os = "macos")]
 extern "C" fn trusted() -> bool {
     Mac.full_access()
 }
@@ -139,6 +143,7 @@ fn filter(pictures: bool, hide: &str) -> Option<u8> {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Switcher for Mac {
     fn configure_switcher(&self, enabled: bool, pictures: bool, hide: &str) -> Result<(), String> {
         let mode = filter(pictures, hide);

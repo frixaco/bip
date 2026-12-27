@@ -5,7 +5,7 @@ import { providerResults } from "../features/extensions";
 import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
 import { isClaimedByGlobalHotkey, suppressConflictingActions } from "../state/hotkeys";
-import { fileRevision, message, profile, save, widgets } from "../state/profile";
+import { capabilities, fileRevision, message, profile, save, widgets } from "../state/profile";
 import { installReadyUpdate, readyUpdate } from "../state/updates";
 import {
   ActionPanel,
@@ -308,15 +308,17 @@ function Preview(p: { row: ResultRow; query: string; hidden: boolean; top: numbe
         </>}
       </If>
     </View>
-    <Button
-      testID="file-quick-look"
-      accessibilityLabel="Quick Look"
-      onPress={p.quickLook}
-      class="h-8 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center justify-center gap-1.5"
-    >
-      <Icon name="eye" size={14} tone="foreground" />
-      <Text class="text-[12px] font-medium text-foreground">Quick Look</Text>
-    </Button>
+    <If when={capabilities().supportsQuickLook}>
+      <Button
+        testID="file-quick-look"
+        accessibilityLabel="Quick Look"
+        onPress={p.quickLook}
+        class="h-8 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center justify-center gap-1.5"
+      >
+        <Icon name="eye" size={14} tone="foreground" />
+        <Text class="text-[12px] font-medium text-foreground">Quick Look</Text>
+      </Button>
+    </If>
   </View>;
 }
 

@@ -28,6 +28,16 @@ pub fn check(path: &Path, host: &str) -> Result<(), String> {
     Config::load(path, host).map(|_| ())
 }
 
+fn os_config_file() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "os/windows.toml"
+    } else if cfg!(target_os = "linux") {
+        "os/linux.toml"
+    } else {
+        "os/macos.toml"
+    }
+}
+
 fn paths(path: &Path, host: &str) -> Result<Vec<PathBuf>, String> {
     let root = path.parent().ok_or("Expected a config.toml path")?;
     let fragments = root.join("config.d");
@@ -47,8 +57,8 @@ fn paths(path: &Path, host: &str) -> Result<Vec<PathBuf>, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound && !fragments.is_symlink() => {}
         Err(e) => return Err(format!("{}: {e}", fragments.display())),
     }
-    paths.push(root.join("os/macos.toml"));
-    if host.contains('/') {
+    paths.push(root.join(os_config_file()));
+    if host.contains(['/', '\\']) {
         return Err("Expected a host name, not a path".into());
     }
     if !host.is_empty() {

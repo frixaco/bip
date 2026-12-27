@@ -1,15 +1,26 @@
 //! The guard owns the writes, not just the cleanup. If the app dies while
 //! sudo is running, the guard still waits for that write before undoing it.
+#[cfg(target_os = "macos")]
 mod grant;
+#[cfg(target_os = "macos")]
 mod guard;
+#[cfg(target_os = "macos")]
 mod hardware;
+#[cfg(target_os = "macos")]
 mod journal;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests;
 
+#[cfg(target_os = "macos")]
 use crate::{Mac, processes::LocalSocket};
+#[cfg(target_os = "macos")]
 pub use guard::run_guard;
 use std::path::Path;
+
+#[cfg(not(target_os = "macos"))]
+pub fn run_guard() -> Result<(), String> {
+    Err("The closed-lid guard is only supported on macOS".into())
+}
 
 pub trait LidControl {
     /// Before starting automation. True means withhold closed-lid mode even
@@ -28,6 +39,7 @@ pub trait LidSession: Send {
     fn restore(&mut self) -> Result<(), String>;
 }
 
+#[cfg(target_os = "macos")]
 impl LidControl for Mac {
     fn recover_lid(&self, data: &Path) -> Result<bool, String> {
         let can_lock = guard::default_profile() && data == self.data_dir()?;
@@ -57,12 +69,14 @@ impl LidControl for Mac {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Marker {
     sleep: bool,
     brightness: Option<f32>,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(PartialEq)]
 enum Restore {
     Shutdown,
@@ -70,6 +84,7 @@ enum Restore {
     Recovery,
 }
 
+#[cfg(target_os = "macos")]
 trait Host {
     fn load(&self) -> Result<Option<Marker>, String>;
     fn save(&mut self, marker: Option<Marker>) -> Result<(), String>;
@@ -82,6 +97,7 @@ trait Host {
     fn set_brightness(&mut self, value: f32) -> Result<(), String>;
 }
 
+#[cfg(target_os = "macos")]
 fn recover(host: &mut impl Host) -> Result<bool, String> {
     let Some(marker) = host.load()? else {
         return Ok(false);
@@ -90,6 +106,7 @@ fn recover(host: &mut impl Host) -> Result<bool, String> {
     Ok(true)
 }
 
+#[cfg(target_os = "macos")]
 impl Marker {
     fn update(
         &mut self,

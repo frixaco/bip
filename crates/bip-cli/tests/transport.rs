@@ -1,19 +1,23 @@
+use bip_core::config;
+#[cfg(unix)]
 use bip_core::{
     api::{self, Event},
-    config,
     ipc::{Island, serve, serve_with_events},
     kernel::Kernel,
 };
-use bip_platform::{Desktop, Mac};
+use bip_platform::{Desktop, Native};
+#[cfg(unix)]
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::{
-    fs,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Arc,
     thread,
     time::{Duration, Instant},
 };
+use std::{fs, process::Command};
 
+#[cfg(unix)]
 #[test]
 fn separate_cli_invocations_share_one_kernel() {
     let data = tempfile::tempdir().unwrap();
@@ -31,7 +35,7 @@ fn separate_cli_invocations_share_one_kernel() {
     assert!(String::from_utf8_lossy(&offline.stderr).contains("Bip is not running"));
 
     let store = Island::default();
-    let _server = serve(&Mac, data.path(), move |req| match req["method"].as_str() {
+    let _server = serve(&Native, data.path(), move |req| match req["method"].as_str() {
         Some("run") if req["id"] == "demo" => Ok(req["args"].clone()),
         _ => store.dispatch(&req, None),
     })
@@ -69,15 +73,16 @@ fn separate_cli_invocations_share_one_kernel() {
     assert!(!bip(&["island", "end", "--id", "unknown"]).status.success());
 }
 
+#[cfg(unix)]
 #[test]
 fn socket_subscriptions_fanout_concurrently_without_blocking_rpc_or_bridge() {
     let dir = tempfile::tempdir().unwrap();
     let config_dir = dir.path().join("config");
     let data_dir = dir.path().join("data");
-    let kernel = Arc::new(Kernel::open(Mac, config_dir.clone(), data_dir.clone()).unwrap());
+    let kernel = Arc::new(Kernel::open(Native, config_dir.clone(), data_dir.clone()).unwrap());
     let hub = kernel.event_hub();
     let k = kernel.clone();
-    let _server = serve_with_events(&Mac, &data_dir, move |req| api::dispatch(&k, req), hub.clone())
+    let _server = serve_with_events(&Native, &data_dir, move |req| api::dispatch(&k, req), hub.clone())
         .unwrap();
 
     let spawn_events = || {
@@ -240,7 +245,7 @@ fn offline_config_check_and_schema_work_without_running_daemon() {
         "[light]\nprimary = \"#d97706\"\n",
     )
     .unwrap();
-    let host = Mac.hostname();
+    let host = Native.hostname();
     if !host.is_empty() {
         fs::create_dir_all(config_dir.join("hosts")).unwrap();
         fs::write(

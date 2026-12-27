@@ -1,5 +1,6 @@
 //! OS keychain secret storage for extensions, scoped by service (`com.frixaco.bip.ext.<name>`).
 
+#[cfg(target_os = "macos")]
 use crate::Mac;
 
 pub trait Secrets {
@@ -8,6 +9,7 @@ pub trait Secrets {
     fn secret_delete(&self, service: &str, account: &str) -> Result<(), String>;
 }
 
+#[cfg(target_os = "macos")]
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
 #[cfg(target_os = "macos")]

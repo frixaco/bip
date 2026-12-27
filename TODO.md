@@ -119,27 +119,28 @@ Implemented across `crates/bip-core`, `crates/bip-platform`, `crates/bip-calc`, 
 
 ---
 
-## 5. M5: Windows
+## 5. M5: Windows (Active UI Target)
 
-Done when M1–M4 features (except the macOS-only App Switcher) pass on Windows 11.
+Done when M1–M4 features (except the macOS-only App Switcher) pass on Windows 11. Linux/Quickshell (`M6`) is deferred until after Windows ships.
 
-- [ ] `M5-01` Review Windows design on a real Windows 11 laptop; settle code signing, script commands (`.ps1`/`.cmd`), crash restart, heat stop, closed-lid display handling, and island media keys.
-- [ ] `M5-02` Throwaway NSH palette spike: focus return, Acrylic material, `RegisterHotKey`.
-- [ ] `M5-03` Windows package bundling `bip.exe` helper.
-- [ ] `M5-04` Named pipe IPC, `%APPDATA%\bip` config, `%LOCALAPPDATA%\bip` data.
-- [ ] `M5-05`–`M5-09` Palette focus return, Acrylic/opaque popovers, global hotkeys, classic + packaged Apps discovery, script commands.
+- [x] `M5-00` **Cross-platform & Windows prep**: gated all macOS/AppKit/Unix code in `crates/bip-platform` behind `#[cfg(target_os = "macos")]` and added the `Windows` backend foundation (`crates/bip-platform/src/windows.rs`, `Native` re-export, `%APPDATA%\bip` / `%LOCALAPPDATA%\bip`, `ms-settings:` routing, pure-Rust SHA-256), abstracted `LocalSocket` onto cross-platform `LocalStream` (zero `std::os::unix` in `bip-core`), moved `fff-search`/`rkyv`/`zlob` to shared `bip-core` deps, enabled `os/<os>.toml` + Windows drive paths in `[files].roots` + Windows file excludes + canonical clipboard MIME types, closed non-Quickshell socket API parity (`settings.get`, `hotkeys.conflicts`, `login.status`, `icon`, `link`, `confirmation.cancel`, `perform`, `calc.text`, `emoji.tones`, `clipboard.status`, `clipboard.search`), exposed kernel `capabilities` to drive OS-agnostic TSX views (`src/state/commands.ts` `windows`/`other` chords, Explorer/Recycle Bin labels, 0–100% mixer cap, Settings/Onboarding/Bindings/Quick Look capability gating), added `scripts/nsh.ps1`, and added a `windows-latest` CI job in `.github/workflows/ci.yml`.
+- [ ] `M5-01` Review Windows design on a real Windows 11 laptop; settle code signing, script commands (`.ps1`/`.cmd`), crash restart, heat stop, closed-lid display handling, and island media keys; pin `nsh-windows-x86_64.zip` SHA-256 in `scripts/nsh.ps1`.
+- [ ] `M5-02` Throwaway NSH palette spike on Windows 11: focus return, Acrylic material, `RegisterHotKey`, and `nsh-platform-windows` `AppView` embedding for `ext/bip-native`.
+- [ ] `M5-03` Windows package bundling `bip.exe` helper and `Extensions/` resources.
+- [ ] `M5-04` Named pipe IPC (`LocalStream` / `LocalSocket` on Windows), verify `%APPDATA%\bip` config and `%LOCALAPPDATA%\bip` data end-to-end.
+- [ ] `M5-05`–`M5-09` Palette focus return, Acrylic/opaque popovers, global hotkeys (`RegisterHotKey`), classic + packaged Apps discovery (`Shell:AppsFolder`), script commands (`.ps1`/`.cmd`).
 - [ ] `M5-10`–`M5-12` Clipboard capture (`AddClipboardFormatListener` + `ExcludeClipboardContentFromMonitorProcessing`), paste (`SendInput` + elevated-window handling), login/crash restart.
-- [ ] `M5-13`–`M5-15` Windows Settings (`ms-settings:`), system actions, file search, calculator regional format, quicklinks, emoji, `bip://` links.
+- [ ] `M5-13`–`M5-15` Windows Settings (`ms-settings:`), system actions, file search, calculator regional format + WinHTTP/curl exchange rates, quicklinks, emoji, `bip://` links.
 - [ ] `M5-16` Windows auto-updates.
-- [ ] `M5-17`–`M5-21` Extension host + Credential Manager secrets, black-pill island, cards, AI Usage/Amp, dev servers, file shelf.
+- [ ] `M5-17`–`M5-21` Extension host (`nsh-platform-windows` `AppView` + `surface.rs`) + Windows Credential Manager secrets, black-pill island, cards, AI Usage/Amp, dev servers, file shelf.
 - [ ] `M5-22`–`M5-26` Keep awake (`powercfg` power requests + Modern Standby note + power-plan lid action), cleaning mode (low-level keyboard hook), WASAPI per-app mixer (0–100%), Now Playing & headphone pause.
 - [ ] `M5-28` Windows budgets and full feature walkthrough.
 
 ---
 
-## 6. M6: Linux (Daemon + Quickshell / Omarchy)
+## 6. M6: Linux (Daemon + Quickshell / Omarchy — Deferred)
 
-Done when palette, island, and cleaning mode work on Omarchy & plain Hyprland, then KDE, Sway, niri, and COSMIC. No Linux code before M5 ships (except Spike 6).
+Deferred until after Windows (`M5`) ships. Done when palette, island, and cleaning mode work on Omarchy & plain Hyprland, then KDE, Sway, niri, and COSMIC. No Linux code before M5 ships (except Spike 6).
 
 ### Spike 6: Quickshell on Omarchy
 - [ ] `S6-1`–`S6-7` Omarchy 4.6 test environment; measure QML palette search latency over socket (target ≤ 8 ms, decides whether `cxx-qt` Rust QML plugin is needed), memory of second Quickshell process, focus return, QML reload on save, and Hyprland `GlobalShortcut` Lua integration.

@@ -173,7 +173,7 @@ impl Rule {
             Text => json!({"type": "string"}),
             Strings => json!({"type": "array", "items": {"type": "string", "pattern": "\\S"}}),
             Roots => {
-                json!({"type": "array", "items": {"type": "string", "pattern": "^(~(/[^/].*|/)?|/.+)$"}})
+                json!({"type": "array", "items": {"type": "string", "pattern": "^(~([/\\\\][^/\\\\].*|[/\\\\])?|/.+|[A-Za-z]:[/\\\\].+)$"}})
             }
             Choice(options) => json!({"type": "string", "enum": options}),
             Duration => json!({"type": "string", "pattern": "^[0-9]+(ms|s|m|h|d)$"}),
@@ -241,12 +241,19 @@ impl Rule {
                 list.iter().all(|v| {
                     let Some(root) = v.as_str() else { return false };
                     let path = Path::new(root);
+                    let is_windows_drive = root.len() >= 3
+                        && root.as_bytes()[0].is_ascii_alphabetic()
+                        && root.as_bytes()[1] == b':'
+                        && matches!(root.as_bytes()[2], b'\\' | b'/');
                     (root == "~"
                         || root.strip_prefix("~/").is_some_and(|s| !s.starts_with('/'))
+                        || root.strip_prefix("~\\").is_some_and(|s| !s.starts_with('\\'))
+                        || is_windows_drive
                         || (path.is_absolute() && path.parent().is_some()))
                         && !path
                             .components()
                             .any(|c| c == std::path::Component::ParentDir)
+                        && !root.split(['/', '\\']).any(|segment| segment == "..")
                 })
             }),
             Choice(options) => options.contains(&text),

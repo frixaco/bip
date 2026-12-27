@@ -1,45 +1,5 @@
-//! Bip's bundled LaunchAgent. Registration is opt-in;
+//! OS login agent & crash-restart integration. Registration is opt-in;
 //! never repair or re-enable a missing or revoked registration on startup.
-use crate::{Mac, island::IslandDisplay, processes::LocalSocket};
-use block2::{Block, RcBlock};
-use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_foundation::{NSBundle, NSError, NSString, ns_string};
-use std::{
-    env,
-    ffi::{CString, c_char, c_void},
-    fs::{self, File},
-    io::{self, ErrorKind},
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
-    process::{self, Command},
-    ptr,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread,
-    time::{Duration, Instant},
-};
-
-#[link(name = "ServiceManagement", kind = "framework")]
-unsafe extern "C" {}
-#[link(name = "UserNotifications", kind = "framework")]
-unsafe extern "C" {}
-
-unsafe extern "C" {
-    fn dispatch_get_global_queue(priority: isize, flags: usize) -> *mut c_void;
-    fn notify_register_dispatch(
-        name: *const c_char,
-        token: *mut i32,
-        queue: *mut c_void,
-        handler: &Block<dyn Fn(i32)>,
-    ) -> u32;
-    fn notify_post(name: *const c_char) -> u32;
-    fn notify_cancel(token: i32) -> u32;
-}
-
-const ID: &str = "com.frixaco.bip";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LoginStatus {
@@ -67,6 +27,50 @@ pub trait Login {
     fn guard_exit(&self) -> Result<(), String>;
     fn expect_exit(&self, expected: bool);
 }
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{Launch, Login, LoginStatus};
+    use crate::{Mac, island::IslandDisplay, processes::LocalSocket};
+    use block2::{Block, RcBlock};
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{NSBundle, NSError, NSString, ns_string};
+    use std::{
+        env,
+        ffi::{CString, c_char, c_void},
+        fs::{self, File},
+        io::{self, ErrorKind},
+        os::unix::fs::OpenOptionsExt,
+        path::{Path, PathBuf},
+        process::{self, Command},
+        ptr,
+        sync::{
+            Mutex, OnceLock,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[link(name = "ServiceManagement", kind = "framework")]
+    unsafe extern "C" {}
+    #[link(name = "UserNotifications", kind = "framework")]
+    unsafe extern "C" {}
+
+    unsafe extern "C" {
+        fn dispatch_get_global_queue(priority: isize, flags: usize) -> *mut c_void;
+        fn notify_register_dispatch(
+            name: *const c_char,
+            token: *mut i32,
+            queue: *mut c_void,
+            handler: &Block<dyn Fn(i32)>,
+        ) -> u32;
+        fn notify_post(name: *const c_char) -> u32;
+        fn notify_cancel(token: i32) -> u32;
+    }
+
+    const ID: &str = "com.frixaco.bip";
 
 fn service() -> Option<Retained<AnyObject>> {
     let plist = format!("{ID}.agent.plist");
@@ -492,4 +496,5 @@ mod tests {
         fs::remove_dir(dir).unwrap();
         assert!(child.status.success(), "{child:?}");
     }
+}
 }

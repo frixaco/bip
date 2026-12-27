@@ -2,7 +2,7 @@ import { Scroll, Storage, Text, View, cleanup, resource, signal, type JSX, type 
 import { Button } from "nsh/base";
 import { Window, currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
-import { message, profile, refresh, save } from "../state/profile";
+import { capabilities, message, profile, refresh, save } from "../state/profile";
 import { Surface } from "../ui";
 import { Chip, Control, Toggle } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
@@ -296,6 +296,11 @@ function OnboardingContent() {
     onboardingOpen.set(false);
   }
 
+  const caps = () => capabilities();
+  const macStyle = () => caps().modifierStyle === "mac";
+  const suggestedChord = () => (macStyle() ? "cmd+space" : "alt+space");
+  const suggestedLabel = () => (macStyle() ? "Use ⌘Space" : "Use Alt+Space");
+
   return (
     <Surface opaque>
       <View class="flex-1 bg-background">
@@ -312,7 +317,9 @@ function OnboardingContent() {
               Welcome to Bip
             </Text>
             <Text class="text-[12px] text-secondary-foreground">
-              Set your shortcut and permissions so Bip can work across macOS.
+              {caps().supportsPermissionsPane
+                ? "Set your shortcut and permissions so Bip can work across macOS."
+                : "Set your global shortcut, clipboard history, and startup preferences."}
             </Text>
           </View>
         </View>
@@ -333,7 +340,9 @@ function OnboardingContent() {
             note={
               toggleChord()
                 ? "Press anywhere to open Bip."
-                : "Assign a shortcut to open Bip. Disable Spotlight’s shortcut to use ⌘Space."
+                : macStyle()
+                  ? "Assign a shortcut to open Bip. Disable Spotlight’s shortcut to use ⌘Space."
+                  : "Assign a shortcut to open Bip anywhere."
             }
             badge={
               <If when={toggleChord()}>
@@ -355,12 +364,12 @@ function OnboardingContent() {
               <>
                 <Button
                   testID="onboarding-shortcut-cmd-space"
-                  accessibilityLabel="Use ⌘Space"
+                  accessibilityLabel={suggestedLabel()}
                   disabled={savingToggle()}
-                  onPress={() => void bindToggle("cmd+space")}
+                  onPress={() => void bindToggle(suggestedChord())}
                   class="h-7 px-2.5 rounded-[7px] border border-primary-border bg-primary-soft hover:bg-accent focus-visible:bg-accent flex-row items-center disabled:opacity-50"
                 >
-                  <Text class="text-[12px] font-medium text-primary">Use ⌘Space</Text>
+                  <Text class="text-[12px] font-medium text-primary">{suggestedLabel()}</Text>
                 </Button>
                 <ChordRecorder
                   id="onboarding-shortcut-record"
@@ -368,121 +377,135 @@ function OnboardingContent() {
                   idleLabel="Record Custom…"
                   onRecord={chord => void bindToggle(chord)}
                 />
-                <Button
-                  testID="onboarding-shortcut-settings"
-                  accessibilityLabel="Open Keyboard Shortcuts"
-                  onPress={() => void openKeyboardSettings()}
-                  class="h-7 px-2 rounded-[7px] hover:bg-secondary focus-visible:bg-accent flex-row items-center gap-1"
-                >
-                  <Text class="text-[11px] text-muted-foreground">Spotlight settings</Text>
-                  <Icon name="external-link" size={11} tone="muted" />
-                </Button>
+                <If when={macStyle()}>
+                  <Button
+                    testID="onboarding-shortcut-settings"
+                    accessibilityLabel="Open Keyboard Shortcuts"
+                    onPress={() => void openKeyboardSettings()}
+                    class="h-7 px-2 rounded-[7px] hover:bg-secondary focus-visible:bg-accent flex-row items-center gap-1"
+                  >
+                    <Text class="text-[11px] text-muted-foreground">Spotlight settings</Text>
+                    <Icon name="external-link" size={11} tone="muted" />
+                  </Button>
+                </If>
               </>
             ) : undefined}
           />
 
-          <SetupCard
-            id="onboarding-card-accessibility"
-            icon={axGranted() ? "unlock" : "lock"}
-            iconTone={axGranted() ? "primary" : "secondary"}
-            title="Accessibility (Full Control)"
-            note={
-              axGranted()
-                ? "Bip has full control for clipboard paste, cleaning mode, media HUD, and ⌘Tab."
-                : "Needed for clipboard paste, cleaning mode, media HUD, and App Switcher. Choose Override System Protections."
-            }
-            badge={
-              <If
-                when={axGranted()}
-                else={<Chip id="onboarding-ax-status" label="Required" tone="muted" />}
-              >
-                <Chip id="onboarding-ax-status" label="Allowed" icon="check" tone="primary" />
-              </If>
-            }
-          >
-            <If when={!axGranted()}>
-              <Control
-                id="onboarding-grant-ax"
-                label="Grant Access"
-                press={() => void openProvider("accessibility")}
-              />
-              <Control
-                id="onboarding-reveal-bip"
-                label="Show Bip in Finder"
-                press={() => void openProvider("reveal-bip")}
-              />
-            </If>
-          </SetupCard>
-
-          <SetupCard
-            id="onboarding-card-screen"
-            icon="eye"
-            iconTone={screenGranted() ? "primary" : "secondary"}
-            title="Screen Recording"
-            note="Optional — enables live window previews in the App Switcher."
-            badge={
-              <If
-                when={screenGranted()}
-                else={<Chip id="onboarding-screen-status" label="Optional" tone="muted" />}
-              >
-                <Chip id="onboarding-screen-status" label="Allowed" icon="check" tone="primary" />
-              </If>
-            }
-            trailing={
-              <If when={!screenGranted()}>
+          <If when={caps().supportsAccessibilityPrompt}>
+            <SetupCard
+              id="onboarding-card-accessibility"
+              icon={axGranted() ? "unlock" : "lock"}
+              iconTone={axGranted() ? "primary" : "secondary"}
+              title="Accessibility (Full Control)"
+              note={
+                axGranted()
+                  ? "Bip has full control for clipboard paste, cleaning mode, media HUD, and ⌘Tab."
+                  : "Needed for clipboard paste, cleaning mode, media HUD, and App Switcher. Choose Override System Protections."
+              }
+              badge={
+                <If
+                  when={axGranted()}
+                  else={<Chip id="onboarding-ax-status" label="Required" tone="muted" />}
+                >
+                  <Chip id="onboarding-ax-status" label="Allowed" icon="check" tone="primary" />
+                </If>
+              }
+            >
+              <If when={!axGranted()}>
                 <Control
-                  id="onboarding-grant-screen"
+                  id="onboarding-grant-ax"
                   label="Grant Access"
-                  press={() => void openProvider("screen-recording")}
+                  press={() => void openProvider("accessibility")}
                 />
-              </If>
-            }
-          />
-
-          <SetupCard
-            id="onboarding-card-audio"
-            icon="volume"
-            iconTone={audioGranted() ? "primary" : "secondary"}
-            title="System Audio Recording"
-            note={audioGranted()
-              ? "Enabled — Volume Mixer can adjust per-app audio levels and boost."
-              : "Optional — scroll down to “System Audio Recording Only” in that pane and enable Bip."}
-            badge={
-              <If
-                when={audioGranted()}
-                else={<Chip id="onboarding-audio-status" label="Optional" tone="muted" />}
-              >
-                <Chip id="onboarding-audio-status" label="Allowed" icon="check" tone="primary" />
-              </If>
-            }
-            trailing={
-              <If when={!audioGranted()}>
                 <Control
-                  id="onboarding-grant-audio"
-                  label="Open Settings"
-                  press={() => {
-                    void openProvider("audio");
-                    scheduleMediaPermissionPoll();
-                  }}
+                  id="onboarding-reveal-bip"
+                  label="Show Bip in Finder"
+                  press={() => void openProvider("reveal-bip")}
                 />
               </If>
-            }
-          />
+            </SetupCard>
+          </If>
+
+          <If when={caps().supportsScreenRecordingPrompt}>
+            <SetupCard
+              id="onboarding-card-screen"
+              icon="eye"
+              iconTone={screenGranted() ? "primary" : "secondary"}
+              title="Screen Recording"
+              note="Optional — enables live window previews in the App Switcher."
+              badge={
+                <If
+                  when={screenGranted()}
+                  else={<Chip id="onboarding-screen-status" label="Optional" tone="muted" />}
+                >
+                  <Chip id="onboarding-screen-status" label="Allowed" icon="check" tone="primary" />
+                </If>
+              }
+              trailing={
+                <If when={!screenGranted()}>
+                  <Control
+                    id="onboarding-grant-screen"
+                    label="Grant Access"
+                    press={() => void openProvider("screen-recording")}
+                  />
+                </If>
+              }
+            />
+          </If>
+
+          <If when={caps().supportsAudioRecordingPrompt}>
+            <SetupCard
+              id="onboarding-card-audio"
+              icon="volume"
+              iconTone={audioGranted() ? "primary" : "secondary"}
+              title="System Audio Recording"
+              note={audioGranted()
+                ? "Enabled — Volume Mixer can adjust per-app audio levels and boost."
+                : "Optional — scroll down to “System Audio Recording Only” in that pane and enable Bip."}
+              badge={
+                <If
+                  when={audioGranted()}
+                  else={<Chip id="onboarding-audio-status" label="Optional" tone="muted" />}
+                >
+                  <Chip id="onboarding-audio-status" label="Allowed" icon="check" tone="primary" />
+                </If>
+              }
+              trailing={
+                <If when={!audioGranted()}>
+                  <Control
+                    id="onboarding-grant-audio"
+                    label="Open Settings"
+                    press={() => {
+                      void openProvider("audio");
+                      scheduleMediaPermissionPoll();
+                    }}
+                  />
+                </If>
+              }
+            />
+          </If>
 
           <SetupCard
             id="onboarding-card-clipboard"
             icon="clipboard"
             iconTone={clipRunning() ? "primary" : "secondary"}
             title="Clipboard History"
-            note={clipAlwaysAllowed()
-              ? "Opt-in local history is active with Always Allow pasteboard access."
-              : "Opt-in local history. Request Pasteboard Access to allow Always Allow in macOS."}
+            note={
+              !caps().supportsPasteboardPermission
+                ? "Opt-in local clipboard history for text, links, colors, images, and files."
+                : clipAlwaysAllowed()
+                  ? "Opt-in local history is active with Always Allow pasteboard access."
+                  : "Opt-in local history. Request Pasteboard Access to allow Always Allow in macOS."
+            }
             badge={
-              <If
-                when={clipAlwaysAllowed()}
-                else={<Chip id="onboarding-clipboard-status" label="Opt-in" tone="muted" />}
-              >
-                <Chip id="onboarding-clipboard-status" label="Always Allow" icon="check" tone="primary" />
+              <If when={caps().supportsPasteboardPermission}>
+                <If
+                  when={clipAlwaysAllowed()}
+                  else={<Chip id="onboarding-clipboard-status" label="Opt-in" tone="muted" />}
+                >
+                  <Chip id="onboarding-clipboard-status" label="Always Allow" icon="check" tone="primary" />
+                </If>
               </If>
             }
             trailing={
@@ -493,7 +516,7 @@ function OnboardingContent() {
                 set={v => void toggleClipboard(v)}
               />
             }
-            children={!clipAlwaysAllowed() ? (
+            children={caps().supportsPasteboardPermission && !clipAlwaysAllowed() ? (
               <Control
                 id="onboarding-clipboard-request"
                 label="Request Pasteboard Access"

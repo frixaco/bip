@@ -1,13 +1,20 @@
 //! Reading the HAL catalog never requests a permission or starts audio I/O.
+#[cfg(target_os = "macos")]
 mod dsp;
+#[cfg(target_os = "macos")]
 mod hal;
 mod headphones;
+#[cfg(target_os = "macos")]
 mod processes;
+#[cfg(target_os = "macos")]
 mod tap;
 
+#[cfg(target_os = "macos")]
 use crate::Mac;
+#[cfg(target_os = "macos")]
 use hal::{Address, DEFAULT, MUTE, SYSTEM, global, input, output};
 pub use headphones::{Endpoint, HeadphoneAudio, Speakers};
+#[cfg(target_os = "macos")]
 use objc2::{available, rc::autoreleasepool};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +75,7 @@ pub trait Audio: Send + Sync + 'static {
     ) -> Result<Box<dyn Stream>, String>;
 }
 
+#[cfg(target_os = "macos")]
 fn device(id: u32) -> Option<Output> {
     if id == 0
         || global(b"livn").read::<u32>(id).ok()? == 0
@@ -100,6 +108,7 @@ fn device(id: u32) -> Option<Output> {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn current(id: u32) -> Result<(), String> {
     if id != 0 && DEFAULT.read::<u32>(SYSTEM)? == id {
         Ok(())
@@ -110,6 +119,7 @@ fn current(id: u32) -> Result<(), String> {
 
 // HAL accepts some writes asynchronously. The bridge takes a fresh snapshot
 // immediately afterwards, so wait for readback rather than echoing the request.
+#[cfg(target_os = "macos")]
 fn confirm(mut observed: impl FnMut() -> bool) -> Result<(), String> {
     use std::time::{Duration, Instant};
     let start = Instant::now();
@@ -135,6 +145,7 @@ fn volume(id: u32) -> Option<(Address, u16)> {
         .max_by_key(|(prop, _)| prop.writable(id))
 }
 
+#[cfg(target_os = "macos")]
 impl Audio for Mac {
     fn outputs(&self) -> Result<Outputs, String> {
         autoreleasepool(|_| {

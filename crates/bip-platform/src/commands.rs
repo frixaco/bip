@@ -1,22 +1,10 @@
-//! macOS command providers. Call these on a worker, not the AppKit thread.
+//! OS command providers. Call these on a worker, not the UI thread.
 mod files;
+#[cfg(target_os = "macos")]
 mod process;
 
-use crate::Mac;
 pub use files::OpenWith;
-use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
-use objc2_foundation::{
-    NSArray, NSBundle, NSFileManager, NSNumber, NSString, NSURL, NSURLVolumeIsEjectableKey,
-    NSVolumeEnumerationOptions, ns_string,
-};
-use std::{
-    fs, io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::Path,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{fs, io, path::Path, time::Duration};
 
 pub const SYSTEM_ACTIONS: &[(&str, &str)] = &[
     ("lock", "Lock Screen"),
@@ -71,6 +59,17 @@ pub trait Commands {
         Err("Program execution unavailable".into())
     }
     fn system_action(&self, id: &str) -> Result<(), String>;
+    /// Default confirmation prompt for destructive system actions, or None when unconfirmed by default.
+    fn system_action_confirm_prompt(&self, id: &str) -> Option<&'static str> {
+        match id {
+            "restart" => Some("Restart this Mac?"),
+            "shut-down" => Some("Shut down this Mac?"),
+            "log-out" => Some("Log out of this Mac?"),
+            "empty-trash" => Some("Permanently delete everything in the Trash?"),
+            "quit-all" => Some("Quit all applications except Finder and bip?"),
+            _ => None,
+        }
+    }
     /// Identify a file or folder without following links anywhere in its path.
     fn trash_identity(&self, path: &Path) -> Result<(u64, u64), String>;
     /// Validate a standalone application and identify it across the confirmation dialog.
@@ -80,7 +79,25 @@ pub trait Commands {
     fn file_action(&self, action: &str, path: &Path) -> Result<(), String>;
 }
 
-impl Commands for Mac {
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{Commands, ExecOutput, ExecSpec, Script, files, process};
+    use crate::Mac;
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
+    use objc2_foundation::{
+        NSArray, NSBundle, NSFileManager, NSNumber, NSString, NSURL, NSURLVolumeIsEjectableKey,
+        NSVolumeEnumerationOptions, ns_string,
+    };
+    use std::{
+        fs, io,
+        os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        path::Path,
+        process::{Command, Stdio},
+        time::Duration,
+    };
+
+    impl Commands for Mac {
     fn warm_env(&self) {
         crate::shell_env::warm();
     }
@@ -462,4 +479,5 @@ fn eject() -> Result<(), String> {
         }
     }
     Ok(())
+}
 }

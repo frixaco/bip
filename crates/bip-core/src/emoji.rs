@@ -154,7 +154,7 @@ pub fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bip_platform::Mac;
+    use bip_platform::Native;
 
     #[test]
     fn keywords_and_pins_survive_reopening_and_do_not_replace_each_other() {
@@ -168,19 +168,19 @@ mod tests {
         }
         // Reopen to verify persistence across process restarts.
         let db = StateDb::open(dir.path()).unwrap();
-        let results = search(&Mac, &db, "animals").unwrap();
+        let results = search(&Native, &db, "animals").unwrap();
         assert_eq!((&*results[0].0.target, &*results[1].0.target), (fox, cat));
         assert_eq!(results[0].0.group, "Pinned");
         assert_eq!(results[0].1.as_deref(), Some("Wälder, woodlands"));
         assert_eq!(results.iter().filter(|r| r.0.target == fox).count(), 1);
         customize(&db, fox, "unpin", "").unwrap();
-        let results = search(&Mac, &db, "WÄLD").unwrap();
+        let results = search(&Native, &db, "WÄLD").unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].0.group, "Emoji");
         assert_eq!(results[0].0.target, fox);
         customize(&db, fox, "keywords", "").unwrap();
-        assert!(search(&Mac, &db, "wäld").unwrap().is_empty());
-        assert_eq!(search(&Mac, &db, "").unwrap()[0].0.target, cat);
+        assert!(search(&Native, &db, "wäld").unwrap().is_empty());
+        assert_eq!(search(&Native, &db, "").unwrap()[0].0.target, cat);
         assert!(customize(&db, fox, "unknown", "").is_err());
         assert!(customize(&db, "unknown", "pin", "").is_err());
     }
@@ -197,9 +197,9 @@ mod tests {
             ("🫖", "🫖"),
             ("flAgS", "🇿🇦"),
         ] {
-            let rows = search(&Mac, &db, query).unwrap();
+            let rows = search(&Native, &db, query).unwrap();
             assert!(rows.iter().any(|r| r.0.target == symbol), "{query}");
         }
-        assert!(!search(&Mac, &db, "   ").unwrap().is_empty());
+        assert!(!search(&Native, &db, "   ").unwrap().is_empty());
     }
 }

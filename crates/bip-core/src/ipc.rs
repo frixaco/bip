@@ -4,12 +4,11 @@
 //! and switches the connection to push {"event":...} lines until disconnect.
 use crate::api::Event;
 pub use bip_platform::processes::SocketServer;
-use bip_platform::processes::{LocalSocket, Processes};
+use bip_platform::processes::{LocalSocket, LocalStream, Processes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
-    os::unix::net::UnixStream,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -197,34 +196,12 @@ impl Drop for ServerGuard {
     }
 }
 
-fn peer_closed(stream: &mut UnixStream) -> bool {
-    if stream.set_nonblocking(true).is_err() {
-        return true;
-    }
-    let mut buf = [0u8; 256];
-    let mut closed = false;
-    for _ in 0..64 {
-        match stream.read(&mut buf) {
-            Ok(0) => {
-                closed = true;
-                break;
-            }
-            Ok(_) => continue,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-            Err(_) => {
-                closed = true;
-                break;
-            }
-        }
-    }
-    if stream.set_nonblocking(false).is_err() {
-        return true;
-    }
-    closed
+fn peer_closed(stream: &mut LocalStream) -> bool {
+    stream.peer_closed()
 }
 
 fn session(
-    stream: UnixStream,
+    stream: LocalStream,
     dispatch: Arc<dyn Fn(Value) -> Result<Value, String> + Send + Sync>,
     events: Option<EventHub>,
     stopped: Arc<AtomicBool>,
@@ -372,7 +349,7 @@ pub fn serve_with_events(
 fn connect_handshake(
     platform: &impl LocalSocket,
     data: &Path,
-) -> Result<BufReader<UnixStream>, String> {
+) -> Result<BufReader<LocalStream>, String> {
     let stream = platform.connect(data).map_err(|e| match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => "Bip is not running".to_string(),
         _ => e.to_string(),
@@ -582,22 +559,27 @@ pub fn servers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bip_platform::{Mac, processes::Process};
+    use bip_platform::processes::Process;
+    #[cfg(unix)]
+    use bip_platform::Native;
+    #[cfg(unix)]
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
     };
+    #[cfg(unix)]
     use tempfile::tempdir;
 
+    #[cfg(unix)]
     #[test]
     fn private_versioned_socket_and_kernel_errors() {
         let temp = tempdir().unwrap();
         let data = temp.path();
         let path = data.join("run/bip.sock");
         let cmd = json!({"method":"run", "id":"demo", "args":["a\nb"]});
-        assert_eq!(call(&Mac, data, &cmd).unwrap_err(), "Bip is not running");
+        assert_eq!(call(&Native, data, &cmd).unwrap_err(), "Bip is not running");
         let (tx, rx) = std::sync::mpsc::channel();
-        let server = serve(&Mac, data, move |req| {
+        let server = serve(&Native, data, move |req| {
             tx.send(req.clone()).unwrap();
             if req["method"] == "run" {
                 Ok(req["args"].clone())
@@ -611,30 +593,31 @@ mod tests {
             data.join("run").metadata().unwrap().permissions().mode() & 0o777,
             0o700
         );
-        assert!(serve(&Mac, data, Ok).is_err());
-        let mut wrong = BufReader::new(Mac.connect(data).unwrap());
+        assert!(serve(&Native, data, Ok).is_err());
+        let mut wrong = BufReader::new(Native.connect(data).unwrap());
         write(wrong.get_mut(), &json!({"version":VERSION + 1})).unwrap();
         assert_eq!(read(&mut wrong).unwrap()["error"], MISMATCH);
-        assert_eq!(call(&Mac, data, &cmd).unwrap(), cmd["args"]);
+        assert_eq!(call(&Native, data, &cmd).unwrap(), cmd["args"]);
         assert_eq!(rx.try_recv().unwrap(), cmd);
         assert_eq!(
-            call(&Mac, data, &json!({"method":"unknown"})).unwrap_err(),
+            call(&Native, data, &json!({"method":"unknown"})).unwrap_err(),
             "Unknown method"
         );
         drop(server);
         assert!(!path.exists());
-        assert!(serve(&Mac, data, Ok).is_ok());
+        assert!(serve(&Native, data, Ok).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_non_private_or_substituted_paths() {
         let data = tempdir().unwrap();
         let dir = data.path().join("run");
         fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(serve(&Mac, data.path(), Ok).is_err());
+        assert!(serve(&Native, data.path(), Ok).is_err());
         assert_eq!(
-            Mac.connect(data.path()).unwrap_err().kind(),
+            Native.connect(data.path()).unwrap_err().kind(),
             ErrorKind::PermissionDenied
         );
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
@@ -642,7 +625,7 @@ mod tests {
         fs::write(&file, b"keep").unwrap();
         let socket = dir.join("bip.sock");
         symlink(&file, &socket).unwrap();
-        assert!(serve(&Mac, data.path(), Ok).is_err());
+        assert!(serve(&Native, data.path(), Ok).is_err());
         assert!(socket.is_symlink());
         assert_eq!(fs::read(file).unwrap(), b"keep");
     }
@@ -713,6 +696,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn wait_for_subscribers(hub: &EventHub, expected: usize) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while hub.subscriber_count() != expected {
@@ -725,13 +709,14 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn event_subscriptions_fanout_and_allow_concurrent_rpc() {
         let temp = tempdir().unwrap();
         let data = temp.path().to_path_buf();
         let hub = EventHub::new();
         let server = serve_with_events(
-            &Mac,
+            &Native,
             &data,
             |req| {
                 if req["method"] == "ping" {
@@ -749,7 +734,7 @@ mod tests {
             let dir = data.clone();
             handles.push(thread::spawn(move || {
                 let mut seen = Vec::new();
-                subscribe(&Mac, &dir, |event| {
+                subscribe(&Native, &dir, |event| {
                     seen.push(event);
                     seen.len() < 3
                 })
@@ -760,7 +745,7 @@ mod tests {
         wait_for_subscribers(&hub, 3);
 
         // Normal RPC works concurrently while subscribers are active.
-        assert_eq!(call(&Mac, &data, &json!({"method":"ping"})).unwrap(), json!("pong"));
+        assert_eq!(call(&Native, &data, &json!({"method":"ping"})).unwrap(), json!("pong"));
 
         hub.publish(&Event::Apps);
         hub.publish(&Event::Reload {
@@ -784,15 +769,16 @@ mod tests {
         drop(server);
     }
 
+    #[cfg(unix)]
     #[test]
     fn slow_and_disconnected_subscribers_never_block_publishers() {
         let temp = tempdir().unwrap();
         let data = temp.path().to_path_buf();
         let hub = EventHub::new();
-        let server = serve_with_events(&Mac, &data, |_| Ok(Value::Null), hub.clone()).unwrap();
+        let server = serve_with_events(&Native, &data, |_| Ok(Value::Null), hub.clone()).unwrap();
 
         // Connect a raw subscriber that acknowledges subscription but never reads events.
-        let mut slow = BufReader::new(Mac.connect(&data).unwrap());
+        let mut slow = BufReader::new(Native.connect(&data).unwrap());
         let hello = json!({"version":VERSION});
         write(slow.get_mut(), &hello).unwrap();
         assert_eq!(read(&mut slow).unwrap(), hello);
@@ -807,7 +793,7 @@ mod tests {
         let dir = data.clone();
         let healthy = thread::spawn(move || {
             let mut count = 0usize;
-            subscribe(&Mac, &dir, |_| {
+            subscribe(&Native, &dir, |_| {
                 count += 1;
                 count < 2
             })
@@ -837,17 +823,18 @@ mod tests {
         drop(server);
     }
 
+    #[cfg(unix)]
     #[test]
     fn server_stop_closes_active_subscribers_cleanly() {
         let temp = tempdir().unwrap();
         let data = temp.path().to_path_buf();
         let hub = EventHub::new();
-        let server = serve_with_events(&Mac, &data, |_| Ok(Value::Null), hub.clone()).unwrap();
+        let server = serve_with_events(&Native, &data, |_| Ok(Value::Null), hub.clone()).unwrap();
 
         let dir = data.clone();
         let sub = thread::spawn(move || {
             let mut seen = Vec::new();
-            let result = subscribe(&Mac, &dir, |event| {
+            let result = subscribe(&Native, &dir, |event| {
                 seen.push(event);
                 true
             });
@@ -866,28 +853,30 @@ mod tests {
         assert_eq!(hub.subscriber_count(), 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn subscribe_rejects_unavailable_hub_and_unknown_fields() {
         let temp = tempdir().unwrap();
         let data = temp.path();
-        let _server = serve(&Mac, data, |_| Ok(Value::Null)).unwrap();
+        let _server = serve(&Native, data, |_| Ok(Value::Null)).unwrap();
         assert_eq!(
-            subscribe(&Mac, data, |_| true).unwrap_err(),
+            subscribe(&Native, data, |_| true).unwrap_err(),
             "Event subscriptions unavailable"
         );
         assert_eq!(
-            call(&Mac, data, &json!({"method":"events.subscribe","extra":1})).unwrap_err(),
+            call(&Native, data, &json!({"method":"events.subscribe","extra":1})).unwrap_err(),
             "Unexpected field in events.subscribe"
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn abrupt_eof_with_trailing_bytes_and_oversized_messages() {
         let temp = tempdir().unwrap();
         let data = temp.path().to_path_buf();
         let hub = EventHub::new();
         let server = serve_with_events(
-            &Mac,
+            &Native,
             &data,
             |req| {
                 if req["method"] == "ping" {
@@ -902,7 +891,7 @@ mod tests {
 
         // Client subscribes, sends trailing bytes, and abruptly closes without reading.
         {
-            let mut raw = BufReader::new(Mac.connect(&data).unwrap());
+            let mut raw = BufReader::new(Native.connect(&data).unwrap());
             let hello = json!({"version":VERSION});
             write(raw.get_mut(), &hello).unwrap();
             assert_eq!(read(&mut raw).unwrap(), hello);
@@ -924,9 +913,9 @@ mod tests {
 
         // Oversized message (> 1 MiB) is rejected by client helper AND by raw server read.
         let huge = json!({"method": "ping", "pad": "x".repeat(LIMIT + 64)});
-        assert!(call(&Mac, &data, &huge).unwrap_err().contains("1 MiB"));
+        assert!(call(&Native, &data, &huge).unwrap_err().contains("1 MiB"));
 
-        let mut raw = BufReader::new(Mac.connect(&data).unwrap());
+        let mut raw = BufReader::new(Native.connect(&data).unwrap());
         let hello = json!({"version":VERSION});
         write(raw.get_mut(), &hello).unwrap();
         assert_eq!(read(&mut raw).unwrap(), hello);
@@ -942,19 +931,20 @@ mod tests {
 
         // Server stays healthy for subsequent RPCs.
         assert_eq!(
-            call(&Mac, &data, &json!({"method":"ping"})).unwrap(),
+            call(&Native, &data, &json!({"method":"ping"})).unwrap(),
             json!("pong")
         );
         drop(server);
     }
 
+    #[cfg(unix)]
     #[test]
     fn concurrent_subscribers_and_rpc_stress() {
         let temp = tempdir().unwrap();
         let data = temp.path().to_path_buf();
         let hub = EventHub::new();
         let server = serve_with_events(
-            &Mac,
+            &Native,
             &data,
             |req| Ok(req["n"].clone()),
             hub.clone(),
@@ -966,7 +956,7 @@ mod tests {
             let dir = data.clone();
             subs.push(thread::spawn(move || {
                 let mut count = 0usize;
-                subscribe(&Mac, &dir, |_| {
+                subscribe(&Native, &dir, |_| {
                     count += 1;
                     count < 5
                 })
@@ -981,7 +971,7 @@ mod tests {
             let dir = data.clone();
             rpcs.push(thread::spawn(move || {
                 assert_eq!(
-                    call(&Mac, &dir, &json!({"method":"echo","n":i})).unwrap(),
+                    call(&Native, &dir, &json!({"method":"echo","n":i})).unwrap(),
                     json!(i)
                 );
             }));

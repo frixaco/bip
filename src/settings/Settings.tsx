@@ -2,7 +2,7 @@ import { Scroll, Storage, Text, View, effect, keymap, signal, type ScrollRef } f
 import { Button, Input } from "nsh/base";
 import { Window, displays } from "nsh/desktop";
 import { Bip } from "bip-native";
-import { message, profile, refresh, section, type DisplayLike } from "../state/profile";
+import { capabilities, configPathFor, message, profile, refresh, section, type DisplayLike } from "../state/profile";
 import { Surface } from "../ui";
 import { ConfigGear, Control } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
@@ -108,10 +108,20 @@ export function Settings() {
   let pane: ScrollRef | undefined;
   effect(() => { if (section()) pane?.scrollTo({ y: 0, animated: false }); });
 
+  const supportedSections = () => {
+    const caps = capabilities();
+    return SECTIONS.filter(item => {
+      if (item.id === "switcher" && !caps.supportsSwitcher) return false;
+      if (item.id === "permissions" && !caps.supportsPermissionsPane) return false;
+      return true;
+    });
+  };
+
   const matchSections = (raw: string) => {
+    const base = supportedSections();
     const q = raw.trim().toLowerCase();
-    if (!q) return SECTIONS;
-    return SECTIONS.filter(item => item.label.toLowerCase().includes(q) || item.keywords.includes(q));
+    if (!q) return base;
+    return base.filter(item => item.label.toLowerCase().includes(q) || item.keywords.includes(q));
   };
 
   const visibleSections = () => matchSections(filter());
@@ -199,7 +209,7 @@ export function Settings() {
               <If when={section() !== "widgets" && section() !== "extensions" && section() !== "hotkeys"}>
                 <ConfigGear
                   id="settings-config-gear"
-                  path="~/.config/bip/config.toml"
+                  path={configPathFor("config.toml")}
                   press={() => open("settings")}
                 />
               </If>

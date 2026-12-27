@@ -1,15 +1,4 @@
 //! Filtering only: neither text nor raw key codes cross the platform boundary.
-use crate::{Accessibility, Mac};
-use block2::RcBlock;
-use objc2::{MainThreadMarker, rc::autoreleasepool};
-use objc2_foundation::{NSOperationQueue, ns_string};
-use std::{
-    cell::Cell,
-    ffi::c_void,
-    ptr,
-    sync::mpsc,
-    time::{Duration, Instant},
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
@@ -25,6 +14,21 @@ pub trait InputGuard: Send + 'static {
     /// without input, and remove the filter before returning on false or error.
     fn run(self, notify: &mut dyn FnMut(Input) -> bool) -> Result<(), String>;
 }
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{Input, InputGuard};
+    use crate::{Accessibility, Mac};
+    use block2::RcBlock;
+    use objc2::{MainThreadMarker, rc::autoreleasepool};
+    use objc2_foundation::{NSOperationQueue, ns_string};
+    use std::{
+        cell::Cell,
+        ffi::c_void,
+        ptr,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
 
 type Ref = *const c_void;
 type Event = *mut c_void;
@@ -267,4 +271,5 @@ mod tests {
             assert_eq!(classify(kind, 0, false), None);
         }
     }
+}
 }

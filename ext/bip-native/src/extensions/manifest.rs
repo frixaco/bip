@@ -6,7 +6,7 @@ use super::{
     ExtensionWidgetInfo, modules, runtime, status,
 };
 use bip_core::{extensions::Access, store::StateDb};
-use bip_platform::{commands::Commands, secrets::Secrets};
+use bip_platform::{Desktop, Native, commands::Commands, secrets::Secrets};
 use cap_std::{ambient_authority, fs::Dir};
 use nsh_core::{JsonValue, access::HostPattern};
 use serde::Deserialize;
@@ -328,25 +328,24 @@ fn parse_manifest(expected_name: Option<&str>, source: &str) -> Result<Manifest,
 }
 
 pub(super) fn root() -> Result<PathBuf, String> {
-    std::env::var_os("BIP_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".config/bip")))
-        .map(|config| config.join("extensions"))
-        .ok_or_else(|| "Config folder unavailable".into())
+    Native.config_dir().map(|config| config.join("extensions"))
 }
 
 pub(super) fn bundled_root_from_exe(exe: &Path) -> Option<PathBuf> {
-    let macos = exe.parent()?;
-    if macos.file_name()? != "MacOS" {
-        return None;
+    let dir = exe.parent()?;
+    if dir.file_name().is_some_and(|n| n == "MacOS")
+        && let Some(contents) = dir.parent()
+        && contents.file_name().is_some_and(|n| n == "Contents")
+    {
+        let mac_dir = contents.join("Resources").join("Extensions");
+        return mac_dir.is_dir().then_some(mac_dir);
     }
-    let contents = macos.parent()?;
-    if contents.file_name()? != "Contents" {
-        return None;
+    for candidate in [dir.join("Extensions"), dir.join("resources").join("Extensions")] {
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
     }
-    let dir = contents.join("Resources").join("Extensions");
-    dir.is_dir().then_some(dir)
+    None
 }
 
 pub fn bundled_root() -> Option<PathBuf> {

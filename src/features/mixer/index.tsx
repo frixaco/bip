@@ -2,7 +2,7 @@ import { List, Text, View, batch, cleanup, computed, effect, keymap, signal, unt
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import type { AudioAction as Action, AudioApp, AudioDraft as Draft, AudioSnapshot } from "../../state/audio";
-import { profile } from "../../state/profile";
+import { capabilities, profile } from "../../state/profile";
 import {
   BackButton,
   Control,
@@ -62,7 +62,8 @@ function LevelRow(p: {
   const key = () => p.master ? `output-${p.id}` : `app-${p.id}`;
   const editing = () => p.draft?.key === key();
   const value = () => editing() ? p.draft!.value : p.volume;
-  const iconState = () => speakerIcon(p.muted, value(), !p.master);
+  const maxVolume = () => (p.master ? 100 : capabilities().audioMaxVolume);
+  const iconState = () => speakerIcon(p.muted, value(), !p.master && maxVolume() > 100);
   const toggleLabel = () => `${p.muted ? "Unmute" : "Mute"} ${p.name}`;
 
   return (
@@ -106,7 +107,7 @@ function LevelRow(p: {
           label={`${p.name} volume`}
           value={value() ?? 0}
           min={0}
-          max={p.master ? 100 : 200}
+          max={maxVolume()}
           step={1}
           muted={!!p.muted}
           disabled={!p.canAdjust || (p.busy && !editing())}
@@ -350,7 +351,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
               />
             </View>
 
-            <If when={state().apps.some(app => !app.excluded)}>
+            <If when={capabilities().audioMaxVolume > 100 && state().apps.some(app => !app.excluded)}>
               <View testID="mixer-scale" class="px-3.5 border border-transparent flex-row items-center gap-3">
                 <View class="size-7" />
                 <View class="w-32" />

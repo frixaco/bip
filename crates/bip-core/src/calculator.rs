@@ -293,7 +293,7 @@ fn save(data: &Path, name: &str, value: &impl Serialize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bip_platform::Mac;
+    use bip_platform::Native;
     use chrono::Duration as ChronoDuration;
     use std::cell::RefCell;
 
@@ -564,15 +564,15 @@ mod tests {
     fn public_rates() {
         let dir = tempfile::tempdir().unwrap();
         let table = CalculatorService::default()
-            .rates(&Mac, dir.path(), false)
+            .rates(&Native, dir.path(), false)
             .unwrap();
         for code in ["EUR", "KZT", "RUB", "UZS", "BTC", "ETH"] {
             assert!(table[code] > 0.);
         }
         let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
-        let mirror = crypto(&Mac, today, true, None).unwrap().unwrap_or_else(|| {
-            assert!(crypto(&Mac, today, false, None).unwrap().is_none());
-            crypto(&Mac, today.pred_opt().unwrap(), true, None)
+        let mirror = crypto(&Native, today, true, None).unwrap().unwrap_or_else(|| {
+            assert!(crypto(&Native, today, false, None).unwrap().is_none());
+            crypto(&Native, today.pred_opt().unwrap(), true, None)
                 .unwrap()
                 .unwrap()
         });

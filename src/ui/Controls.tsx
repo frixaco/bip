@@ -1,5 +1,6 @@
 import { Text, View, signal, type InputRef, type JSX } from "nsh";
 import { Button, Dialog, Input, Popover, Select, Slider, Switch, Tooltip, type SelectItem } from "nsh/base";
+import { capabilities } from "../state/profile";
 import { frosted } from "./glass";
 import { Icon, type IconName, type IconTone } from "./Icons";
 import {
@@ -452,13 +453,26 @@ export const DEFAULT_SHORTCUTS: readonly ShortcutHint[] = [
   { label: "Close / Back", keys: "Esc" },
 ] as const;
 
+export function formatShortcutHint(keys: string): string {
+  if (capabilities().modifierStyle === "mac") return keys;
+  return keys
+    .replace(/⇧/g, "Shift+")
+    .replace(/⌥/g, "Alt+")
+    .replace(/⌃/g, "Ctrl+")
+    .replace(/⌘/g, "Ctrl+");
+}
+
 export function ShortcutsPopover(p: {
   id?: string;
   title?: string;
   shortcuts?: readonly ShortcutHint[];
   close?: () => void;
 }) {
-  const list = () => p.shortcuts ?? DEFAULT_SHORTCUTS;
+  const list = () => {
+    const raw = p.shortcuts ?? DEFAULT_SHORTCUTS;
+    if (capabilities().supportsQuickLook) return raw;
+    return raw.filter(item => item.label !== "Quick Look");
+  };
   return (
     <View testID={p.id ?? "shortcuts-popover"} class="gap-2">
       <View class="flex-row items-center justify-between gap-2">
@@ -474,7 +488,7 @@ export function ShortcutsPopover(p: {
             <View class="flex-row items-center justify-between gap-3">
               <Text class="text-[12px] text-secondary-foreground">{item().label}</Text>
               <View class="px-1.5 py-0.5 rounded-[5px] bg-keycap border border-divider">
-                <Text class="text-[11px] font-medium text-foreground">{item().keys}</Text>
+                <Text class="text-[11px] font-medium text-foreground">{formatShortcutHint(item().keys)}</Text>
               </View>
             </View>
           )}

@@ -4,14 +4,8 @@ pub mod drag;
 mod keys;
 mod sound;
 
-use crate::Mac;
-use block2::RcBlock;
 pub use keys::MediaKeys;
 pub use sound::Agents;
-use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
-use objc2_foundation::NSOperationQueue;
-use std::{ffi::c_void, path::Path, time::Instant};
 
 pub trait IslandDisplay {
     /// Background hosts must leave the user's keyboard alone.
@@ -20,26 +14,39 @@ pub trait IslandDisplay {
     fn feedback(&self, opening: bool);
 }
 
-type Ref = *const c_void;
+#[cfg(target_os = "macos")]
+use mac::{CFRelease, Ref};
 
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGWindowListCopyWindowInfo(options: u32, relative_to: u32) -> Ref;
-    fn CGRectMakeWithDictionaryRepresentation(dict: Ref, rect: *mut Rect) -> bool;
-    static kCGWindowBounds: Ref;
-    static kCGWindowOwnerPID: Ref;
-    static kCGWindowLayer: Ref;
-    static kCGWindowAlpha: Ref;
-}
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::IslandDisplay;
+    use crate::Mac;
+    use block2::RcBlock;
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
+    use objc2_foundation::NSOperationQueue;
+    use std::{ffi::c_void, path::Path, time::Instant};
 
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFArrayGetCount(array: Ref) -> isize;
-    fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
-    fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
-    fn CFNumberGetValue(number: Ref, ty: isize, out: *mut c_void) -> u8;
-    fn CFRelease(value: Ref);
-}
+    pub(super) type Ref = *const c_void;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGWindowListCopyWindowInfo(options: u32, relative_to: u32) -> Ref;
+        fn CGRectMakeWithDictionaryRepresentation(dict: Ref, rect: *mut Rect) -> bool;
+        static kCGWindowBounds: Ref;
+        static kCGWindowOwnerPID: Ref;
+        static kCGWindowLayer: Ref;
+        static kCGWindowAlpha: Ref;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFArrayGetCount(array: Ref) -> isize;
+        fn CFArrayGetValueAtIndex(array: Ref, index: isize) -> Ref;
+        fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
+        fn CFNumberGetValue(number: Ref, ty: isize, out: *mut c_void) -> u8;
+        pub(super) fn CFRelease(value: Ref);
+    }
 
 #[repr(C)]
 #[derive(Default)]
@@ -153,4 +160,5 @@ mod tests {
         window.height -= 24.0;
         assert!(!window.fills(display));
     }
+}
 }
