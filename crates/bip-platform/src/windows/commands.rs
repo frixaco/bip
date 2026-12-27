@@ -274,15 +274,31 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         }
     };
 
-    if let Some(input) = spec.stdin
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        let _ = stdin.write_all(input);
-    }
+    let (stdin_done_tx, stdin_done_rx) = if spec.until_stdout.is_some() {
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    let t_in = if let (Some(input), Some(mut stdin)) = (spec.stdin, child.stdin.take()) {
+        let bytes = input.to_vec();
+        Some(thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+            let _ = stdin.flush();
+            // Keep stdin open while waiting for an interactive server response (e.g. `codex app-server`);
+            // closing stdin immediately sends EOF and makes JSON-RPC servers exit before replying.
+            if let Some(rx) = stdin_done_rx {
+                let _ = rx.recv();
+            }
+        }))
+    } else {
+        drop(stdin_done_rx);
+        None
+    };
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let needle = spec.until_stdout.map(str::to_owned);
+    let needle = spec.until_stdout.filter(|m| !m.is_empty()).map(str::to_owned);
     let (found_tx, found_rx) = mpsc::sync_channel::<()>(1);
 
     let t_out = thread::spawn(move || {
@@ -297,7 +313,8 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
                     collected.extend_from_slice(&buf[..n]);
                 }
                 if let Some(ref marker) = needle
-                    && String::from_utf8_lossy(&collected).contains(marker.as_str())
+                    && let Some(last_nl) = collected.iter().rposition(|&b| b == b'\n')
+                    && String::from_utf8_lossy(&collected[..=last_nl]).contains(marker.as_str())
                 {
                     let _ = found_tx.try_send(());
                     break;
@@ -328,22 +345,31 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
     loop {
         if found_rx.try_recv().is_ok() {
             early_matched = true;
+            drop(stdin_done_tx);
             let _ = child.kill();
             let _ = child.wait();
             break;
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            drop(stdin_done_tx);
             status_code = status.code().unwrap_or(1);
             break;
         }
         if Instant::now() >= deadline {
+            drop(stdin_done_tx);
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(handle) = t_in {
+                let _ = handle.join();
+            }
             return Err("Command timed out".into());
         }
         thread::sleep(Duration::from_millis(15));
     }
 
+    if let Some(handle) = t_in {
+        let _ = handle.join();
+    }
     let stdout = t_out.join().unwrap_or_default();
     let stderr = t_err.join().unwrap_or_default();
     Ok(ExecOutput {
@@ -773,6 +799,42 @@ mod tests {
         .unwrap();
         assert_eq!(res.status, 0);
         assert_eq!(res.stdout.trim(), "hello-bip");
+
+        // Interactive server pattern: reads stdin, emits a newline-terminated marker line,
+        // then stays alive (like `codex app-server`); `exec_program` must return early on the
+        // complete line instead of timing out after 5s.
+        let dir = tempfile::tempdir().unwrap();
+        let script_path = dir.path().join("mock-rpc.cmd");
+        fs::write(
+            &script_path,
+            concat!(
+                "@echo off\r\n",
+                "set /p line=\r\n",
+                "echo {\"id\":1,\"result\":{\"rateLimits\":{\"ok\":true},\"echo\":\"%line%\"}}\r\n",
+                "ping -n 30 127.0.0.1 >nul\r\n",
+            ),
+        )
+        .unwrap();
+        let rpc = exec_program(ExecSpec {
+            program: "cmd.exe",
+            args: &[
+                "/D".into(),
+                "/C".into(),
+                script_path.to_string_lossy().into_owned(),
+            ],
+            env: &serde_json::json!({}),
+            stdin: Some(b"ping-codex\r\n"),
+            until_stdout: Some("\"rateLimits\""),
+            inherit_permissions: false,
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap();
+        assert_eq!(rpc.status, 0);
+        assert!(
+            rpc.stdout.contains("\"rateLimits\":{\"ok\":true}") && rpc.stdout.contains("ping-codex"),
+            "unexpected stdout: {:?}",
+            rpc.stdout
+        );
     }
 
     #[test]
