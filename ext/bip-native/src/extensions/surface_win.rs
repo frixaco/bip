@@ -11,10 +11,10 @@ use nsh_platform_windows::{
     windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_BORDER,
-            WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE,
-            WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
+            DestroyWindow, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, IsWindow, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+            WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+            WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
         },
     },
 };
@@ -221,9 +221,16 @@ impl Drop for Surface {
     fn drop(&mut self) {
         self.stop_view();
         if let Some(view) = self.view.take() {
+            let hwnd = view.hwnd();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 drop(view);
             }));
+            // Destroy the adopted child HWND so unmounted surfaces never leak hidden child windows.
+            unsafe {
+                if IsWindow(Some(hwnd)).as_bool() {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
         }
     }
 }

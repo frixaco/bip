@@ -266,7 +266,7 @@ export function Widgets(p: {
             return <View style={{ flex: card().span }} testID={`widget-${card().id}`}
               accessibilityState={{ selected: p.selected === card().index }}
               class={`min-w-0 overflow-hidden ${cardSurface} ${isAwakeActive() ? "border-primary-border" : ""} selected:bg-accent selected:border-primary`}>
-              <If when={p.visible && card().id === powerId}>
+              <If when={card().id === powerId}>
                 <KeepAwake
                   compact={card().span < 4}
                   toggle={() => { p.select(card().index); void open(powerId); }}
@@ -282,7 +282,7 @@ export function Widgets(p: {
                 <Player track={track()} status={status()} checking={checking()} toggling={toggling()}
                   press={action => { p.select(card().index); void press(action); }} />
               </If>
-              <If when={p.visible && card().id !== playerId && card().id !== powerId}>
+              <If when={card().id !== playerId && card().id !== powerId}>
                 <ExtensionSurface command={`launcher:${card().id}`} activation={activations()[card().index] ?? 0} class="flex-1" />
               </If>
             </View>;
