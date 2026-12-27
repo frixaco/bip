@@ -9,7 +9,7 @@ import {
   runningVersionLabel,
   updateStatus,
 } from "../state/updates";
-import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
+import { Choices, Control, Field, Option, Toggle, formatShortcutHint } from "../ui/Controls";
 import { cardSurface } from "../ui/tokens";
 import { ToggleOnboarding } from "./Bindings";
 
@@ -43,12 +43,10 @@ export function General() {
     loginStatus() === "Enabled" || loginStatus() === "RequiresApproval";
   const loginNote = () => {
     if (loginStatus() === "RequiresApproval") {
-      return "Allow Bip in System Settings → Login Items.";
+      return `Allow Bip in ${capabilities().settingsAppName} → Login Items.`;
     }
     if (loginUnavailable()) {
-      return capabilities().supportsPackageContents
-        ? "Install Bip.app in ~/Applications to start at login."
-        : "Start at login is unavailable in isolated development profiles.";
+      return "Install Bip to start at login.";
     }
     return "Restart after a crash. Turning this off may quit Bip.";
   };
@@ -172,9 +170,7 @@ export function General() {
         <View class={`${cardSurface} px-4 py-1`}>
           <Option
             title="Pause on headphone disconnect"
-            note={capabilities().supportsIsland
-              ? "Mute speakers until playback stops. Quit Vorssaint first."
-              : "Mute speakers until playback stops."}
+            note="Mute speakers until playback stops."
             configPath={overridePath("audio.pause_on_disconnect")}
           >
             <Toggle
@@ -240,7 +236,8 @@ export function General() {
 }
 
 // Compare equivalent separators and dot components without rewriting the user's paths.
-const folderKey = (path: string) => path.replace(/\/+/g, "/").replace(/\/\.(?=\/|$)/g, "").replace(/\/$/, "");
+const folderKey = (path: string) =>
+  path.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/\.(?=\/|$)/g, "").replace(/\/$/, "");
 
 export function Files() {
   const path = signal("");
@@ -306,10 +303,10 @@ export function Files() {
       </View>
 
       <View class={`${cardSurface} px-4 py-1`}>
-        <Option title="Return key" note="⌘Return does the other action." configPath={overridePath("files.enter")}>
+        <Option title="Return key" note={`${formatShortcutHint("⌘Return")} does the other action.`} configPath={overridePath("files.enter")}>
           <Choices
             id="enter"
-            options={{ reveal: "Show in Finder", open: "Open" }}
+            options={{ reveal: `Show in ${capabilities().fileManagerName}`, open: "Open" }}
             value={values()?.files?.enter ?? "reveal"}
             set={v => save("files", "enter", v)}
           />
@@ -346,7 +343,7 @@ export function ClipboardSettings() {
         >
           <Toggle label="Capture clipboard history" id="capture" checked={!!status()?.running} set={toggle} />
         </Option>
-        <Option title="Storage" note="History is unencrypted on this Mac." last>
+        <Option title="Storage" note="History is stored locally and unencrypted." last>
           <Text class="text-[13px] tabular-nums text-foreground">{Math.ceil((status()?.bytes ?? 0) / 1024)} KB</Text>
         </Option>
       </View>

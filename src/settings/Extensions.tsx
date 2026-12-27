@@ -78,9 +78,7 @@ function formatVersion(version?: string | null): string {
 }
 
 function availableDescription(row: GuestExtension): string {
-  if (row.name === "amp") {
-    return capabilities().supportsIsland ? "Agent threads for palette & island" : "Agent threads for palette";
-  }
+  if (row.name === "amp") return "Agent threads";
   return conciseMeta(row);
 }
 

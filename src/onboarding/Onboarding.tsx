@@ -141,10 +141,10 @@ function OnboardingContent() {
     loginStatus() === "Enabled" || loginStatus() === "RequiresApproval";
   const loginNote = () => {
     if (loginStatus() === "RequiresApproval") {
-      return "Allow Bip in System Settings → Login Items.";
+      return `Allow Bip in ${capabilities().settingsAppName} → Login Items.`;
     }
     if (loginUnavailable()) {
-      return "Install Bip.app in ~/Applications to start at login.";
+      return "Install Bip to start at login.";
     }
     return "Launch Bip automatically at login and recover after crashes.";
   };
@@ -317,9 +317,7 @@ function OnboardingContent() {
               Welcome to Bip
             </Text>
             <Text class="text-[12px] text-secondary-foreground">
-              {caps().supportsPermissionsPane
-                ? "Set your shortcut and permissions so Bip can work across macOS."
-                : "Set your global shortcut, clipboard history, and startup preferences."}
+              Set your shortcut, preferences, and system access.
             </Text>
           </View>
         </View>

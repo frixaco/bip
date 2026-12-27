@@ -298,7 +298,7 @@ test("Start at login toggle is always visible across Enabled, Disabled, Requires
     { status: "Enabled", checked: "true", disabled: false, note: "Restart after a crash. Turning this off may quit Bip." },
     { status: "Disabled", checked: "false", disabled: false, note: "Restart after a crash. Turning this off may quit Bip." },
     { status: "RequiresApproval", checked: "true", disabled: false, note: "Allow Bip in System Settings → Login Items." },
-    { status: "Unavailable", checked: "false", disabled: true, note: "Install Bip.app in ~/Applications to start at login." },
+    { status: "Unavailable", checked: "false", disabled: true, note: "Install Bip to start at login." },
   ] as const;
 
   for (const c of cases) {

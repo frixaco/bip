@@ -288,7 +288,7 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
         <View desktop={{ windowDrag: false }}>
           <BackButton id="emoji-back" back={p.back} />
         </View>
-        <Icon name="search" size={15} tone="muted" />
+        <Icon name="search" size={16} tone="muted" />
         <Input
           ref={ref => { field = ref; }}
           testID="emoji"

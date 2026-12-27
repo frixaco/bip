@@ -465,11 +465,11 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       const file = row.kind === "image" || row.files.length === 1;
       if (!row.missing && (file || row.kind === "link")) items.push({ id: "open", label: "Open", shortcut: "mod+o" });
       if (!row.missing && file) {
-        items.push(
-          { id: "reveal", label: "Show in Finder", shortcut: "shift+mod+o" },
-          { id: "quick-look", label: "Quick Look", shortcut: "mod+y" },
-          { id: "share", label: "Share…" },
-        );
+        items.push({ id: "reveal", label: `Show in ${capabilities().fileManagerName}`, shortcut: "shift+mod+o" });
+        if (capabilities().supportsQuickLook) {
+          items.push({ id: "quick-look", label: "Quick Look", shortcut: "mod+y" });
+        }
+        items.push({ id: "share", label: "Share…" });
       }
       items.push({ id: "rename", label: "Rename…", shortcut: "mod+e" });
       items.push({ id: row.pinned ? "unpin" : "pin", label: row.pinned ? "Unpin" : "Pin", shortcut: "mod+." });
@@ -698,13 +698,13 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             listStyle={p.selectLens ? { marginTop: LENS_HEIGHT } : undefined}
             searchPrefix={
               p.selectLens ? (
-                <Icon testID="history-search-icon" name="clipboard" size={16} tone="primary" />
+                <Icon testID="history-search-icon" name="clipboard" size={16} tone="muted" />
               ) : (
                 <View class="flex-row items-center gap-2">
                   <View desktop={{ windowDrag: false }}>
                     <BackButton id="history-back" back={p.back} />
                   </View>
-                  <Icon testID="history-search-icon" name="clipboard" size={16} tone="primary" />
+                  <Icon testID="history-search-icon" name="clipboard" size={16} tone="muted" />
                 </View>
               )
             }

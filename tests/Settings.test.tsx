@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { formatChordParts, keyEventToChord, normalizeChord } from "../src/settings/Bindings";
+import { suppressConflictingActions } from "../src/state/hotkeys";
 import { actions } from "../src/state/commands";
 import { profile, type GuestExtension } from "../src/state/profile";
 
@@ -859,7 +860,9 @@ test("Windows capabilities hide macOS-only panes and adapt shortcuts, labels, an
     expect(fileActions.map(a => a.id)).toEqual(["reveal", "open", "copy-file", "trash"]);
     expect(fileActions.find(a => a.id === "reveal")?.label).toBe("Show in Explorer");
     expect(fileActions.find(a => a.id === "trash")?.label).toBe("Move to Recycle Bin");
-    expect(fileActions.find(a => a.id === "copy-file")?.shortcut).toBe("ctrl+shift+c");
+    expect(fileActions.find(a => a.id === "copy-file")?.shortcut).toBe("shift+mod+c");
+    const suppressed = suppressConflictingActions(fileActions, { "ctrl+shift+c": "clipboard.history" });
+    expect(suppressed.find(a => a.id === "copy-file")?.shortcut).toBeUndefined();
   } finally {
     profile.set(prev);
   }

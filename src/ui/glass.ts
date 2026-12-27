@@ -22,19 +22,14 @@ export function windowMaterial(focused: boolean, reduceTransparency: boolean): V
       backdropFilter: "blur(40px) saturate(145%)",
     };
   }
-  if (platform.os === "windows") {
-    return {
-      backgroundColor: token("surface-opaque"),
-    };
-  }
   return {
     backgroundColor: token("surface-opaque"),
   };
 }
 
-/** Floating popover surface (⌘K panel, tooltips, ? shortcuts): opaque on Windows to avoid ghosting. */
+/** Floating popover surface (⌘K panel, tooltips, ? shortcuts). */
 export function frosted(opaque = false): ViewStyle {
-  if (opaque || platform.os === "windows") {
+  if (opaque) {
     return { backgroundColor: token("popover") };
   }
   return {

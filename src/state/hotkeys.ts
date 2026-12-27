@@ -1,4 +1,4 @@
-import { profile } from "./profile";
+import { capabilities, profile } from "./profile";
 
 export type HotkeyConflict = {
   action: string;
@@ -80,9 +80,11 @@ export function canonicalChord(raw: string): string {
   const key = KEY_ALIASES[rawKey] ?? rawKey;
 
   const mods: string[] = [];
+  const modKey = capabilities().modifierStyle === "mac" ? "cmd" : "ctrl";
   for (const part of parts) {
     let mod = part;
-    if (part === "command" || part === "meta" || part === "super" || part === "mod") mod = "cmd";
+    if (part === "mod") mod = modKey;
+    else if (part === "command" || part === "meta" || part === "super") mod = "cmd";
     else if (part === "control") mod = "ctrl";
     else if (part === "option" || part === "opt") mod = "alt";
     if (!mods.includes(mod)) mods.push(mod);

@@ -248,9 +248,7 @@ function AppCondition() {
         <Field
           id="power-app"
           label="While any listed app is open"
-          example={capabilities().supportsPackageContents
-            ? "Bundle ID, e.g. com.apple.Terminal"
-            : "App name or exe, e.g. code.exe"}
+          example="App name or bundle ID"
           value={draft()}
           set={draft.set}
           invalid={duplicate()}
@@ -336,13 +334,11 @@ export function KeepAwake() {
               <Text class="flex-1 text-[12px] text-secondary-foreground">{notice()}</Text>
               <Button
                 testID="power-lock-screen"
-                accessibilityLabel={capabilities().supportsLidSetup ? "Lock Screen settings" : "Power & Battery settings"}
+                accessibilityLabel="Display & Power settings"
                 onPress={() => open("lock-screen")}
                 class="px-2 py-0.5 rounded-[6px] hover:bg-accent focus-visible:bg-accent"
               >
-                <Text class="text-[12px] font-medium text-primary">
-                  {capabilities().supportsLidSetup ? "Lock Screen ›" : "Power & Battery ›"}
-                </Text>
+                <Text class="text-[12px] font-medium text-primary">Display & Power ›</Text>
               </Button>
             </View>
           )}
@@ -434,7 +430,7 @@ export function KeepAwake() {
           <Option
             title="Session notifications"
             note={alerts() === "denied"
-              ? "Allow Bip in System Settings → Notifications."
+              ? `Allow Bip in ${capabilities().settingsAppName} → Notifications.`
               : "Get notified when your timer ends or a safety limit stops a session."}
             last
           >
