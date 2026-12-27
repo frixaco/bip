@@ -193,13 +193,14 @@ fn escape_cmd_arg(arg: &str) -> Result<String, String> {
     if arg.is_empty() {
         return Ok("\"\"".into());
     }
-    let needs_quote = arg.chars().any(|c| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '&' | '|' | '<' | '>' | '^' | '!' | '(' | ')' | ';' | ',' | '='
-            )
-    });
+    let needs_quote = arg.ends_with('\\')
+        || arg.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '&' | '|' | '<' | '>' | '^' | '!' | '(' | ')' | ';' | ',' | '='
+                )
+        });
     if !needs_quote {
         return Ok(arg.to_owned());
     }
