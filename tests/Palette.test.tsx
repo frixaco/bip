@@ -1,28 +1,50 @@
 import { expect, open, test } from "nsh/test";
+import { Bip } from "bip-native";
 import { matchesRoot, resolveScriptIcon } from "../src/palette/Search";
 import { actions } from "../src/state/commands";
 import { suppressConflictingActions } from "../src/state/hotkeys";
 
+async function installedAppFixture() {
+  const start = await Bip.start() as { capabilities?: { fileManagerName?: string } };
+  const reveal = `Show in ${start.capabilities?.fileManagerName ?? "Finder"}`;
+  const safari = Bip.find("com.apple.Safari");
+  if (safari) {
+    return { label: "Safari", query: "safari", typo: "safri", reveal };
+  }
+  const candidate = Bip.search("notepad").find(r => r.kind === "Application" && r.label.toLowerCase() === "notepad")
+    ?? Bip.search("paint").find(r => r.kind === "Application" && r.label.toLowerCase() === "paint")
+    ?? Bip.search("a").find(r => r.kind === "Application" && r.label.length >= 5);
+  if (!candidate) {
+    throw new Error("Expected at least one installed Application in catalog");
+  }
+  const label = candidate.label;
+  const query = label.toLowerCase();
+  const word = query.split(/\s+/)[0] || query;
+  const typo = word.length >= 4 ? word.slice(0, 2) + word.slice(3) : word;
+  return { label, query: word, typo, reveal };
+}
+
 test("search, clear, and narrow the selected app's actions", async () => {
+  const sample = await installedAppFixture();
   const app = await open("../App.tsx", { platform: "macos" });
   await app.waitFor("Suggestions");
-  await app.type("id:palette", "safri");
-  await app.waitFor("Safari");
+  await app.type("id:palette", sample.typo);
+  await app.waitFor(sample.label);
   await app.keyboard.press("mod+k");
-  await app.waitFor("Show in Finder");
+  await app.waitFor(sample.reveal);
   expect(app.shows("id:action-icon-reveal")).toBe(true);
   expect(app.shows("id:action-icon-uninstall")).toBe(true);
   await app.type("id:action-panel", "bundle");
   await app.waitFor("Copy Bundle ID");
-  expect(app.texts()).not.toContain("Show in Finder");
+  expect(app.texts()).not.toContain(sample.reveal);
   await app.keyboard.press("escape");
-  await app.waitFor("Show in Finder");
+  await app.waitFor(sample.reveal);
   await app.type("id:action-panel", "zzqqzz");
   await app.waitFor("No actions");
   await app.press("id:clear-actions");
-  await app.waitFor("Show in Finder");
+  await app.waitFor(sample.reveal);
   await app.keyboard.press("escape");
-  expect(app.texts()).not.toContain("Show in Finder");
+  expect(app.texts()).not.toContain(sample.reveal);
   await app.press("id:clear-search");
   await app.waitFor("Suggestions");
   await app.keyboard.press("4");
@@ -92,7 +114,24 @@ test("Bip settings opens over a search and returns to that search", async () => 
 });
 
 test("the V5 default widgets (AI Limits + Keep Awake) and action menus follow keyboard focus", async () => {
-  const app = await open("../App.tsx", { platform: "macos" });
+  const sample = await installedAppFixture();
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    modules: {
+      "bip-native": {
+        "Bip.request": ({ method }: { method: string }) => {
+          if (method === "power.status") {
+            return {
+              active: false, paused: false, label: "Off", remaining: null,
+              source: "", lid: false, lidReady: false, withheld: false,
+              accessibility: true, warning: null,
+            };
+          }
+          return null;
+        },
+      },
+    },
+  });
   await app.waitFor("Suggestions");
   await app.waitFor("id:widget-ai-usage/limits");
   await app.waitFor("id:widget-keep-awake");
@@ -110,13 +149,13 @@ test("the V5 default widgets (AI Limits + Keep Awake) and action menus follow ke
   await app.waitFor("Open Widget");
   expect(app.texts()).not.toContain("Keep Awake for 2 Hours");
   await app.waitFor("Make Smaller");
-  expect(app.texts()).not.toContain("Show in Finder");
+  expect(app.texts()).not.toContain(sample.reveal);
   await app.press("Widget Settings");
   await app.waitFor("id:widgets-stage");
   await app.press("id:settings-close");
   await app.keyboard.press("down");
   await app.keyboard.press("mod+k");
-  await app.waitFor("Show in Finder");
+  await app.waitFor(sample.reveal);
   expect(app.texts()).not.toContain("Make Larger");
   expect(app.texts()).not.toContain("Make Smaller");
   await app.keyboard.press("escape");
@@ -129,8 +168,8 @@ test("the V5 default widgets (AI Limits + Keep Awake) and action menus follow ke
   await app.press("Show All Widgets");
   await app.waitFor("id:widget-keep-awake");
   await app.waitFor("id:widget-ai-usage/limits");
-  await app.type("id:palette", "safari");
-  await app.waitFor("Safari");
+  await app.type("id:palette", sample.query);
+  await app.waitFor(sample.label);
   expect(app.texts()).not.toContain("Keep Awake");
 });
 
@@ -680,8 +719,9 @@ test("palette search bar and lens strip drag regions stay interactive for typing
   expect(app.layout("id:palette-lens-container")!.height).toBeGreaterThan(0);
 
   // Typing and clearing inside draggable Command header stay responsive.
-  await app.type("id:palette", "safri");
-  await app.waitFor("Safari");
+  const sample = await installedAppFixture();
+  await app.type("id:palette", sample.typo);
+  await app.waitFor(sample.label);
   await app.press("id:clear-search");
   await app.waitFor("Suggestions");
 
@@ -706,8 +746,8 @@ test("palette search bar and lens strip drag regions stay interactive for typing
   // Returning to All lens restores home palette and typing.
   await app.press("id:lens-all");
   await app.waitFor("Suggestions");
-  await app.type("id:palette", "safari");
-  await app.waitFor("Safari");
+  await app.type("id:palette", sample.query);
+  await app.waitFor(sample.label);
 });
 
 test("Restart to Update row appears for ready OTA patches and app updates and invokes installReadyUpdate", async () => {
@@ -742,8 +782,9 @@ test("Restart to Update row appears for ready OTA patches and app updates and in
   expect(patchApp.texts()).toContain("Patch #42");
 
   // Unrelated query hides the update row; "update" and "restart" queries show it.
-  await patchApp.type("id:palette", "safari");
-  await patchApp.waitFor("Safari");
+  const sample = await installedAppFixture();
+  await patchApp.type("id:palette", sample.query);
+  await patchApp.waitFor(sample.label);
   expect(patchApp.shows("id:restart-to-update")).toBe(false);
 
   await patchApp.clear("id:palette");

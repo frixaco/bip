@@ -74,9 +74,13 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
   await app.waitUntil(() => app.window("main").state()?.visible === false);
 
   // 3. App hotkey toggles the app directly without opening the palette.
-  await Bip.request({ method: "run", id: "app:com.apple.finder" });
+  const targetApp = Bip.find("com.apple.finder")?.id
+    ?? Bip.search("a").find(r => r.kind === "Application")?.id
+    ?? Bip.search("e").find(r => r.kind === "Application")?.id;
+  expect(targetApp).toBeTruthy();
+  await Bip.request({ method: "run", id: `app:${targetApp}` });
   await app.waitUntil(() => toggledApps.length === 1);
-  expect(toggledApps).toEqual(["com.apple.finder"]);
+  expect(toggledApps).toEqual([targetApp!]);
   expect(app.window("main").state()?.visible).toBe(false);
 
   // 4. Advance past the 30s reopen_within reset window, then fire clipboard.history:

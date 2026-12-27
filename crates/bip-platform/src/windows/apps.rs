@@ -135,6 +135,36 @@ fn read_display_name(item: &IShellItem, sigdn: windows::Win32::UI::Shell::SIGDN)
     text.filter(|s| !s.trim().is_empty())
 }
 
+fn is_non_app_entry(name: &str, id: &str, exe: Option<&str>) -> bool {
+    let check_ext = |raw: &str| {
+        let lower = raw.to_ascii_lowercase();
+        [".chm", ".hlp", ".url", ".pdf", ".txt", ".html", ".htm", ".rtf", ".md", ".doc", ".docx"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+    };
+    if check_ext(id) || exe.is_some_and(check_ext) {
+        return true;
+    }
+    if let Some(path) = exe {
+        let fname = Path::new(path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if fname.starts_with("unins") || fname.contains("uninstall") {
+            return true;
+        }
+    }
+    let lower_name = name.to_ascii_lowercase();
+    lower_name.starts_with("uninstall ")
+        || lower_name.ends_with(" help")
+        || lower_name.ends_with(" readme")
+        || lower_name.ends_with(" documentation")
+        || lower_name.ends_with(" release notes")
+        || lower_name.ends_with(" manual")
+        || lower_name.ends_with(" website")
+}
+
 /// Enumerate all classic Win32 and packaged MSIX/Store apps from `Shell:AppsFolder`
 /// plus curated Windows Settings (`ms-settings:`) panes.
 pub(crate) fn bundles() -> Vec<Bundle> {
@@ -178,6 +208,12 @@ pub(crate) fn bundles() -> Vec<Bundle> {
                 .and_then(|i| read_shell_str(i, &PKEY_LINK_TARGET_PARSING_PATH))
                 .filter(|p| !p.trim().is_empty());
 
+            // Filter non-application documentation, help files, web shortcuts, and uninstallers
+            // that installers drop into Start Menu / Shell:AppsFolder.
+            if is_non_app_entry(&name, &id, exe.as_deref()) {
+                continue;
+            }
+
             let exe_lower = exe.as_ref().map(|p| p.to_ascii_lowercase());
             let exe_stem_lower = exe
                 .as_ref()
@@ -190,9 +226,9 @@ pub(crate) fn bundles() -> Vec<Bundle> {
                 alternates.push(stem.clone());
             }
 
-            // Skip duplicate entries with identical display name & missing exe.
+            // Deduplicate identical display names across 32/64-bit or user/machine Start Menu folders.
             let name_key = name.to_ascii_lowercase();
-            if !seen_names.insert(name_key) && exe.is_none() {
+            if !seen_names.insert(name_key) {
                 continue;
             }
 

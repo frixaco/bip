@@ -4,7 +4,7 @@ A fast, native keyboard launcher and desktop utility built in Rust — no Electr
 
 Bip combines a fuzzy launcher, file search, natural-language calculator, clipboard history, per-app volume mixer, keep awake (with closed-lid mode), cleaning mode, visual `⌘Tab` app switcher, Dynamic Island, and hot-reloading TSX extensions into one lightweight app configured through plain TOML dotfiles.
 
-macOS (Apple silicon, M1–M4) is built and daily-drivable on `main`. Windows 11 (`M5`) and Linux Wayland (`M6`) are planned on the same Rust core.
+macOS (Apple silicon, M1–M4) and Windows 11 (`M5`, excluding macOS-only Dynamic Island and `⌘Tab` App Switcher) are built on `main`. Linux Wayland (`M6`) is planned on the same Rust core.
 
 ## Screenshots
 
@@ -58,9 +58,9 @@ flowchart TB
         STORE[("SQLite + TOML Config")]
     end
 
-    subgraph win["Windows 11 · WIP (M5)"]
-        WIN_UI["NSH Native UI (TSX → Win32)"]
-        WIN_PLAT["Windows Backend (Win32 / WASAPI)"]
+    subgraph win["Windows 11 · Built (M5)"]
+        WIN_UI["NSH 0.11 Native UI (TSX → Win32 / Direct2D)"]
+        WIN_PLAT["Windows Backend (Win32 / WASAPI / SMTC / Named Pipes)"]
     end
 
     subgraph lin["Linux Wayland · WIP (M6)"]
@@ -76,8 +76,8 @@ flowchart TB
     KERNEL --> PLAT
     PLAT --> MAC_PLAT["macOS Backend (AppKit, Carbon, Core Audio, SCK)"]
 
-    WIN_UI -.->|"In-Process Bridge"| KERNEL
-    PLAT -.-> WIN_PLAT
+    WIN_UI <-->|"In-Process Bridge"| KERNEL
+    PLAT --> WIN_PLAT
     LIN_UI -.->|"Unix Socket (Daemon)"| KERNEL
     PLAT -.-> LIN_PLAT
 
@@ -85,10 +85,9 @@ flowchart TB
     classDef coreNode stroke:#64748b,stroke-width:1.5px
     classDef wip fill:transparent,stroke:#71717a,stroke-width:1.5px,stroke-dasharray:5 5,color:#71717a
 
-    class UI,EXT,CLI,MAC_PLAT shipped
+    class UI,EXT,CLI,MAC_PLAT,WIN_UI,WIN_PLAT shipped
     class KERNEL,CALC,PLAT,STORE coreNode
-    class WIN_UI,WIN_PLAT,LIN_UI,LIN_PLAT wip
-    style win fill:transparent,stroke:#71717a,stroke-dasharray:5 5,color:#71717a
+    class LIN_UI,LIN_PLAT wip
     style lin fill:transparent,stroke:#71717a,stroke-dasharray:5 5,color:#71717a
 ```
 
@@ -130,12 +129,24 @@ roots = ["~/Projects", "~/Documents"]
 
 For fast local TSX iteration against an already-installed `~/Applications/Bip.app`, see `./scripts/local-patch` in [AGENTS.md](AGENTS.md#commands).
 
+## Quick start (Windows 11)
+
+Requires Rust, Visual Studio C++ Build Tools + Windows 11 SDK, and Zig (`mise install` reads `mise.toml`). The first run fetches the pinned NSH `0.11.0` Windows SDK into `target/`.
+
+```powershell
+# Run locally with an isolated dev profile (never touches %APPDATA%\bip)
+pwsh -NoProfile -File .\scripts\nsh.ps1 run
+
+# Package a standalone Windows build (out\Bip\Bip.exe, out\Bip\bin\bip.exe, Extensions\)
+pwsh -NoProfile -File .\scripts\package.ps1 -OutDir out
+```
+
 ## Platform status
 
 | Platform | Status | UI / Backend |
 | --- | --- | --- |
-| **macOS (Apple silicon)** | Shipped (`M1`–`M4`) | NSH 0.11 (`TSX → AppKit`), Carbon hotkeys, Core Audio taps, ScreenCaptureKit |
-| **Windows 11** | Preparing (`M5`) | Cross-platform core, `Windows` platform foundation, capability-driven TSX UI, `scripts/nsh.ps1`, and Windows CI ready; Win32/WASAPI/Acrylic runtime next |
+| **macOS (Apple silicon)** | Shipped (`M1`–`M4`) | NSH 0.11 (`TSX → AppKit`), Carbon hotkeys, Core Audio taps, ScreenCaptureKit, Dynamic Island |
+| **Windows 11** | Built (`M5`) | NSH 0.11 (`TSX → Win32/Direct2D`), `RegisterHotKey`, Named Pipe IPC, `Shell:AppsFolder`, WASAPI per-app mixer (0–100%), WinRT SMTC, Credential Manager, `WH_KEYBOARD_LL` cleaning mode, `PowerCreateRequest` Keep Awake (`supportsIsland = false`, `supportsSwitcher = false`) |
 | **Linux (Wayland)** | Deferred (`M6`) | `bip` Rust daemon + Quickshell QML layer-shell (planned after Windows ships) |
 
 ## Docs & Credits

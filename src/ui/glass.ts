@@ -2,10 +2,9 @@
 import { platform, token, type ViewStyle } from "nsh";
 import type { Backdrop } from "nsh/desktop";
 
-/** Window-level backdrop hint; macOS draws Liquid Glass on the rounded root view instead. */
-export function windowBackdrop(focused: boolean, reduceTransparency: boolean): Backdrop {
-  if (!focused || reduceTransparency) return "none";
-  return platform.os === "windows" ? "popover" : "none";
+/** Window-level backdrop hint; transparent DirectComposition / Liquid Glass handles rounded corners cleanly without square DWM bleed. */
+export function windowBackdrop(_focused: boolean, _reduceTransparency: boolean): Backdrop {
+  return "none";
 }
 
 /** Root surface material: Liquid Glass on macOS 26+ when focused, opaque tint otherwise. */
@@ -25,7 +24,7 @@ export function windowMaterial(focused: boolean, reduceTransparency: boolean): V
   }
   if (platform.os === "windows") {
     return {
-      backgroundColor: token("surface"),
+      backgroundColor: token("surface-opaque"),
     };
   }
   return {

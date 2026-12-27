@@ -8,7 +8,15 @@ use super::{manifest, runtime};
 use nsh_core::JsonValue;
 use nsh_platform_windows::{
     AppOptions, AppView, Components, NativeComponent, set_ui_sets,
-    windows::Win32::Foundation::HWND,
+    windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_BORDER,
+            WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE,
+            WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
+        },
+    },
 };
 use serde_json::json;
 use std::{
@@ -31,7 +39,31 @@ pub(crate) fn register(components: &Components) {
     components.register("bip.extension", Rc::new(|_| Box::new(Surface::new())));
 }
 
-fn create_app_view(theme_json: &str) -> Option<Rc<AppView>> {
+fn strip_window_chrome(hwnd: HWND) {
+    // AppView::new(None, ...) creates a top-level WS_OVERLAPPEDWINDOW; nsh-platform-windows's
+    // adopt() only clears WS_POPUP, leaving WS_CAPTION/WS_THICKFRAME non-client space (~38px)
+    // unless we strip frame chrome before embedding as a WS_CHILD.
+    let chrome = WS_OVERLAPPEDWINDOW.0 | WS_CAPTION.0 | WS_THICKFRAME.0 | WS_BORDER.0 | WS_DLGFRAME.0;
+    let ex_chrome =
+        WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_STATICEDGE.0;
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !chrome) as isize);
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex_style & !ex_chrome) as isize);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+fn create_app_view(embedded: bool, theme_json: &str) -> Option<Rc<AppView>> {
     EMBEDDING.set(true);
     let created = AppView::new(
         None,
@@ -44,6 +76,9 @@ fn create_app_view(theme_json: &str) -> Option<Rc<AppView>> {
     .ok();
     EMBEDDING.set(false);
     if let Some(ref view) = created {
+        if embedded {
+            strip_window_chrome(view.hwnd());
+        }
         let _ = view.set_theme_overrides(Some(theme_json));
     }
     created
@@ -63,14 +98,16 @@ fn register_live_card(widget_route: &str, app_view: &Rc<AppView>) {
 }
 
 fn unregister_live_card(widget_route: &str, app_view: &Rc<AppView>) {
-    LIVE_CARDS.with_borrow_mut(|cards| {
-        if let Some(list) = cards.get_mut(widget_route) {
-            list.retain(|w| {
-                w.upgrade()
-                    .is_some_and(|existing| !Rc::ptr_eq(&existing, app_view))
-            });
-            if list.is_empty() {
-                cards.remove(widget_route);
+    let _ = LIVE_CARDS.try_with(|cell| {
+        if let Ok(mut cards) = cell.try_borrow_mut() {
+            if let Some(list) = cards.get_mut(widget_route) {
+                list.retain(|w| {
+                    w.upgrade()
+                        .is_some_and(|existing| !Rc::ptr_eq(&existing, app_view))
+                });
+                if list.is_empty() {
+                    cards.remove(widget_route);
+                }
             }
         }
     });
@@ -124,8 +161,8 @@ pub(super) struct Surface {
 impl Surface {
     pub(super) fn new() -> Self {
         // nsh-platform-windows queries NativeComponent::window() immediately after
-        // construction, so create the child AppView here to expose its HWND up front.
-        let view = create_app_view(&runtime::merged_theme_json());
+        // construction, so create the frameless AppView up front before adopt().
+        let view = create_app_view(true, &runtime::merged_theme_json());
         Self {
             view,
             mounted: false,
@@ -138,7 +175,7 @@ impl Surface {
     }
 
     pub(super) fn new_task() -> Self {
-        let view = create_app_view(&runtime::merged_theme_json());
+        let view = create_app_view(false, &runtime::merged_theme_json());
         Self {
             view,
             mounted: false,
@@ -162,7 +199,12 @@ impl Surface {
             if let Some(ref widget) = self.widget {
                 unregister_live_card(widget, view);
             }
-            view.stop();
+            // During nsh-engine thread teardown, nsh-platform-windows's internal TLS
+            // registries (e.g. OVERLAYS) may already be destroyed before our SLOTS TLS
+            // drops. Catch any AccessError panic so thread exit never aborts the process.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                view.stop();
+            }));
         }
         if self.track_view {
             if let Some(prev) = self.owner.take() {
@@ -178,6 +220,11 @@ impl Surface {
 impl Drop for Surface {
     fn drop(&mut self) {
         self.stop_view();
+        if let Some(view) = self.view.take() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                drop(view);
+            }));
+        }
     }
 }
 
@@ -251,7 +298,7 @@ impl Surface {
         self.stop_view();
         let theme_json = runtime::merged_theme_json();
         let Some(app_view) = self.view.clone().or_else(|| {
-            let created = create_app_view(&theme_json);
+            let created = create_app_view(self.track_view, &theme_json);
             self.view = created.clone();
             created
         }) else {

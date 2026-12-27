@@ -22,7 +22,7 @@ const HELP: &str = "Usage: bip --version
        bip island list
        bip servers list | open ID | stop ID [--force]
 
-Use a server ID from `bip servers list`. Stops require confirmation on the Mac.";
+Use a server ID from `bip servers list`. Stops require confirmation in Bip.";
 
 fn request(args: &[&str]) -> Result<Value, String> {
     Ok(match args {

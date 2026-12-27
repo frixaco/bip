@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { Bip } from "bip-native";
 import { Path2D } from "nsh";
 import { ICON_NAMES, ICON_PATHS } from "../src/ui/Icons";
 import { DEFAULT_SHORTCUTS, LENSES } from "../src/ui/Controls";
@@ -281,13 +282,19 @@ test("dark mode applies V5 amber boost and red destructive tokens accurately", a
 });
 
 test("ActionPanel in real Bip palette renders icons, hides shortcut badges, and places destructive actions last", async () => {
+  const start = await Bip.start() as { capabilities?: { fileManagerName?: string } };
+  const reveal = `Show in ${start.capabilities?.fileManagerName ?? "Finder"}`;
+  const candidate = Bip.find("com.apple.Safari")
+    ?? Bip.search("notepad").find(r => r.kind === "Application" && r.label.toLowerCase() === "notepad")
+    ?? Bip.search("a").find(r => r.kind === "Application");
+  expect(candidate).toBeTruthy();
   const app = await open("../App.tsx", { platform: "macos" });
   await app.waitFor("Suggestions");
-  await app.type("id:palette", "safari");
-  await app.waitFor("Safari");
+  await app.type("id:palette", candidate!.label.split(/\s+/)[0].toLowerCase());
+  await app.waitFor(candidate!.label);
   await app.keyboard.press("mod+k");
   await app.waitFor("id:action-panel");
-  await app.waitFor("Show in Finder");
+  await app.waitFor(reveal);
 
   expect(app.shows("id:action-icon-reveal")).toBe(true);
   expect(app.shows("id:action-icon-bundle")).toBe(true);

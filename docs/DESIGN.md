@@ -1024,7 +1024,8 @@ The packaged Mac prototype opened Calculator, hid and reopened with ⌃⌥Space 
 - How large bip's own calculator engine grows. Tinycast's is 9,500 lines, and I did not read fend's unit definitions to see what can be adapted.
 - The NSH claims in this document were originally read on `main` at `f2297fe` and verified against the pinned `v0.11.0` SDK headers and CLI (`checkForPackage`, `downloadPackage`, `restartToPackage`, `runningPackage`, `shellInfo`, `checkForUpdate`, `downloadUpdate`, `installAndRestart`, `cutouts`, `aboveDock`, the `NSPanel` popup, `activationPolicy`, capability files, `host.call`, `nsh publish`, and `nsh update-manifest`).
 - The panic hook that tells the kernel the shell's engine has died is a design on paper. That a module function runs on the engine thread comes from NSH's documentation.
-- Whether changing the lid action on Windows needs administrator rights.
+- Whether changing the lid action (`powercfg /setacvalueindex ... SUB_BUTTONS LIDACTION`) on a Windows laptop needs administrator rights (desktop Windows 11 PCs without a lid switch cleanly report `lid_ready = false` via `powercfg /query`).
+- End-to-end Windows GitHub Releases OTA update delivery and laptop closed-lid hardware testing remain untested; live Windows 11 desktop runs verified `748×476` palette rendering, frameless embedded `AppView` extension cards, `Alt+Space` `RegisterHotKey` toggle + focus return, WASAPI mixer, `GetExtendedTcpTable` dev servers, Named Pipe `bip.exe` CLI, and `scripts/package.ps1`.
 - Whether a logind lid lock is enough on GNOME and KDE, which hold their own.
 - Amp's external API was read about, not called. The local thread stream was tested on this Mac.
 

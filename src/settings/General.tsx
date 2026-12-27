@@ -1,7 +1,7 @@
 import { Text, View, computed, keymap, resource, signal } from "nsh";
 import { Button } from "nsh/base";
 import { Bip } from "bip-native";
-import { configPathFor, message, profile, refresh, save, section } from "../state/profile";
+import { capabilities, configPathFor, message, profile, refresh, save, section } from "../state/profile";
 import {
   checkForUpdates,
   installReadyUpdate,
@@ -46,7 +46,9 @@ export function General() {
       return "Allow Bip in System Settings → Login Items.";
     }
     if (loginUnavailable()) {
-      return "Install Bip.app in ~/Applications to start at login.";
+      return capabilities().supportsPackageContents
+        ? "Install Bip.app in ~/Applications to start at login."
+        : "Start at login is unavailable in isolated development profiles.";
     }
     return "Restart after a crash. Turning this off may quit Bip.";
   };
@@ -170,7 +172,9 @@ export function General() {
         <View class={`${cardSurface} px-4 py-1`}>
           <Option
             title="Pause on headphone disconnect"
-            note="Mute speakers until playback stops. Quit Vorssaint first."
+            note={capabilities().supportsIsland
+              ? "Mute speakers until playback stops. Quit Vorssaint first."
+              : "Mute speakers until playback stops."}
             configPath={overridePath("audio.pause_on_disconnect")}
           >
             <Toggle

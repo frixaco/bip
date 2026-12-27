@@ -149,15 +149,34 @@ fn summarize(mut samples_ms: Vec<f64>) -> Stats {
 
 fn current_rss_mb() -> Option<f64> {
     let pid = std::process::id().to_string();
-    let out = Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+    #[cfg(target_os = "windows")]
+    {
+        let out = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("(Get-Process -Id {pid}).WorkingSet64"),
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let bytes: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+        Some(bytes / (1024.0 * 1024.0))
     }
-    let kib: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
-    Some(kib / 1024.0)
+    #[cfg(not(target_os = "windows"))]
+    {
+        let out = Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let kib: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+        Some(kib / 1024.0)
+    }
 }
 
 fn bench_catalog() -> Result<(Stats, usize), String> {
@@ -302,11 +321,18 @@ fn bench_calculator() -> Result<Stats, String> {
 }
 
 fn bench_ipc() -> Result<Stats, String> {
-    // Keep socket path short (< 104 bytes on macOS sockaddr_un).
-    let temp = tempfile::Builder::new()
-        .prefix("bipb-")
-        .tempdir_in("/tmp")
-        .map_err(|e| e.to_string())?;
+    // Keep socket path short (< 104 bytes on macOS sockaddr_un); use system temp dir on Windows.
+    let temp = if cfg!(target_os = "windows") {
+        tempfile::Builder::new()
+            .prefix("bipb-")
+            .tempdir()
+            .map_err(|e| e.to_string())?
+    } else {
+        tempfile::Builder::new()
+            .prefix("bipb-")
+            .tempdir_in("/tmp")
+            .map_err(|e| e.to_string())?
+    };
     let data = temp.path();
 
     let server = ipc::serve(&Native, data, |req| match req["method"].as_str() {
@@ -371,9 +397,9 @@ fn bench_file_search() -> Result<(f64, Stats, usize), String> {
     }
     debug_assert_eq!(created, FILE_COUNT);
 
+    let escaped_root = serde_json::to_string(&root.to_string_lossy()).map_err(|e| e.to_string())?;
     let toml = format!(
-        "[files]\nenabled = true\nroots = [\"{}\"]\nhidden = false\nenter = \"reveal\"\n",
-        root.display()
+        "[files]\nenabled = true\nroots = [{escaped_root}]\nhidden = false\nenter = \"reveal\"\n"
     );
     fs::write(config_dir.join("config.toml"), toml).map_err(|e| e.to_string())?;
 
@@ -557,7 +583,7 @@ fn run(json_mode: bool) -> Result<bool, String> {
     );
     println!(
         "{:<34} {:>8.3}ms {:>8.3}ms {:>8.3}ms {:>14} {:>8}",
-        format!("Unix socket IPC ({IPC_CALLS} RPCs)"),
+        format!("Local IPC ({IPC_CALLS} RPCs)"),
         ipc_stats.p50_ms,
         ipc_stats.p95_ms,
         ipc_stats.max_ms,
