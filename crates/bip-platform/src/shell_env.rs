@@ -1,20 +1,28 @@
 //! Load the user's login-shell environment once at startup on a background thread
 //! so packaged macOS apps launched by launchd inherit the user's PATH and tools
 //! without ever delaying socket or UI startup.
+//!
+//! Callers on worker threads (`bip.exec` and scripts) wait on the in-flight `warm()`
+//! via a `Condvar` so the very first poll at launch never races against `launchd`'s
+//! minimal `/usr/bin:/bin` PATH, and standard Unix/Homebrew/package-manager paths are
+//! appended as lowest-priority fallbacks if the login shell times out or is non-POSIX.
 
 use std::{
     collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
     io,
-    sync::OnceLock,
 };
+#[cfg(any(unix, test))]
+use std::{collections::HashSet, path::PathBuf};
 #[cfg(unix)]
 use std::{
+    fs,
     io::Read,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt, io::AsRawFd, process::CommandExt},
     path::Path,
     process::{Command, Stdio},
+    sync::{Condvar, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -28,9 +36,29 @@ const MAX_ENV_BYTES: usize = 256 * 1024;
 #[cfg(unix)]
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
-static LOGIN_ENV: OnceLock<BTreeMap<OsString, OsString>> = OnceLock::new();
 #[cfg(unix)]
-static STARTED: OnceLock<()> = OnceLock::new();
+struct LoginEnvState {
+    started: bool,
+    done: bool,
+    vars: Option<BTreeMap<OsString, OsString>>,
+}
+
+#[cfg(unix)]
+static LOGIN_ENV: OnceLock<(Mutex<LoginEnvState>, Condvar)> = OnceLock::new();
+
+#[cfg(unix)]
+fn login_env_cell() -> &'static (Mutex<LoginEnvState>, Condvar) {
+    LOGIN_ENV.get_or_init(|| {
+        (
+            Mutex::new(LoginEnvState {
+                started: false,
+                done: false,
+                vars: None,
+            }),
+            Condvar::new(),
+        )
+    })
+}
 
 /// Start reading the login shell environment once in the background.
 /// Never blocks the caller, and is a no-op under unit tests.
@@ -40,17 +68,52 @@ pub fn warm() {
         if cfg!(test) {
             return;
         }
-        STARTED.get_or_init(|| {
-            let _ = thread::Builder::new()
-                .name("bip-login-env".into())
-                .spawn(|| {
-                    let shell = login_shell();
-                    if let Some(vars) = capture(&shell, &["-ilc"], CAPTURE_TIMEOUT) {
-                        let _ = LOGIN_ENV.set(vars);
-                    }
-                });
-        });
+        let (lock, cvar) = login_env_cell();
+        let mut guard = lock.lock().unwrap();
+        if guard.started {
+            return;
+        }
+        guard.started = true;
+        drop(guard);
+
+        let spawned = thread::Builder::new()
+            .name("bip-login-env".into())
+            .spawn(move || {
+                let shell = login_shell();
+                let captured = capture(&shell, &["-ilc"], CAPTURE_TIMEOUT);
+                let (lock, cvar) = login_env_cell();
+                let mut guard = lock.lock().unwrap();
+                guard.vars = captured;
+                guard.done = true;
+                cvar.notify_all();
+            });
+        if spawned.is_err() {
+            let mut guard = lock.lock().unwrap();
+            guard.done = true;
+            cvar.notify_all();
+        }
     }
+}
+
+#[cfg(unix)]
+fn wait_login_env() -> Option<BTreeMap<OsString, OsString>> {
+    let (lock, cvar) = login_env_cell();
+    let mut guard = lock.lock().unwrap();
+    if !guard.started {
+        return None;
+    }
+    let deadline = Instant::now() + CAPTURE_TIMEOUT + Duration::from_millis(250);
+    while !guard.done {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let (next, res) = cvar.wait_timeout(guard, remaining).unwrap();
+        guard = next;
+        if res.timed_out() {
+            break;
+        }
+    }
+    guard.vars.clone()
 }
 
 #[cfg(unix)]
@@ -174,16 +237,104 @@ fn capture(
     parse_env_block(&buf)
 }
 
-/// Merge inherited env, captured login-shell env (if ready), config `[env]` overrides,
-/// and prepend `Contents/Helpers` to `PATH` when running inside a packaged `.app`.
+#[cfg(unix)]
+fn unix_fallback_paths() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_file_lines = |path: &Path| {
+        if let Ok(text) = fs::read_to_string(path) {
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    let p = PathBuf::from(trimmed);
+                    if p.is_dir() {
+                        dirs.push(p);
+                    }
+                }
+            }
+        }
+    };
+    push_file_lines(Path::new("/etc/paths"));
+    if let Ok(entries) = fs::read_dir("/etc/paths.d") {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        for file in files {
+            push_file_lines(&file);
+        }
+    }
+    for sys in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
+        let p = PathBuf::from(sys);
+        if p.is_dir() {
+            dirs.push(p);
+        }
+    }
+    if let Some(home) = env::home_dir() {
+        for rel in [
+            ".local/bin",
+            ".bun/bin",
+            ".cargo/bin",
+            ".local/share/mise/shims",
+            ".volta/bin",
+        ] {
+            let p = home.join(rel);
+            if p.is_dir() {
+                dirs.push(p);
+            }
+        }
+    }
+    dirs
+}
+
+/// Append `fallbacks` to `existing` `PATH` without duplicating or overriding existing order.
+#[cfg(any(unix, test))]
+pub(crate) fn merge_fallback_paths(
+    existing: Option<&OsStr>,
+    fallbacks: &[PathBuf],
+) -> io::Result<OsString> {
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |p: PathBuf| {
+        if p.as_os_str().is_empty() {
+            return;
+        }
+        if seen.insert(p.clone()) {
+            result.push(p);
+        }
+    };
+    if let Some(raw) = existing {
+        for dir in env::split_paths(raw) {
+            push(dir);
+        }
+    }
+    for dir in fallbacks {
+        push(dir.clone());
+    }
+    env::join_paths(result).map_err(io::Error::other)
+}
+
+/// Merge inherited env, captured login-shell env (waiting for in-flight `warm()` if needed),
+/// config `[env]` overrides, standard Unix fallback paths, and `Contents/Helpers` on `PATH`
+/// when running inside a packaged `.app`.
 pub fn merged(overrides: &serde_json::Value) -> io::Result<BTreeMap<OsString, OsString>> {
     let mut vars: BTreeMap<_, _> = env::vars_os().collect();
-    if let Some(shell_vars) = LOGIN_ENV.get() {
+    #[cfg(unix)]
+    if let Some(shell_vars) = wait_login_env() {
         for (k, v) in shell_vars {
-            vars.insert(k.clone(), v.clone());
+            vars.insert(k, v);
         }
     }
     apply_overrides(&mut vars, overrides)?;
+    #[cfg(unix)]
+    {
+        let fallbacks = unix_fallback_paths();
+        if !fallbacks.is_empty() {
+            let merged_path = merge_fallback_paths(vars.get(OsStr::new("PATH")).map(OsString::as_os_str), &fallbacks)?;
+            vars.insert("PATH".into(), merged_path);
+        }
+    }
     if let Ok(exe) = env::current_exe()
         && let Some(dir) = exe.parent().filter(|p| p.ends_with("Contents/MacOS"))
     {
@@ -254,5 +405,24 @@ mod tests {
         assert_eq!(vars[OsStr::new("BAR")], "new");
         assert!(apply_overrides(&mut vars, &json!({"BAD=NAME": "1"})).is_err());
         assert!(apply_overrides(&mut vars, &json!({"": "1"})).is_err());
+    }
+
+    #[test]
+    fn merge_fallback_paths_preserves_order_and_deduplicates() {
+        let existing = env::join_paths([PathBuf::from("/custom/bin"), PathBuf::from("/usr/bin")]).unwrap();
+        let merged = merge_fallback_paths(
+            Some(&existing),
+            &[PathBuf::from("/usr/bin"), PathBuf::from("/opt/homebrew/bin")],
+        )
+        .unwrap();
+        let parts: Vec<PathBuf> = env::split_paths(&merged).collect();
+        assert_eq!(
+            parts,
+            vec![
+                PathBuf::from("/custom/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+            ]
+        );
     }
 }

@@ -12,25 +12,36 @@ use crate::{
 use std::{
     collections::{HashSet, VecDeque},
     env, fs,
-    io::{Read, Write},
-    os::windows::process::CommandExt,
+    io::{self, Read, Write},
+    mem::size_of,
+    os::windows::{io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM},
         System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
             Environment::ExpandEnvironmentStringsW,
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, TerminateJobObject,
+            },
             Power::SetSuspendState,
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD,
                 RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
             Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation, SHTDN_REASON_MINOR_OTHER},
+            Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -52,7 +63,100 @@ use windows::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const TAIL_BYTES: usize = 64 * 1024;
+
+/// Anonymous Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// Assigned to every spawned child BEFORE its main thread resumes (`CREATE_SUSPENDED`),
+/// guaranteeing atomic cleanup of the entire process tree (including `.cmd` shim grandchildren
+/// like `cmd.exe` → `node.exe` → `codex.exe`) on early match, timeout, drop, or host crash.
+struct ProcessJob(HANDLE);
+
+impl ProcessJob {
+    fn new() -> Option<Self> {
+        let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        }
+        .is_ok();
+        if !ok {
+            let _ = unsafe { CloseHandle(handle) };
+            return None;
+        }
+        Some(Self(handle))
+    }
+
+    fn assign(&self, child: &Child) -> bool {
+        let proc_handle = HANDLE(child.as_raw_handle());
+        unsafe { AssignProcessToJobObject(self.0, proc_handle) }.is_ok()
+    }
+
+    fn terminate(&self) {
+        let _ = unsafe { TerminateJobObject(self.0, 1) };
+    }
+}
+
+impl Drop for ProcessJob {
+    fn drop(&mut self) {
+        self.terminate();
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn resume_process_threads(pid: u32) -> bool {
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }) else {
+        return false;
+    };
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut resumed = false;
+    if unsafe { Thread32First(snap, &mut entry) }.is_ok() {
+        loop {
+            if entry.th32OwnerProcessID == pid
+                && let Ok(thread) =
+                    unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
+            {
+                let prev = unsafe { ResumeThread(thread) };
+                let _ = unsafe { CloseHandle(thread) };
+                if prev != u32::MAX {
+                    resumed = true;
+                }
+            }
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            if unsafe { Thread32Next(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(snap) };
+    resumed
+}
+
+/// Spawn `cmd` suspended, bind it to a kill-on-close Win32 Job Object before instruction 0
+/// executes, and then resume its main thread.
+fn spawn_in_job(cmd: &mut Command) -> io::Result<(Child, Option<ProcessJob>)> {
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let mut child = cmd.spawn()?;
+    let job = ProcessJob::new().filter(|j| j.assign(&child));
+    if !resume_process_threads(child.id()) {
+        if let Some(ref j) = job {
+            j.terminate();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(io::Error::other("Could not resume suspended child process"));
+    }
+    Ok((child, job))
+}
 
 fn powershell_exe() -> &'static str {
     static PWSH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -264,19 +368,45 @@ fn fresh_windows_path(overrides: &serde_json::Value) -> String {
     ) {
         push_path_list(&machine_path);
     }
+    // Lowest-priority standard package-manager shim directories (never overrides user's PATH).
+    for template in [
+        r"%APPDATA%\npm",
+        r"%LOCALAPPDATA%\pnpm",
+        r"%USERPROFILE%\.bun\bin",
+        r"%LOCALAPPDATA%\mise\shims",
+        r"%USERPROFILE%\.cargo\bin",
+        r"%USERPROFILE%\scoop\shims",
+        r"%LOCALAPPDATA%\Volta\bin",
+        r"%LOCALAPPDATA%\Microsoft\WindowsApps",
+    ] {
+        let expanded = expand_env_strings(template);
+        if !expanded.contains('%') && Path::new(&expanded).is_dir() {
+            push_path_list(&expanded);
+        }
+    }
     entries.join(";")
 }
 
+/// Returns true for regular files, symlinks, and MSIX / Microsoft Store App Execution Aliases
+/// (`IO_REPARSE_TAG_APPEXECLINK` 0-byte reparse points in `WindowsApps` where `Path::is_file()`
+/// fails with `ERROR_CANT_ACCESS_FILE` even though `CreateProcess` executes them directly).
+fn is_executable_entry(path: &Path) -> bool {
+    if path.is_file() {
+        return true;
+    }
+    fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir())
+}
+
 /// Resolve a bare program name (e.g. `"codex"`, `"agy"`) against `search_path`, returning the exact
-/// executable or batch path so `exec_program` never depends on stale inherited `PATH` or `cmd.exe`
-/// `PATH` search quirks.
+/// executable, MSIX alias, batch, or `.ps1` shim path so `exec_program` never depends on stale
+/// inherited `PATH` or `cmd.exe` `PATH` search quirks.
 fn resolve_windows_program(program: &str, search_path: &str) -> Option<PathBuf> {
     let direct = Path::new(program);
     if program.contains('\\') || program.contains('/') {
-        return direct.is_file().then(|| direct.to_path_buf());
+        return is_executable_entry(direct).then(|| direct.to_path_buf());
     }
     let has_ext = direct.extension().is_some();
-    let exts: Vec<String> = env::var("PATHEXT")
+    let mut exts: Vec<String> = env::var("PATHEXT")
         .ok()
         .map(|v| {
             v.split(';')
@@ -286,6 +416,9 @@ fn resolve_windows_program(program: &str, search_path: &str) -> Option<PathBuf> 
         })
         .filter(|v: &Vec<String>| !v.is_empty())
         .unwrap_or_else(|| vec![".com".into(), ".exe".into(), ".bat".into(), ".cmd".into()]);
+    if !exts.iter().any(|e| e == ".ps1") {
+        exts.push(".ps1".into());
+    }
 
     for dir_str in search_path.split(';') {
         let dir_str = dir_str.trim().trim_matches('"');
@@ -295,14 +428,14 @@ fn resolve_windows_program(program: &str, search_path: &str) -> Option<PathBuf> 
         let dir = Path::new(dir_str);
         if has_ext {
             let candidate = dir.join(program);
-            if candidate.is_file() {
+            if is_executable_entry(&candidate) {
                 return Some(candidate);
             }
             continue;
         }
         for ext in &exts {
             let candidate = dir.join(format!("{program}{ext}"));
-            if candidate.is_file() {
+            if is_executable_entry(&candidate) {
                 return Some(candidate);
             }
         }
@@ -341,7 +474,8 @@ pub(crate) fn run_script(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| format!("Could not start script: {e}"))?;
+    let (mut child, job) =
+        spawn_in_job(&mut cmd).map_err(|e| format!("Could not start script: {e}"))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
@@ -376,6 +510,7 @@ pub(crate) fn run_script(
             }
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            drop(job);
             let _ = t_out.join();
             let _ = t_err.join();
             while let Ok(chunk) = rx.try_recv() {
@@ -400,8 +535,12 @@ pub(crate) fn run_script(
             };
         }
         if Instant::now() >= deadline {
+            if let Some(ref j) = job {
+                j.terminate();
+            }
             let _ = child.kill();
             let _ = child.wait();
+            drop(job);
             let _ = t_out.join();
             let _ = t_err.join();
             return Err("Script timed out".into());
@@ -414,15 +553,23 @@ pub(crate) fn run_script(
 pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
     let fresh_path = fresh_windows_path(spec.env);
     let resolved = resolve_windows_program(spec.program, &fresh_path);
-    let is_batch = resolved.as_deref().is_some_and(|p| {
-        p.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
-    });
+    let resolved_ext = resolved
+        .as_deref()
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let is_batch = matches!(resolved_ext.as_deref(), Some("cmd" | "bat"));
+    let is_ps1 = matches!(resolved_ext.as_deref(), Some("ps1"));
 
     let mut cmd = if is_batch {
         let mut c = Command::new("cmd.exe");
         c.args(["/D", "/C"])
+            .arg(resolved.as_deref().unwrap())
+            .args(spec.args);
+        c
+    } else if is_ps1 {
+        let mut c = Command::new(powershell_exe());
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(resolved.as_deref().unwrap())
             .args(spec.args);
         c
@@ -435,8 +582,7 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         c.args(spec.args);
         c
     };
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::piped())
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(if spec.stdin.is_some() {
             Stdio::piped()
@@ -445,15 +591,14 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         });
     apply_env(&mut cmd, spec.env, &fresh_path);
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(first_err) if !is_batch => {
+    let (mut child, job) = match spawn_in_job(&mut cmd) {
+        Ok(pair) => pair,
+        Err(first_err) if !is_batch && !is_ps1 => {
             // Fallback through `cmd.exe /D /C` for shell built-ins or unindexed shims.
             let mut fallback = Command::new("cmd.exe");
             fallback
                 .args(["/D", "/C", spec.program])
                 .args(spec.args)
-                .creation_flags(CREATE_NO_WINDOW)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .stdin(if spec.stdin.is_some() {
@@ -462,8 +607,7 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
                     Stdio::null()
                 });
             apply_env(&mut fallback, spec.env, &fresh_path);
-            fallback
-                .spawn()
+            spawn_in_job(&mut fallback)
                 .map_err(|_| format!("Could not start {}: {first_err}", spec.program))?
         }
         Err(first_err) => {
@@ -543,6 +687,9 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         if found_rx.try_recv().is_ok() {
             early_matched = true;
             drop(stdin_done_tx);
+            if let Some(ref j) = job {
+                j.terminate();
+            }
             let _ = child.kill();
             let _ = child.wait();
             break;
@@ -554,16 +701,25 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         }
         if Instant::now() >= deadline {
             drop(stdin_done_tx);
+            if let Some(ref j) = job {
+                j.terminate();
+            }
             let _ = child.kill();
             let _ = child.wait();
+            drop(job);
             if let Some(handle) = t_in {
                 let _ = handle.join();
             }
+            let _ = t_out.join();
+            let _ = t_err.join();
             return Err("Command timed out".into());
         }
         thread::sleep(Duration::from_millis(15));
     }
 
+    // Closing the Job Object atomically terminates any remaining grandchildren (e.g. from `.cmd`
+    // shims) so inherited stdout/stderr pipes reach EOF immediately and joins never stall.
+    drop(job);
     if let Some(handle) = t_in {
         let _ = handle.join();
     }
@@ -1075,5 +1231,65 @@ mod tests {
         .unwrap();
         assert_eq!(out.status, 0);
         assert_eq!(out.stdout.trim(), "from-shim");
+
+        // MSIX / Store App Execution Alias detection: if WindowsApps has any .exe alias on this
+        // machine, `is_executable_entry` must accept it despite being a 0-byte reparse point.
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            let apps_dir = PathBuf::from(local).join(r"Microsoft\WindowsApps");
+            if let Ok(entries) = fs::read_dir(&apps_dir)
+                && let Some(alias) = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+            {
+                assert!(
+                    is_executable_entry(&alias),
+                    "expected MSIX App Execution Alias to resolve: {}",
+                    alias.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn job_object_kills_cmd_shim_grandchildren_immediately_on_until_stdout() {
+        // Simulate an npm/mise `.cmd` shim spawning a persistent grandchild (`cmd.exe` → `ping.exe`
+        // holding stdout & stderr open for 60s). With Win32 Job Objects, `exec_program` must return
+        // well under 3 seconds on `until_stdout` AND kill the grandchild so `t_err.join()` never
+        // stalls for 60 seconds.
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("shim-rpc.cmd");
+        fs::write(
+            &shim,
+            concat!(
+                "@echo off\r\n",
+                "set /p req=\r\n",
+                "echo {\"id\":1,\"result\":{\"rateLimits\":{\"ok\":true},\"req\":\"%req%\"}}\r\n",
+                "start /b ping -n 60 127.0.0.1 >nul\r\n",
+                "ping -n 60 127.0.0.1 >nul\r\n",
+            ),
+        )
+        .unwrap();
+
+        let search = dir.path().to_string_lossy().into_owned();
+        let started = Instant::now();
+        let res = exec_program(ExecSpec {
+            program: "shim-rpc",
+            args: &[],
+            env: &serde_json::json!({ "PATH": search }),
+            stdin: Some(b"hello-job\r\n"),
+            until_stdout: Some("\"rateLimits\""),
+            inherit_permissions: false,
+            timeout: Duration::from_secs(10),
+        })
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(res.status, 0);
+        assert!(res.stdout.contains("\"rateLimits\":{\"ok\":true}"));
+        assert!(res.stdout.contains("hello-job"));
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "Job Object failed to terminate .cmd shim grandchild promptly: took {elapsed:?}"
+        );
     }
 }
