@@ -11,6 +11,8 @@ mod focus;
 mod hotkeys;
 pub(crate) mod ipc;
 mod login;
+mod processes;
+mod secrets;
 
 use crate::{
     Accessibility, Bundle, Capabilities, Desktop, Region,
@@ -483,16 +485,16 @@ impl LocalSocket for Windows {
 }
 
 impl Processes for Windows {
-    fn processes(&self, _names: &[String]) -> Result<Vec<Process>, String> {
-        Ok(Vec::new())
+    fn processes(&self, names: &[String]) -> Result<Vec<Process>, String> {
+        processes::list(names)
     }
 
-    fn open_server(&self, _names: &[String], _id: &str) -> Result<(), String> {
-        Err("Dev server listing is not implemented on Windows yet (M5-21)".into())
+    fn open_server(&self, names: &[String], id: &str) -> Result<(), String> {
+        processes::open_server(names, id)
     }
 
-    fn stop_server(&self, _names: &[String], _id: &str, _force: bool) -> Result<(), String> {
-        Err("Dev server controls are not implemented on Windows yet (M5-21)".into())
+    fn stop_server(&self, names: &[String], id: &str, force: bool) -> Result<(), String> {
+        processes::stop_server(names, id, force)
     }
 }
 
@@ -523,16 +525,16 @@ impl Rates for Windows {
 }
 
 impl Secrets for Windows {
-    fn secret_get(&self, _service: &str, _account: &str) -> Result<Option<String>, String> {
-        Err("Windows Credential Manager integration is not implemented yet (M5-17)".into())
+    fn secret_get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        secrets::get(service, account)
     }
 
-    fn secret_set(&self, _service: &str, _account: &str, _value: &str) -> Result<(), String> {
-        Err("Windows Credential Manager integration is not implemented yet (M5-17)".into())
+    fn secret_set(&self, service: &str, account: &str, value: &str) -> Result<(), String> {
+        secrets::set(service, account, value)
     }
 
-    fn secret_delete(&self, _service: &str, _account: &str) -> Result<(), String> {
-        Err("Windows Credential Manager integration is not implemented yet (M5-17)".into())
+    fn secret_delete(&self, service: &str, account: &str) -> Result<(), String> {
+        secrets::delete(service, account)
     }
 }
 

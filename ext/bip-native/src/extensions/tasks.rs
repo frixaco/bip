@@ -2,7 +2,7 @@
 //! Search and task engines stay warm between calls and shut down after 30s idle.
 
 use super::{STATUS, is_session_disabled, manifest, runtime, status};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use super::surface::Surface;
 use nsh_core::{JsonValue, prelude::*};
 use serde_json::json;
@@ -176,7 +176,7 @@ impl<T> SlotRegistry<T> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 thread_local! {
     static SLOTS: RefCell<SlotRegistry<Surface>> = RefCell::new(SlotRegistry::new());
 }
@@ -190,12 +190,12 @@ pub(super) fn wake_reaper() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn sync_owner_tasks(slots: &SlotRegistry<Surface>, owner: &str) {
     super::set_active_tasks(owner, slots.count_for_owner(owner));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn stop(route: &str) {
     SLOTS.with_borrow_mut(|slots| {
         if let Some(owner) = slots.stop_route(route) {
@@ -204,10 +204,10 @@ pub(super) fn stop(route: &str) {
     });
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) fn stop(_route: &str) {}
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn stop_owner(owner: &str) {
     SLOTS.with_borrow_mut(|slots| {
         if slots.stop_owner(owner) > 0 {
@@ -217,12 +217,12 @@ pub(super) fn stop_owner(owner: &str) {
     });
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) fn stop_owner(_owner: &str) {}
 
 /// Reap any idle task/search engines that have been inactive for at least `timeout`,
 /// plus any slots whose extension has been disabled.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn reap_idle_with(timeout: Duration) -> usize {
     let now = Instant::now();
     SLOTS.with_borrow_mut(|slots| {
@@ -245,12 +245,12 @@ pub(super) fn reap_idle_with(timeout: Duration) -> usize {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) fn reap_idle_with(_timeout: Duration) -> usize {
     0
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn ensure_reaper() {
     if REAPER_ACTIVE.swap(true, Ordering::AcqRel) {
         return;
@@ -357,7 +357,7 @@ fn validate(search: bool, result: JsonValue) -> Result<JsonValue, String> {
     Ok(JsonValue::Array(output))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) async fn invoke(route: String, query: String) -> Result<JsonValue, String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let (kind, path) = route.split_once(':').ok_or("Invalid task")?;
@@ -404,12 +404,12 @@ pub(super) async fn invoke(route: String, query: String) -> Result<JsonValue, St
     result
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) async fn invoke(_route: String, _query: String) -> Result<JsonValue, String> {
-    Err("Extension task runtime is only supported on macOS".into())
+    Err("Extension task runtime is not supported on this platform".into())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn run(
     route: &str,
     owner: &str,

@@ -23,6 +23,9 @@ serde_json = "1"
 [target.'cfg(target_os = "macos")'.dependencies]
 nsh-platform-macos = { version = "=0.11.0", default-features = false, features = ["js"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["js"] }
+
 [dev-dependencies]
 nsh-testing = { version = "=0.11.0", default-features = false }
 tempfile = "3"

@@ -6,11 +6,14 @@ mod modules;
 mod runtime;
 #[cfg(target_os = "macos")]
 mod surface;
+#[cfg(target_os = "windows")]
+#[path = "extensions/surface_win.rs"]
+mod surface;
 mod tasks;
 #[cfg(test)]
 mod tests;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use surface::register;
 
 use bip_platform::secrets::Secrets;
@@ -263,7 +266,7 @@ pub(super) fn record_log(name: &str, message: impl Into<String>) {
     map.entry(name.to_owned()).or_default().push_log(message);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn view_started(name: &str) {
     let mut map = STATUS.lock().unwrap();
     let entry = map.entry(name.to_owned()).or_default();
@@ -271,7 +274,7 @@ pub(super) fn view_started(name: &str) {
     entry.last_used_ms = Some(now_ms());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn view_stopped(name: &str) {
     let mut map = STATUS.lock().unwrap();
     if let Some(entry) = map.get_mut(name) {
@@ -390,12 +393,12 @@ pub(super) fn notify_change() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn evict_cache_later(owner: Option<String>) {
     surface::evict_island_cache_later(owner);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn evict_cache_later(_owner: Option<String>) {}
 
 /// Blocking manifest scan. The launcher can also do this on its catalog worker.
@@ -553,7 +556,7 @@ impl Extensions {
         .map_err(|e| e.to_string())??;
         let _ = run_on_main_thread(move || {
             tasks::stop_owner(&owner);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             surface::evict_island_cache(Some(&owner));
         })
         .await;
@@ -587,7 +590,7 @@ impl Extensions {
         let rollback_name = name.clone();
         let _ = run_on_main_thread(move || {
             tasks::stop_owner(&stop_owner);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             surface::evict_island_cache(Some(&stop_owner));
         })
         .await;
@@ -667,7 +670,7 @@ impl Extensions {
         let owner = name.clone();
         let _ = run_on_main_thread(move || {
             tasks::stop_owner(&owner);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             surface::evict_island_cache(Some(&owner));
         })
         .await;
@@ -713,7 +716,7 @@ impl Extensions {
         let owner = name.clone();
         let _ = run_on_main_thread(move || {
             tasks::stop_owner(&owner);
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             surface::evict_island_cache(Some(&owner));
         })
         .await;
@@ -804,16 +807,16 @@ impl Extensions {
             return Err("Invalid action id".into());
         }
         let widget_route = format!("{owner}/{widget}");
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             run_on_main_thread(move || surface::send_card_action(&widget_route, &action_id))
                 .await
                 .map_err(|e| e.to_string())?
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = widget_route;
-            Err("Card actions are only supported on macOS".into())
+            Err("Card actions are not supported on this platform".into())
         }
     }
 
@@ -824,7 +827,7 @@ impl Extensions {
         {
             return Err("Invalid extension name".into());
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             run_on_main_thread(move || surface::evict_island_cache(name.as_deref()))
                 .await

@@ -89,6 +89,12 @@ fn components(components: &nsh_platform_macos::Components) {
     extensions::register(components);
 }
 
+#[cfg(target_os = "windows")]
+#[native_components(windows)]
+fn components(components: &nsh_platform_windows::Components) {
+    extensions::register(components);
+}
+
 fn commands() -> Result<(), String> {
     let k = kernel()?;
     let mut guests = extensions::discover()?;

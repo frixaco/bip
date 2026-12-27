@@ -1,0 +1,278 @@
+//! Windows extension surface host using `nsh-platform-windows` `AppView` and `NativeComponent`.
+//!
+//! Mirrors macOS `surface.rs`: guest views receive only `nsh_base::registry()` (never Bip's
+//! privileged `bip-native` modules), enforce `runtime::extension_limits()`, and share the same
+//! `runtime::connect()` host channel and launcher card action delivery.
+
+use super::{manifest, runtime};
+use nsh_core::JsonValue;
+use nsh_platform_windows::{
+    AppOptions, AppView, Components, NativeComponent, set_ui_sets,
+    windows::Win32::Foundation::HWND,
+};
+use serde_json::json;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+};
+
+thread_local! {
+    static EMBEDDING: Cell<bool> = const { Cell::new(false) };
+    static LIVE_CARDS: RefCell<BTreeMap<String, Vec<Weak<AppView>>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+pub(crate) fn register(components: &Components) {
+    // AppView::new runs the shell's component registrar even for embedded views.
+    // Never let a guest construct nested AppViews or load arbitrary bundles.
+    if EMBEDDING.get() {
+        return;
+    }
+    components.register("bip.extension", Rc::new(|_| Box::new(Surface::new())));
+}
+
+fn create_app_view(theme_json: &str) -> Option<Rc<AppView>> {
+    EMBEDDING.set(true);
+    let created = AppView::new(
+        None,
+        AppOptions {
+            transparent: true,
+            limits: runtime::extension_limits(),
+            ..Default::default()
+        },
+    )
+    .ok();
+    EMBEDDING.set(false);
+    if let Some(ref view) = created {
+        let _ = view.set_theme_overrides(Some(theme_json));
+    }
+    created
+}
+
+fn register_live_card(widget_route: &str, app_view: &Rc<AppView>) {
+    LIVE_CARDS.with_borrow_mut(|cards| {
+        let list = cards.entry(widget_route.to_owned()).or_default();
+        list.retain(|w| w.upgrade().is_some());
+        if !list
+            .iter()
+            .any(|w| w.upgrade().is_some_and(|existing| Rc::ptr_eq(&existing, app_view)))
+        {
+            list.push(Rc::downgrade(app_view));
+        }
+    });
+}
+
+fn unregister_live_card(widget_route: &str, app_view: &Rc<AppView>) {
+    LIVE_CARDS.with_borrow_mut(|cards| {
+        if let Some(list) = cards.get_mut(widget_route) {
+            list.retain(|w| {
+                w.upgrade()
+                    .is_some_and(|existing| !Rc::ptr_eq(&existing, app_view))
+            });
+            if list.is_empty() {
+                cards.remove(widget_route);
+            }
+        }
+    });
+}
+
+/// Deliver a contextual card action directly to mounted launcher widget(s).
+/// Must be called on the UI thread.
+pub(super) fn send_card_action(widget_route: &str, action_id: &str) -> Result<(), String> {
+    let mut sent = 0usize;
+    LIVE_CARDS.with_borrow_mut(|cards| {
+        if let Some(list) = cards.get_mut(widget_route) {
+            list.retain(|weak| match weak.upgrade() {
+                Some(av) => {
+                    if av
+                        .host()
+                        .send("bip.card_action", json!({ "id": action_id }))
+                        .is_ok()
+                    {
+                        sent += 1;
+                    }
+                    true
+                }
+                None => false,
+            });
+            if list.is_empty() {
+                cards.remove(widget_route);
+            }
+        }
+    });
+    if sent == 0 {
+        return Err("Launcher widget is not mounted".into());
+    }
+    Ok(())
+}
+
+/// Dynamic Island is macOS-only (Decision 12), so island cache eviction is a no-op on Windows.
+pub(super) fn evict_island_cache(_owner: Option<&str>) {}
+
+pub(super) fn evict_island_cache_later(_owner: Option<String>) {}
+
+pub(super) struct Surface {
+    pub(super) view: Option<Rc<AppView>>,
+    mounted: bool,
+    track_view: bool,
+    owner: Option<String>,
+    route: Option<String>,
+    widget: Option<String>,
+    program: Option<JsonValue>,
+}
+
+impl Surface {
+    pub(super) fn new() -> Self {
+        // nsh-platform-windows queries NativeComponent::window() immediately after
+        // construction, so create the child AppView here to expose its HWND up front.
+        let view = create_app_view(&runtime::merged_theme_json());
+        Self {
+            view,
+            mounted: false,
+            track_view: true,
+            owner: None,
+            route: None,
+            widget: None,
+            program: None,
+        }
+    }
+
+    pub(super) fn new_task() -> Self {
+        let view = create_app_view(&runtime::merged_theme_json());
+        Self {
+            view,
+            mounted: false,
+            track_view: false,
+            owner: None,
+            route: None,
+            widget: None,
+            program: None,
+        }
+    }
+
+    pub(super) fn host(&self) -> nsh_engine::HostChannel {
+        self.view
+            .as_ref()
+            .expect("task surface always holds an AppView")
+            .host()
+    }
+
+    fn stop_view(&mut self) {
+        if let Some(ref view) = self.view {
+            if let Some(ref widget) = self.widget {
+                unregister_live_card(widget, view);
+            }
+            view.stop();
+        }
+        if self.track_view {
+            if let Some(prev) = self.owner.take() {
+                super::view_stopped(&prev);
+            }
+        }
+        self.route = None;
+        self.widget = None;
+        self.program = None;
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        self.stop_view();
+    }
+}
+
+impl NativeComponent for Surface {
+    fn window(&self) -> Option<HWND> {
+        self.view.as_ref().map(|v| v.hwnd())
+    }
+
+    fn set_prop(&mut self, key: &str, value: Option<&JsonValue>) {
+        if key == "activation" {
+            if self.mounted
+                && let Some(ref view) = self.view
+            {
+                let _ = view.host().send("bip.press", JsonValue::Null);
+            }
+            self.mounted = true;
+            return;
+        }
+        if key != "program" {
+            return;
+        }
+        let Some(program) = value else {
+            return self.stop_view();
+        };
+        let Some(name) = program["name"]
+            .as_str()
+            .filter(|s| manifest::slug(s) && !super::is_session_disabled(s))
+        else {
+            return self.stop_view();
+        };
+        let route = program["route"].as_str();
+        let widget = program["widget"].as_str();
+        let bundled_trusted = program["bundled"].as_bool().unwrap_or(false);
+
+        if self.program.as_ref() == Some(program) && self.view.is_some() {
+            return;
+        }
+
+        let Some(bundle) = runtime::bundle(name, program) else {
+            return self.stop_view();
+        };
+        self.load(
+            name,
+            runtime::access_of(program),
+            bundled_trusted,
+            widget.map(str::to_owned),
+            bundle,
+            false,
+        );
+        self.route = route.map(str::to_owned);
+        self.widget = widget.map(str::to_owned);
+        self.program = Some(program.clone());
+        if route.is_some_and(|r| r.starts_with("launcher:"))
+            && let (Some(w), Some(av)) = (widget, &self.view)
+        {
+            register_live_card(w, av);
+        }
+    }
+}
+
+impl Surface {
+    pub(super) fn load(
+        &mut self,
+        name: &str,
+        access: bip_core::extensions::Access,
+        bundled_trusted: bool,
+        widget_route: Option<String>,
+        bundle: nsh_engine::Bundle,
+        _is_island: bool,
+    ) {
+        self.stop_view();
+        let theme_json = runtime::merged_theme_json();
+        let Some(app_view) = self.view.clone().or_else(|| {
+            let created = create_app_view(&theme_json);
+            self.view = created.clone();
+            created
+        }) else {
+            return;
+        };
+        runtime::connect(&app_view.host(), name, access, bundled_trusted, widget_route);
+        app_view.set_limits(runtime::extension_limits());
+
+        struct RestoreShell;
+        impl Drop for RestoreShell {
+            fn drop(&mut self) {
+                set_ui_sets(vec![nsh_base::registry(), crate::registry()]);
+            }
+        }
+        let _restore = RestoreShell;
+        set_ui_sets(vec![nsh_base::registry()]);
+        let _ = app_view.set_theme_overrides(Some(&theme_json));
+        app_view.load(bundle.into());
+        if self.track_view {
+            self.owner = Some(name.to_owned());
+            super::view_started(name);
+        }
+    }
+}
