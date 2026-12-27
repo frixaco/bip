@@ -36,26 +36,62 @@ pub fn resolve_crypto_url(
     Ok(resolved)
 }
 
+fn is_disallowed_rate_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    let stripped = lower.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = stripped.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
 fn validate_https_url(url: &str) -> Result<(), String> {
-    let Some(rest) = url.strip_prefix("https://") else {
+    if !url.starts_with("https://") {
         return Err("Rate source URL must use https://".into());
-    };
-    if rest.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    }
+    if !crate::util::valid_https_url(url) {
         return Err("Invalid rate source URL".into());
     }
+    let rest = &url["https://".len()..];
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') {
-        return Err("Invalid rate source host".into());
-    }
-    let host = authority.split(':').next().unwrap_or_default();
-    if host.is_empty()
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-    {
-        return Err("Invalid rate source host".into());
+    let host = if let Some(after) = authority.strip_prefix('[') {
+        after.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    if is_disallowed_rate_host(host) {
+        return Err("Rate source host must be a public address".into());
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_http_status(stderr: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(stderr).ok()?;
+    let last = text.lines().rev().find(|line| !line.trim().is_empty())?;
+    let trimmed = last.trim();
+    (trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| trimmed.parse::<u16>().ok())
+        .flatten()
 }
 
 /// Only the configured feed URL and public UTC publication date cross this boundary.
@@ -115,12 +151,13 @@ fn download(url: &str) -> Result<Option<Vec<u8>>, String> {
         // or upload flags. Do not follow redirects off the selected endpoint.
         .args([
             "-q",
+            "--globoff",
             "--silent",
             "--fail",
             "--proto",
             "=https",
             "--write-out",
-            "%{stderr}%{response_code}",
+            "%{stderr}\n%{response_code}\n",
         ])
         .args([
             "--connect-timeout",
@@ -133,10 +170,11 @@ fn download(url: &str) -> Result<Option<Vec<u8>>, String> {
         .args(["--", url])
         .output()
         .map_err(|e| format!("Could not start currency download: {e}"))?;
-    if output.status.code() == Some(22) && output.stderr == b"404" {
+    let status = parse_http_status(&output.stderr);
+    if output.status.code() == Some(22) && status == Some(404) {
         return Ok(None);
     }
-    if !output.status.success() || output.stderr != b"200" {
+    if !output.status.success() || status != Some(200) {
         return Err("Could not download exchange rates".into());
     }
     Ok(Some(output.stdout))
@@ -188,6 +226,14 @@ mod tests {
             "https://user:pass@example.com/rates",
             "https://example.com/rates with space",
             "https://example.com/rates\nheader",
+            "https://example.com:bogus/rates",
+            "https://example.com:0/rates",
+            "https://localhost/rates",
+            "https://127.0.0.1/rates",
+            "https://[::1]/rates",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.1/rates",
+            "https://192.168.1.1/rates",
             "not-a-url",
         ] {
             assert!(resolve_fiat_url(Some(bad)).is_err(), "fiat accepted {bad}");
@@ -196,6 +242,7 @@ mod tests {
                 "crypto accepted {bad}"
             );
         }
+        assert!(resolve_fiat_url(Some("https://rates.example.com:8443/v2")).is_ok());
         assert!(
             resolve_crypto_url(
                 (2024, 2, 29),
@@ -204,5 +251,17 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn parses_trailing_http_status_line_cleanly() {
+        assert_eq!(parse_http_status(b"200"), Some(200));
+        assert_eq!(parse_http_status(b"\n200\n"), Some(200));
+        assert_eq!(
+            parse_http_status(b"curl: warning something\n404\n"),
+            Some(404)
+        );
+        assert_eq!(parse_http_status(b""), None);
+        assert_eq!(parse_http_status(b"curl: failed\n"), None);
     }
 }

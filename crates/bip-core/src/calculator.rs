@@ -160,11 +160,12 @@ fn fiat(bytes: &[u8]) -> Result<Table, String> {
 fn published_coins(source: &impl Rates, date: NaiveDate, crypto_url: Option<&str>) -> Option<Table> {
     // At UTC midnight both hosts can still be waiting for the daily release.
     // Do not treat an outage or a malformed response as a publication delay.
-    let primary = crypto(source, date, false, crypto_url);
+    let custom_url = crypto_url.filter(|&u| u != bip_platform::rates::DEFAULT_CRYPTO_URL);
+    let primary = crypto(source, date, false, custom_url);
     if let Ok(Some(values)) = primary {
         return Some(values);
     }
-    if let Some(custom) = crypto_url {
+    if let Some(custom) = custom_url {
         if matches!(primary, Ok(None)) && custom.contains("{date}") {
             let previous = date.pred_opt()?;
             return crypto(source, previous, false, Some(custom)).ok().flatten();
@@ -228,7 +229,23 @@ struct Entry {
     answer: String,
 }
 
+fn read_history_entries_lenient(data: &Path) -> Result<Vec<Entry>, String> {
+    let path = data.join(HISTORY);
+    match fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(entries) => Ok(entries),
+            Err(e) => {
+                eprintln!("Calculator: ignoring corrupt {HISTORY} ({e})");
+                Ok(Vec::new())
+            }
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn record_unlocked(data: &Path, query: &str, answer: &str) -> Result<(), String> {
+    // Refuse to overwrite a damaged history file silently on write; readers degrade cleanly.
     let mut entries: Vec<Entry> = read(&data.join(HISTORY))?.unwrap_or_default();
     if entries
         .first()
@@ -255,7 +272,7 @@ pub fn record(data: &Path, query: &str, answer: &str) -> Result<(), String> {
 }
 
 pub fn history(data: &Path, query: &str) -> Result<Vec<Row>, String> {
-    let entries: Vec<Entry> = read(&data.join(HISTORY))?.unwrap_or_default();
+    let entries = read_history_entries_lenient(data)?;
     let term = query.trim().to_lowercase();
     Ok(entries
         .into_iter()
@@ -493,10 +510,11 @@ mod tests {
 
     #[test]
     fn custom_rate_source_urls_are_forwarded_and_fallback_dated_templates() {
+        type CryptoCall = ((i32, u8, u8), bool, Option<String>);
         #[derive(Default)]
         struct Recording {
             fiat_urls: RefCell<Vec<Option<String>>>,
-            crypto_calls: RefCell<Vec<((i32, u8, u8), bool, Option<String>)>>,
+            crypto_calls: RefCell<Vec<CryptoCall>>,
             miss_first_day: bool,
         }
 
@@ -557,6 +575,17 @@ mod tests {
                 ((2024, 2, 29), false, Some(crypto_override.to_owned())),
             ]
         );
+    }
+
+    #[test]
+    fn corrupt_calculator_history_recovers_to_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HISTORY);
+        fs::write(&path, b"{not valid json").unwrap();
+        // Reading corrupt history degrades cleanly to empty without erroring.
+        assert!(history(dir.path(), "").unwrap().is_empty());
+        // Writing refuses to clobber a damaged file silently.
+        assert!(record(dir.path(), "2 + 2", "4").is_err());
     }
 
     #[test]

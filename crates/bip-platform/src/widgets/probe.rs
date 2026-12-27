@@ -31,23 +31,34 @@ struct Output {
 
 impl Read for Output {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let ms = self
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis();
-        let mut fd = libc::pollfd {
-            fd: self.pipe.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        if ms == 0 {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        // SAFETY: One live descriptor, read only here. Never block on an incomplete line.
-        match unsafe { libc::poll(&mut fd, 1, ms as i32) } {
-            -1 => Err(io::Error::last_os_error()),
-            0 => Err(io::ErrorKind::TimedOut.into()),
-            _ => self.pipe.read(buf),
+        loop {
+            let ms = self
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            if ms == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let mut fd = libc::pollfd {
+                fd: self.pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: One live descriptor, read only here. Never block on an incomplete line.
+            match unsafe { libc::poll(&mut fd, 1, ms.min(i32::MAX as u128) as i32) } {
+                -1 => {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                0 => return Err(io::ErrorKind::TimedOut.into()),
+                _ => match self.pipe.read(buf) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    other => return other,
+                },
+            }
         }
     }
 }
@@ -97,7 +108,7 @@ fn spawn(tool: &str, args: &[&str], deadline: Instant) -> io::Result<(PipeWriter
     }
     let path = env::join_paths(paths).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut envp = vec![CString::new(format!("PATH={}", path.to_string_lossy()))?];
-    for key in ["HOME", "TMPDIR", "USER", "LANG", "CODEX_HOME"] {
+    for key in ["HOME", "TMPDIR", "USER", "LANG"] {
         if let Some(value) = vars.get(std::ffi::OsStr::new(key)) {
             envp.push(CString::new(format!("{key}={}", value.to_string_lossy()))?);
         }
@@ -138,14 +149,11 @@ fn spawn(tool: &str, args: &[&str], deadline: Instant) -> io::Result<(PipeWriter
                 0,
             ))?;
             // Private libSystem SPI: don't give these tools bip's TCC grants.
-            type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, i32) -> i32;
-            let name = c"responsibility_spawnattrs_setdisclaim";
-            let symbol = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
-            if symbol.is_null() {
-                eprintln!("macOS cannot isolate {tool} from bip's permissions");
-            } else {
-                let set = std::mem::transmute::<*mut libc::c_void, Disclaim>(symbol);
+            // Per docs/DESIGN.md, fail open with a notice if macOS removes the SPI.
+            if let Some(set) = crate::commands::disclaim() {
                 check(set(&mut attr, 1))?;
+            } else {
+                eprintln!("macOS cannot isolate {tool} from bip's permissions");
             }
             check(libc::posix_spawn(
                 &mut pid,

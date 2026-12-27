@@ -106,12 +106,11 @@ pub fn merge_theme(base_json: &str, overrides: &ThemeOverrides) -> Result<JsonVa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn missing_theme_toml_returns_empty_overrides() {
-        let dir = PathBuf::from("/tmp/bip-nonexistent-theme-test-dir");
-        assert_eq!(load_theme(&dir).unwrap(), ThemeOverrides::default());
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_theme(dir.path()).unwrap(), ThemeOverrides::default());
     }
 
     #[test]
@@ -131,18 +130,15 @@ mod tests {
 
     #[test]
     fn load_theme_follows_symlink_and_reloads() {
-        let dir = std::env::temp_dir().join(format!("bip-theme-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let real = dir.join("dotfiles-theme.toml");
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles-theme.toml");
         fs::write(&real, "[dark]\nprimary = \"#22c55e\"\n").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&real, dir.join("theme.toml")).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join("theme.toml")).unwrap();
         #[cfg(not(unix))]
-        fs::copy(&real, dir.join("theme.toml")).unwrap();
-        let loaded = load_theme(&dir).unwrap();
+        fs::copy(&real, dir.path().join("theme.toml")).unwrap();
+        let loaded = load_theme(dir.path()).unwrap();
         assert_eq!(loaded.dark.get("primary").unwrap(), "#22c55e");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -206,7 +202,13 @@ mod tests {
         let merged = merge_theme(base_json, &overrides).unwrap();
         assert_eq!(merged["cssVars"]["theme"]["radius"], 14);
         assert_eq!(merged["cssVars"]["dark"]["primary"], "#38bdf8");
-        assert_eq!(merged["cssVars"]["dark"]["surface-opaque"], "#18191c");
-        assert_eq!(merged["cssVars"]["light"]["primary"], "#d97706");
+        assert_eq!(
+            merged["cssVars"]["dark"]["surface-opaque"],
+            parsed_base["cssVars"]["dark"]["surface-opaque"]
+        );
+        assert_eq!(
+            merged["cssVars"]["light"]["primary"],
+            parsed_base["cssVars"]["light"]["primary"]
+        );
     }
 }

@@ -4,7 +4,7 @@ import { Menu, revealPath } from "nsh/desktop";
 import { Bip, ExtensionSurface, FileDragSource } from "bip-native";
 import { poll } from "../state/media";
 import { power, runPower } from "../state/power";
-import { extensionWidgets } from "../state/profile";
+import { capabilities, extensionWidgets } from "../state/profile";
 import { Icon, IconButton, type IconName } from "../ui";
 
 export type Activity = {
@@ -223,7 +223,7 @@ function ShelfTile(p: {
         [
           { label: "Copy File", disabled: !available, onSelect: () => p.copyOne(id) },
           { label: "Copy Path", onSelect: () => p.copyPath(path) },
-          { label: "Show in Finder", disabled: !available, onSelect: () => p.reveal(path) },
+          { label: `Show in ${capabilities().fileManagerName}`, disabled: !available, onSelect: () => p.reveal(path) },
           { type: "separator" },
           { label: "Remove from Shelf", onSelect: () => p.remove(id) },
         ],
@@ -244,7 +244,7 @@ function ShelfTile(p: {
             onSelect: () => p.dragAll(files),
           },
           {
-            label: "Show First in Finder",
+            label: `Show First in ${capabilities().fileManagerName}`,
             disabled: available.length === 0,
             onSelect: () => { if (available[0]) p.reveal(available[0].path); },
           },

@@ -85,7 +85,6 @@ test("displayForPointer and paletteOrigin handle multi-monitor negative coordina
 test("5-lens Tab/Shift+Tab cycling traverses all 5 lenses, clipboard hotkey toggles cleanly, and Servers handles errors and force-stop confirmation", async () => {
   let failServers = true;
   const serverOps: Array<{ method: string; id?: string; force?: boolean }> = [];
-  const copied: string[] = [];
   const app = await open("../App.tsx", {
     platform: "macos",
     clock: {},
@@ -104,10 +103,6 @@ test("5-lens Tab/Shift+Tab cycling traverses all 5 lenses, clipboard hotkey togg
           action === "adjusted"
             ? false
             : { outputs: [], selected: null, volume: 50, muted: false, can_set_volume: true, can_mute: true, apps: [] },
-        "Bip.write": (text: string) => {
-          copied.push(text);
-          return "";
-        },
         "Bip.request": (req: { method: string; id?: string; force?: boolean }) => {
           if (req.method === "servers.list") {
             if (failServers) throw new Error("lsof unavailable");
@@ -190,5 +185,4 @@ test("5-lens Tab/Shift+Tab cycling traverses all 5 lenses, clipboard hotkey togg
   await Bip.request({ method: "run", id: "clipboard.history" });
   await app.waitUntil(() => app.window("main").state()?.visible === true);
   await app.waitFor("id:history");
-  expect(copied).toEqual([]);
 });

@@ -2,10 +2,11 @@ import { Text, View, keymap, signal } from "nsh";
 import { Button, Input } from "nsh/base";
 import { FileDialog } from "nsh/desktop";
 import { Bip } from "bip-native";
-import { profile, refresh, save } from "../state/profile";
-import { Choices, Control, Dropdown, Icon, IconButton, Toggle, type IconName } from "../ui";
+import { message, profile, refresh, save } from "../state/profile";
+import { Choices, Control, Dropdown, Icon, IconButton, Toggle, formatShortcutHint, type IconName } from "../ui";
 import { cardSurface, inputBase } from "../ui/tokens";
-import { ChordRecorder, clearRecording, normalizeChord } from "./Bindings";
+import { normalizeChord } from "../state/chords";
+import { ChordRecorder, clearRecording } from "../ui/ChordRecorder";
 
 export type ScriptCommand = {
   id: string;
@@ -129,20 +130,36 @@ export function CommandEditor(p: {
         showInSearch: showInSearch(),
       }) as ScriptCommand;
 
-      if (prevChord && prevChord !== nextChord) {
-        await save("hotkeys", prevChord, null);
-      }
       if (nextChord && nextChord !== prevChord) {
-        await save("hotkeys", nextChord, saved.id);
+        const savedChord = await save("hotkeys", nextChord, saved.id);
+        if (!savedChord) {
+          error.set(message() || "Could not save shortcut.");
+          return;
+        }
+      }
+      if (prevChord && prevChord !== nextChord) {
+        const clearedChord = await save("hotkeys", prevChord, null);
+        if (!clearedChord) {
+          error.set(message() || "Could not clear previous shortcut.");
+          return;
+        }
       }
 
       const trimmedAlias = alias().trim();
       const prevAlias = (p.initialAlias ?? "").trim();
       if (trimmedAlias !== prevAlias) {
-        await save("aliases", saved.id, trimmedAlias || null);
+        const savedAlias = await save("aliases", saved.id, trimmedAlias || null);
+        if (!savedAlias) {
+          error.set(message() || "Could not save alias.");
+          return;
+        }
       }
 
-      await refresh("config");
+      const refreshed = await refresh("config");
+      if (!refreshed) {
+        error.set(message() || "Could not reload configuration.");
+        return;
+      }
       p.onSaved(saved);
     } catch (e) {
       error.set(String(e).replace(/^(Error: )+/, ""));
@@ -183,7 +200,7 @@ export function CommandEditor(p: {
           <Text class="text-[12px] font-medium text-primary-foreground">
             {saving() ? "Saving…" : "Save Command"}
           </Text>
-          <Text class="text-[10.5px] text-primary-foreground/75">⌘↵</Text>
+          <Text class="text-[10.5px] text-primary-foreground/75">{formatShortcutHint("⌘↵")}</Text>
         </Button>
       </View>
 

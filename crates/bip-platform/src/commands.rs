@@ -3,6 +3,8 @@ mod files;
 #[cfg(target_os = "macos")]
 mod process;
 
+#[cfg(target_os = "macos")]
+pub(crate) use process::disclaim;
 pub use files::OpenWith;
 use std::{fs, io, path::Path, time::Duration};
 
@@ -82,7 +84,7 @@ pub trait Commands {
 #[cfg(target_os = "macos")]
 mod mac {
     use super::{Commands, ExecOutput, ExecSpec, Script, files, process};
-    use crate::Mac;
+    use crate::{Mac, audio::Audio};
     use objc2::rc::autoreleasepool;
     use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
     use objc2_foundation::{
@@ -103,10 +105,11 @@ mod mac {
     }
 
     fn executable(&self, path: &Path) -> io::Result<fs::File> {
-        // Even a FIFO accidentally placed in commands/ must not hang discovery.
+        // Even a FIFO accidentally placed in commands/ must not hang discovery,
+        // and symlinks are rejected on script discovery/approval checks.
         let file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
             .open(path)?;
         let meta = file.metadata()?;
         if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
@@ -116,19 +119,7 @@ mod mac {
     }
 
     fn digest(&self, bytes: &[u8]) -> [u8; 32] {
-        unsafe extern "C" {
-            fn CC_SHA256(data: *const u8, len: u32, digest: *mut u8) -> *mut u8;
-        }
-        let mut hash = [0; 32];
-        // SAFETY: CommonCrypto reads len bytes and writes one SHA-256 digest.
-        unsafe {
-            CC_SHA256(
-                bytes.as_ptr(),
-                bytes.len().try_into().unwrap(),
-                hash.as_mut_ptr(),
-            )
-        };
-        hash
+        crate::crypto::sha256(bytes)
     }
 
     fn confirmation_token(&self) -> String {
@@ -181,13 +172,7 @@ mod mac {
                     "tell application \"System Events\" to tell appearance preferences to set dark mode to not dark mode",
                 ],
             ),
-            "mute" => tool(
-                "/usr/bin/osascript",
-                &[
-                    "-e",
-                    "set volume output muted (not (output muted of (get volume settings)))",
-                ],
-            ),
+            "mute" => toggle_mute(self),
             "empty-trash" => tool(
                 "/usr/bin/osascript",
                 &["-e", "tell application \"Finder\" to empty trash"],
@@ -268,7 +253,7 @@ mod mac {
                 std::thread::spawn(move || preview.wait());
                 Ok(())
             }
-            "edit" => tool("/usr/bin/open", &["-t", name]),
+            "edit" => tool("/usr/bin/open", &["-t", "--", name]),
             "terminal" => {
                 let dir = if path.is_dir() {
                     path
@@ -277,7 +262,7 @@ mod mac {
                 };
                 tool(
                     "/usr/bin/open",
-                    &["-b", "com.apple.Terminal", dir.to_str().unwrap()],
+                    &["-b", "com.apple.Terminal", "--", dir.to_str().unwrap()],
                 )
             }
             "duplicate" => {
@@ -293,6 +278,23 @@ mod mac {
             _ => Err("Unknown file action".into()),
         })
     }
+}
+
+fn toggle_mute(mac: &Mac) -> Result<(), String> {
+    if let Ok(outputs) = mac.outputs()
+        && let (Some(id), Some(muted)) = (outputs.selected, outputs.muted)
+        && outputs.can_mute
+        && mac.set_muted(id, !muted).is_ok()
+    {
+        return Ok(());
+    }
+    tool(
+        "/usr/bin/osascript",
+        &[
+            "-e",
+            "set volume output muted (not (output muted of (get volume settings)))",
+        ],
+    )
 }
 
 fn trash_item(path: &Path) -> Result<(&str, fs::Metadata), String> {
@@ -479,5 +481,84 @@ fn eject() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::SYSTEM_ACTIONS;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn copy_name_increments_and_preserves_extensions_and_dir_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("report.tar.gz");
+        fs::write(&file, b"x").unwrap();
+        assert_eq!(
+            copy_name(&file).unwrap(),
+            dir.path().join("report.tar copy.gz").to_str().unwrap()
+        );
+        fs::write(dir.path().join("report.tar copy.gz"), b"x").unwrap();
+        assert_eq!(
+            copy_name(&file).unwrap(),
+            dir.path().join("report.tar copy 2.gz").to_str().unwrap()
+        );
+
+        let folder = dir.path().join("archive.v1");
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(
+            copy_name(&folder).unwrap(),
+            dir.path().join("archive.v1 copy").to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn digest_matches_sha256_and_confirmation_tokens_are_unique_hex() {
+        let digest = Mac.digest(b"abc");
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(Mac.digest(b""), crate::crypto::sha256(b""));
+
+        let first = Mac.confirmation_token();
+        let second = Mac.confirmation_token();
+        assert_eq!(first.len(), 32);
+        assert!(first.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn executable_accepts_regular_exec_and_rejects_symlinks_and_non_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("ok.sh");
+        fs::write(&script, b"#!/bin/sh\necho ok\n").unwrap();
+        assert!(Mac.executable(&script).is_err());
+
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Mac.executable(&script).is_ok());
+
+        let link = dir.path().join("link.sh");
+        symlink(&script, &link).unwrap();
+        assert!(Mac.executable(&link).is_err());
+    }
+
+    #[test]
+    fn system_actions_list_and_confirm_prompts_are_consistent() {
+        let mut seen = std::collections::HashSet::new();
+        for &(id, title) in SYSTEM_ACTIONS {
+            assert!(!id.is_empty() && !title.is_empty());
+            assert!(seen.insert(id), "duplicate system action {id}");
+        }
+        for destructive in ["restart", "shut-down", "log-out", "empty-trash", "quit-all"] {
+            assert!(seen.contains(destructive));
+            assert!(Mac.system_action_confirm_prompt(destructive).is_some());
+        }
+        for safe in ["lock", "sleep", "mute", "toggle-appearance"] {
+            assert!(seen.contains(safe));
+            assert!(Mac.system_action_confirm_prompt(safe).is_none());
+        }
+    }
 }
 }

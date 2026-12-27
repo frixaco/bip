@@ -51,6 +51,7 @@ pub struct Catalog {
     pub files: Option<Arc<FileSource>>,
     pub warning: Option<String>,
     pub calc: bip_calc::Context,
+    default_home_apps: &'static [&'static str],
 }
 
 pub(crate) fn typo_budget(query: &str) -> usize {
@@ -149,6 +150,7 @@ impl Catalog {
                 currency: "USD".into(),
                 rates: HashMap::new(),
             },
+            default_home_apps: platform.default_home_apps(),
         };
         this.replace_apps(platform.bundles(), vec![]);
         if let Err(e) = this.reload() {
@@ -604,7 +606,12 @@ impl Catalog {
             match bip_calc::answer_at(input, &self.calc, now, currency) {
                 Ok(Some(answer)) => {
                     let mut actions = vec!["copy", "paste", "use", "unformatted", "equation"];
-                    if bip_calc::swap_units_at(input, &self.calc, now, currency).is_some() {
+                    // Only unit/currency conversions can swap; every such answer includes a
+                    // space-separated unit/currency suffix and no time colon.
+                    if answer.contains(' ')
+                        && !answer.contains(':')
+                        && bip_calc::swap_units_at(input, &self.calc, now, currency).is_some()
+                    {
                         actions.push("swap");
                     }
                     actions.extend(["history", "rates"]);
@@ -631,9 +638,10 @@ impl Catalog {
                 }
                 Ok(None) => {}
             }
-            if let Some(row) = crate::translation::pending(input) {
-                return vec![row];
-            }
+        }
+        // Inline translation is independent of `[calculator].enabled`.
+        if let Some(row) = crate::translation::pending(input) {
+            return vec![row];
         }
         if query.len() > 256 {
             return vec![];
@@ -692,10 +700,10 @@ impl Catalog {
             }
             if !pane_only {
                 for (id, alias) in &self.settings.aliases {
-                    if alias.eq_ignore_ascii_case(term) || alias.to_lowercase() == term {
-                        if let Some(&i) = self.entry_index.get(id) {
-                            scores[i] = Some(((5, true, 0), None));
-                        }
+                    if (alias.eq_ignore_ascii_case(term) || alias.to_lowercase() == term)
+                        && let Some(&i) = self.entry_index.get(id)
+                    {
+                        scores[i] = Some(((5, true, 0), None));
                     }
                 }
             }
@@ -731,13 +739,7 @@ impl Catalog {
             .filter_map(|id| self.entry_index.get(id).map(|&i| &self.entries[i]))
             .map(|e| self.decorate(e, "Favorites"))
             .collect();
-        let first = [
-            "com.apple.finder",
-            "com.apple.Safari",
-            "com.apple.Notes",
-            "com.apple.iCal",
-            "com.apple.calculator",
-        ];
+        let first = self.default_home_apps;
         let mut rest: Vec<_> = self
             .entries
             .iter()
@@ -752,7 +754,7 @@ impl Catalog {
                 Reverse(self.history.score(&e.id, "", now)),
                 first
                     .iter()
-                    .position(|id| *id == e.id)
+                    .position(|id| id.eq_ignore_ascii_case(&e.id))
                     .unwrap_or(first.len()),
                 &e.label,
             )

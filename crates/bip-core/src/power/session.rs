@@ -135,11 +135,11 @@ fn add(base: i64, seconds: i64) -> Result<i64, String> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Saved {
     // None is stopped; zero is a manual session without an end.
-    manual: Option<i64>,
-    suppression: Option<Rules>,
-    duration: Option<i64>,
-    until: Option<i64>,
-    saw_power: bool,
+    pub(super) manual: Option<i64>,
+    pub(super) suppression: Option<Rules>,
+    pub(super) duration: Option<i64>,
+    pub(super) until: Option<i64>,
+    pub(super) saw_power: bool,
     pub withheld: bool,
 }
 

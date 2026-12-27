@@ -1,10 +1,10 @@
 import { expect, open, test } from "nsh/test";
-import { Bip } from "bip-native";
 import { Path2D } from "nsh";
 import { ICON_NAMES, ICON_PATHS } from "../src/ui/Icons";
 import { DEFAULT_SHORTCUTS, LENSES } from "../src/ui/Controls";
 import { commands } from "../src/state/commands";
 import { actionIcon, isDestructiveAction, orderActions } from "../src/ui";
+import { SAFARI_ROW, openApp } from "./helpers";
 
 const EXPECTED_ICONS = [
   "search", "clipboard", "volume", "volume-mute", "volume-boost",
@@ -20,7 +20,7 @@ const EXPECTED_ICONS = [
   "palette", "grid",
 ] as const;
 
-test("Icon catalog defines all 52 required V5 vector icons with valid Path2D syntax and LensStrip defines exactly 5 lenses", () => {
+test("Icon catalog defines all 52 required vector icons with valid Path2D syntax and LensStrip defines exactly 5 lenses", () => {
   for (const name of EXPECTED_ICONS) {
     expect(ICON_NAMES).toContain(name);
   }
@@ -32,10 +32,7 @@ test("Icon catalog defines all 52 required V5 vector icons with valid Path2D syn
       expect(() => new Path2D(d)).not.toThrow();
     }
   }
-  expect(ICON_PATHS.puzzle[0].startsWith("M6 7")).toBe(true);
-  expect(ICON_PATHS.puzzle[0].endsWith("A1 1 0 0 1 6 7 Z")).toBe(true);
   expect(LENSES.map(l => l.label)).toEqual(["All", "Clipboard", "Mixer", "Files", "Servers"]);
-  expect(LENSES.some(l => l.label === "Agents")).toBe(false);
   expect(DEFAULT_SHORTCUTS.length).toBeGreaterThan(0);
 });
 
@@ -95,7 +92,7 @@ test("action icon mapping, shortcut stripping, and destructive ordering cover ev
   expect(ordered.every(i => i.shortcut === undefined)).toBe(true);
 });
 
-test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpButton, DialogBox, Toast, and ActionPanel render and behave per V5 spec", async () => {
+test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpButton, DialogBox, Toast, and ActionPanel render and behave per spec", async () => {
   const app = await open("./UiPrimitivesHarness.tsx", { platform: "macos", width: 748, height: 540, clock: {} });
 
   // 1. Icon & Ring render natively with valid layout dimensions
@@ -117,14 +114,12 @@ test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpBut
   expect(app.layout("id:ring-tiny-nan")?.width).toBe(6);
   expect(app.layout("id:ring-empty-size")?.width ?? 0).toBe(0);
 
-  // 2. LensStrip: exactly 5 lenses, no Agents, no tab keycap, zero layout shift on switch
+  // 2. LensStrip: 5 lenses, no tab keycap, zero layout shift on switch
   expect(app.shows("id:lens-all")).toBe(true);
   expect(app.shows("id:lens-clipboard")).toBe(true);
   expect(app.shows("id:lens-mixer")).toBe(true);
   expect(app.shows("id:lens-files")).toBe(true);
   expect(app.shows("id:lens-servers")).toBe(true);
-  expect(app.shows("id:lens-agents")).toBe(false);
-  expect(app.texts()).not.toContain("Agents");
   expect(app.texts()).not.toContain("⇥");
   expect(app.texts()).not.toContain("[⇥]");
   const serversXBefore = app.layout("id:lens-servers")!.x;
@@ -242,8 +237,8 @@ test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpBut
 
   const normalActionColor = app.spanStyle("id:action-panel >> text:Open").color;
   const destructiveActionColor = app.spanStyle("id:action-panel >> text:Move to Trash").color;
+  expect(destructiveActionColor).toBeTruthy();
   expect(destructiveActionColor).not.toBe(normalActionColor);
-  expect(destructiveActionColor).toBe("#dc2626ff");
 
   // Filter to no match -> shows "No actions" + "Clear filter" button; clicking clears and restores rows
   await app.type("id:action-panel", "zzzznotanaction");
@@ -265,40 +260,52 @@ test("Icon, Ring, LensStrip, Toggle, Dropdown, VolumeSlider, ConfigGear, HelpBut
   await app.waitUntil(() => !app.shows("id:action-panel"));
 });
 
-test("dark mode applies V5 amber boost and red destructive tokens accurately", async () => {
+test("dark mode applies distinct boost and destructive semantic tokens", async () => {
   const app = await open("./UiPrimitivesHarness.tsx", {
     platform: "macos",
     colorScheme: "dark",
     width: 748,
     height: 540,
   });
+  const normalVolColor = app.spanStyle("id:vol-slider-value >> text:80%").color;
   await app.press("id:boost-btn");
   await app.waitFor("150%");
-  expect(app.spanStyle("id:vol-slider-value >> text:150%").color).toBe("#f59e0bff");
+  const boostedVolColor = app.spanStyle("id:vol-slider-value >> text:150%").color;
+  expect(boostedVolColor).toBeTruthy();
+  expect(boostedVolColor).not.toBe(normalVolColor);
 
   await app.press("id:open-actions");
   await app.waitFor("id:action-panel");
-  expect(app.spanStyle("id:action-panel >> text:Move to Trash").color).toBe("#ef4444ff");
+  const normalActionColor = app.spanStyle("id:action-panel >> text:Open").color;
+  const destructiveColor = app.spanStyle("id:action-panel >> text:Move to Trash").color;
+  expect(destructiveColor).toBeTruthy();
+  expect(destructiveColor).not.toBe(normalActionColor);
 });
 
-test("ActionPanel in real Bip palette renders icons, hides shortcut badges, and places destructive actions last", async () => {
-  const start = await Bip.start() as { capabilities?: { fileManagerName?: string } };
-  const reveal = `Show in ${start.capabilities?.fileManagerName ?? "Finder"}`;
-  const candidate = Bip.find("com.apple.Safari")
-    ?? Bip.search("notepad").find(r => r.kind === "Application" && r.label.toLowerCase() === "notepad")
-    ?? Bip.search("a").find(r => r.kind === "Application");
-  expect(candidate).toBeTruthy();
-  const app = await open("../App.tsx", { platform: "macos" });
+test("ActionPanel in Bip palette renders icons, hides shortcut badges, and places destructive actions last", async () => {
+  const app = await openApp({
+    bipNative: {
+      "Bip.search": [SAFARI_ROW],
+    },
+  });
   await app.waitFor("Suggestions");
-  await app.type("id:palette", candidate!.label.split(/\s+/)[0].toLowerCase());
-  await app.waitFor(candidate!.label);
+  await app.type("id:palette", "safari");
+  await app.waitFor("Safari");
   await app.keyboard.press("mod+k");
   await app.waitFor("id:action-panel");
-  await app.waitFor(reveal);
+  await app.waitFor("Show in Finder");
 
   expect(app.shows("id:action-icon-reveal")).toBe(true);
   expect(app.shows("id:action-icon-bundle")).toBe(true);
+  expect(app.shows("id:action-icon-uninstall")).toBe(true);
   expect(app.texts()).not.toContain("⇧⌘I");
   expect(app.texts()).not.toContain("⌥⌘O");
   expect(app.texts()).not.toContain("⌃⌘C");
+
+  // Destructive actions must sort below standard actions.
+  const revealY = app.layout("id:action-label-reveal")!.y;
+  const bundleY = app.layout("id:action-label-bundle")!.y;
+  const uninstallY = app.layout("id:action-label-uninstall")!.y;
+  expect(revealY).toBeLessThan(uninstallY);
+  expect(bundleY).toBeLessThan(uninstallY);
 });

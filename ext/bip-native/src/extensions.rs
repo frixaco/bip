@@ -9,6 +9,8 @@ mod surface;
 #[cfg(target_os = "windows")]
 #[path = "extensions/surface_win.rs"]
 mod surface;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod surface_common;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -226,12 +228,15 @@ pub(super) fn now_ms() -> u64 {
 }
 
 fn status(name: &str) -> Status {
-    STATUS
-        .lock()
-        .unwrap()
+    crate::lock_mutex(&STATUS)
         .get(name)
         .cloned()
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(super) fn clear_status(name: &str) {
+    crate::lock_mutex(&STATUS).remove(name);
 }
 
 pub(super) fn is_session_disabled(name: &str) -> bool {
@@ -255,20 +260,20 @@ pub(super) fn is_disabled_with(name: &str, persisted_enabled: bool) -> bool {
 }
 
 pub(super) fn record_call(name: &str) {
-    let mut map = STATUS.lock().unwrap();
+    let mut map = crate::lock_mutex(&STATUS);
     let entry = map.entry(name.to_owned()).or_default();
     entry.calls = entry.calls.saturating_add(1);
     entry.last_used_ms = Some(now_ms());
 }
 
 pub(super) fn record_log(name: &str, message: impl Into<String>) {
-    let mut map = STATUS.lock().unwrap();
+    let mut map = crate::lock_mutex(&STATUS);
     map.entry(name.to_owned()).or_default().push_log(message);
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn view_started(name: &str) {
-    let mut map = STATUS.lock().unwrap();
+    let mut map = crate::lock_mutex(&STATUS);
     let entry = map.entry(name.to_owned()).or_default();
     entry.active_views = entry.active_views.saturating_add(1);
     entry.last_used_ms = Some(now_ms());
@@ -276,19 +281,107 @@ pub(super) fn view_started(name: &str) {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) fn view_stopped(name: &str) {
-    let mut map = STATUS.lock().unwrap();
+    let mut map = crate::lock_mutex(&STATUS);
     if let Some(entry) = map.get_mut(name) {
         entry.active_views = entry.active_views.saturating_sub(1);
     }
 }
 
 pub(super) fn set_active_tasks(name: &str, count: u32) {
-    let mut map = STATUS.lock().unwrap();
+    let mut map = crate::lock_mutex(&STATUS);
     let entry = map.entry(name.to_owned()).or_default();
     entry.active_tasks = count;
     if count > 0 {
         entry.last_used_ms = Some(now_ms());
     }
+}
+
+fn persist_enabled_async(name: String, enabled: bool) {
+    static PERSIST_TX: OnceLock<std::sync::mpsc::Sender<(String, bool)>> = OnceLock::new();
+    let tx = PERSIST_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(String, bool)>();
+        let _ = std::thread::Builder::new()
+            .name("bip-ext-persist".into())
+            .spawn(move || {
+                while let Ok((ext, is_enabled)) = rx.recv() {
+                    if let Ok(k) = crate::kernel() {
+                        let _ = bip_core::extensions::set_enabled(&k.state_db, &ext, is_enabled);
+                    }
+                }
+            });
+        tx
+    });
+    let _ = tx.send((name, enabled));
+}
+
+pub(super) fn apply_enabled_status(name: &str, enabled: bool) {
+    {
+        let mut map = crate::lock_mutex(&STATUS);
+        let entry = map.entry(name.to_owned()).or_default();
+        entry.disabled = Some(!enabled);
+        entry.push_log(if enabled {
+            "Extension enabled"
+        } else {
+            "Extension disabled"
+        });
+    }
+    if !enabled {
+        tasks::wake_reaper();
+        evict_cache_later(Some(name.to_owned()));
+    }
+    notify_change();
+}
+
+#[cfg(test)]
+pub(super) fn set_enabled_in_status_only(name: &str, enabled: bool) {
+    if !manifest::slug(name) {
+        return;
+    }
+    apply_enabled_status(name, enabled);
+}
+
+#[cfg(test)]
+pub(super) fn set_enabled_with_db(
+    db: &bip_core::store::StateDb,
+    name: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    if !manifest::slug(name) {
+        return Err("Invalid extension name".into());
+    }
+    bip_core::extensions::set_enabled(db, name, enabled)?;
+    apply_enabled_status(name, enabled);
+    Ok(())
+}
+
+/// Remove `<data>/extensions/<name>` (including its `files/` sandbox), delete all
+/// declared Keychain secrets under the dev-isolated service name, invalidate the
+/// secret-presence cache, and clear persisted SQLite extension state.
+pub(super) fn cleanup_extension_data(
+    data_dir: &Path,
+    db: &bip_core::store::StateDb,
+    platform: &impl Secrets,
+    name: &str,
+    secret_keys: &[String],
+) -> Result<(), String> {
+    if !manifest::slug(name) {
+        return Err("Invalid extension name".into());
+    }
+    let ext_data = data_dir.join("extensions").join(name);
+    if let Ok(meta) = std::fs::symlink_metadata(&ext_data)
+        && !meta.file_type().is_symlink()
+        && meta.is_dir()
+    {
+        std::fs::remove_dir_all(&ext_data).map_err(|e| e.to_string())?;
+    }
+    let service = bip_core::extensions::secret_service_for(data_dir, name);
+    for key in secret_keys {
+        if manifest::slug(key) {
+            let _ = platform.secret_delete(&service, key);
+        }
+    }
+    manifest::invalidate_secret_cache(name, None);
+    bip_core::extensions::delete_state(db, name)
 }
 
 // --- Event-driven notify watcher hub ---
@@ -329,6 +422,7 @@ impl WatcherHub {
                         watching_ext = now_ext;
                     }
 
+                    tasks::clear_compile_cache();
                     broadcast_to(&subs_thread);
                 }
                 drop(watcher);
@@ -338,7 +432,7 @@ impl WatcherHub {
 
     fn subscribe(&self) -> async_channel::Receiver<()> {
         let (tx, rx) = async_channel::bounded(1);
-        let mut subs = self.subscribers.lock().unwrap();
+        let mut subs = crate::lock_mutex(&self.subscribers);
         subs.retain(|s| !s.is_closed());
         subs.push(tx);
         rx
@@ -350,9 +444,12 @@ impl WatcherHub {
 }
 
 fn broadcast_to(subscribers: &Mutex<Vec<async_channel::Sender<()>>>) {
-    let mut subs = subscribers.lock().unwrap();
-    subs.retain(|tx| !tx.is_closed());
-    for tx in subs.iter() {
+    let targets: Vec<async_channel::Sender<()>> = {
+        let mut subs = crate::lock_mutex(subscribers);
+        subs.retain(|tx| !tx.is_closed());
+        subs.clone()
+    };
+    for tx in targets {
         let _ = tx.try_send(());
     }
 }
@@ -432,7 +529,7 @@ impl Extensions {
                 .map(|r| r.name)
                 .collect();
             {
-                let map = STATUS.lock().unwrap();
+                let map = crate::lock_mutex(&STATUS);
                 for key in map.keys() {
                     if !names.iter().any(|n| n == key) {
                         names.push(key.clone());
@@ -466,24 +563,8 @@ impl Extensions {
         if !manifest::slug(&name) {
             return;
         }
-        if let Ok(k) = crate::kernel() {
-            let _ = bip_core::extensions::set_enabled(&k.state_db, &name, enabled);
-        }
-        {
-            let mut map = STATUS.lock().unwrap();
-            let entry = map.entry(name.clone()).or_default();
-            entry.disabled = Some(!enabled);
-            entry.push_log(if enabled {
-                "Extension enabled"
-            } else {
-                "Extension disabled"
-            });
-        }
-        if !enabled {
-            tasks::wake_reaper();
-            evict_cache_later(Some(name));
-        }
-        notify_change();
+        apply_enabled_status(&name, enabled);
+        persist_enabled_async(name, enabled);
     }
 
     /// Replace every mounted copy, even if its source has not changed.
@@ -491,13 +572,13 @@ impl Extensions {
         if !manifest::slug(&name) {
             return;
         }
-        let current = status(&name);
         {
-            let mut map = STATUS.lock().unwrap();
-            let entry = map.entry(name.clone()).or_insert(current);
+            let mut map = crate::lock_mutex(&STATUS);
+            let entry = map.entry(name.clone()).or_default();
             entry.revision += 1;
             entry.push_log("Reload requested");
         }
+        tasks::invalidate_cache_for(&name);
         evict_cache_later(Some(name));
         notify_change();
     }
@@ -513,15 +594,17 @@ impl Extensions {
             )?;
             bip_core::extensions::approve(&k.state_db, &k.platform, &name, &access)?;
             bip_core::extensions::set_enabled(&k.state_db, &name, true)?;
-            if !is_bundled
-                && bip_core::extensions::get_state(&k.state_db, &name)?
-                    .and_then(|(_, s)| s)
-                    .as_deref()
-                    == Some("bundled")
-            {
+            let prev_source = bip_core::extensions::get_state(&k.state_db, &name)?
+                .and_then(|(_, s)| s);
+            if is_bundled {
+                if prev_source.as_deref() == Some("bundled:revoked") {
+                    bip_core::extensions::set_source(&k.state_db, &name, Some("bundled"))?;
+                }
+            } else if matches!(prev_source.as_deref(), Some("bundled") | Some("bundled:revoked")) {
                 bip_core::extensions::set_source(&k.state_db, &name, None)?;
             }
-            let mut map = STATUS.lock().unwrap();
+            tasks::invalidate_cache_for(&name);
+            let mut map = crate::lock_mutex(&STATUS);
             let entry = map.entry(name).or_default();
             entry.disabled = Some(false);
             entry.error = None;
@@ -543,9 +626,24 @@ impl Extensions {
         let owner = name.clone();
         blocking(move || {
             let k = crate::kernel()?;
+            let is_bundled = manifest::root()
+                .ok()
+                .and_then(|root| {
+                    manifest::read_access_with_bundled(
+                        &root,
+                        manifest::bundled_root().as_deref(),
+                        &name,
+                    )
+                    .ok()
+                })
+                .is_some_and(|(_, bundled)| bundled);
             bip_core::extensions::revoke(&k.state_db, &name)?;
             bip_core::extensions::set_enabled(&k.state_db, &name, false)?;
-            let mut map = STATUS.lock().unwrap();
+            if is_bundled {
+                bip_core::extensions::set_source(&k.state_db, &name, Some("bundled:revoked"))?;
+            }
+            tasks::invalidate_cache_for(&name);
+            let mut map = crate::lock_mutex(&STATUS);
             let entry = map.entry(name).or_default();
             entry.disabled = Some(true);
             entry.revision += 1;
@@ -564,7 +662,8 @@ impl Extensions {
         Ok(())
     }
 
-    /// Permanently delete `<config>/extensions/<name>`, stop its runtime, and clear state.
+    /// Permanently delete `<config>/extensions/<name>`, stop its runtime, and clear state,
+    /// sandboxed files, and Keychain secrets.
     pub async fn remove(name: String) -> Result<(), String> {
         if !manifest::slug(&name) {
             return Err("Invalid extension name".into());
@@ -579,7 +678,7 @@ impl Extensions {
         .await
         .map_err(|e| e.to_string())??;
         let prev_status = {
-            let mut map = STATUS.lock().unwrap();
+            let mut map = crate::lock_mutex(&STATUS);
             let prev = map.get(&name).cloned();
             let entry = map.entry(name.clone()).or_default();
             entry.disabled = Some(true);
@@ -596,10 +695,13 @@ impl Extensions {
         .await;
         let result = blocking(move || {
             let root = manifest::root()?;
+            // Read declared secret keys BEFORE deleting the extension directory.
+            let secret_keys = manifest::secret_setting_keys(&root, &name);
             manifest::remove_dir(&root, &name)?;
             runtime::clear_state(&name);
+            tasks::invalidate_cache_for(&name);
             if let Ok(k) = crate::kernel() {
-                bip_core::extensions::delete_state(&k.state_db, &name)?;
+                cleanup_extension_data(&k.data, &k.state_db, &k.platform, &name, &secret_keys)?;
                 let _ = bip_core::extensions::call(
                     k,
                     &name,
@@ -607,14 +709,16 @@ impl Extensions {
                     "bip.power.release",
                     JsonValue::Null,
                 );
+            } else {
+                manifest::invalidate_secret_cache(&name, None);
             }
-            STATUS.lock().unwrap().remove(&name);
+            crate::lock_mutex(&STATUS).remove(&name);
             Ok(())
         })
         .await
         .map_err(|e| e.to_string())?;
         if result.is_err() {
-            let mut map = STATUS.lock().unwrap();
+            let mut map = crate::lock_mutex(&STATUS);
             match prev_status {
                 Some(prev) => {
                     map.insert(rollback_name, prev);
@@ -656,7 +760,8 @@ impl Extensions {
                 &k.platform,
                 &source,
             )?;
-            let mut map = STATUS.lock().unwrap();
+            tasks::invalidate_cache_for(&name);
+            let mut map = crate::lock_mutex(&STATUS);
             let entry = map.entry(name.clone()).or_default();
             entry.disabled = Some(false);
             entry.error = None;
@@ -703,7 +808,8 @@ impl Extensions {
                 &k.platform,
                 &target_name,
             )?;
-            let mut map = STATUS.lock().unwrap();
+            tasks::invalidate_cache_for(&target_name);
+            let mut map = crate::lock_mutex(&STATUS);
             let entry = map.entry(target_name).or_default();
             entry.error = None;
             entry.revision += 1;
@@ -776,7 +882,7 @@ impl Extensions {
                 &name,
                 &key,
             )?;
-            let service = format!("com.frixaco.bip.ext.{name}");
+            let service = bip_core::extensions::secret_service_for(&k.data, &name);
             match value.as_deref() {
                 Some(secret) if !secret.is_empty() => {
                     if secret.len() > 16 * 1024 {
@@ -788,6 +894,7 @@ impl Extensions {
                     k.platform.secret_delete(&service, &key)?;
                 }
             }
+            manifest::invalidate_secret_cache(&name, Some(&key));
             let updated = bip_core::extensions::list_settings(&k.state_db, &name)?;
             runtime::broadcast_settings(&name, json!(updated));
             Ok(())
@@ -956,7 +1063,7 @@ async fn watch(
             }
             let message = result.as_ref().err().cloned();
             {
-                let mut map = STATUS.lock().unwrap();
+                let mut map = crate::lock_mutex(&STATUS);
                 let entry = map.entry(name.to_owned()).or_default();
                 entry.error = message.clone();
                 if let Some(ref msg) = message {

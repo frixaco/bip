@@ -2,7 +2,7 @@ import { Text, View, cleanup, resource, signal } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { reopenOnboarding } from "../onboarding/Onboarding";
-import { message, profile, refresh } from "../state/profile";
+import { capabilities, message, profile, refresh } from "../state/profile";
 import { Chip, Control, Option, Toggle } from "../ui/Controls";
 import { Icon } from "../ui/Icons";
 import { cardSurface } from "../ui/tokens";
@@ -161,7 +161,7 @@ export function Permissions() {
             <Text class="text-[11px] text-muted-foreground">
               {axGranted()
                 ? "Bip can control the entire Mac for paste, cleaning mode, media HUD, and ⌘Tab."
-                : "In System Settings, add Bip and choose Override System Protections for full control."}
+                : `In ${capabilities().settingsAppName}, add Bip and choose Override System Protections for full control.`}
             </Text>
           </View>
           <Control
@@ -173,7 +173,7 @@ export function Permissions() {
         <View class="flex-row justify-end">
           <Control
             id="permissions-reveal-bip"
-            label="Show Bip in Finder"
+            label={`Show Bip in ${capabilities().fileManagerName}`}
             press={() => void Bip.provider("reveal-bip").catch(fail)}
           />
         </View>

@@ -177,14 +177,20 @@ impl Pasteboard for Mac {
                 let mut item = Vec::new();
                 for ty in types {
                     allowed(&board).then_some(())?;
-                    let bytes = source.dataForType(&ty)?;
+                    // A promised UTI can return nil if the provider withdrew it;
+                    // skip that representation instead of aborting the whole read.
+                    let Some(bytes) = source.dataForType(&ty) else {
+                        continue;
+                    };
                     let name = ty.to_string();
                     remaining = charge(remaining, &name, bytes.length())?;
                     item.push((name, bytes.to_vec()));
                 }
-                items.push(item);
+                if !item.is_empty() {
+                    items.push(item);
+                }
             }
-            Some(items)
+            (!items.is_empty()).then_some(items)
         })
     }
 
@@ -232,13 +238,59 @@ impl Pasteboard for Mac {
     }
 }
 
-#[test]
-fn first_access_only_probes_an_unlisted_app() {
-    use NSPasteboardAccessBehavior as Access;
-    assert!(first_access(Access::Default, || Access::Ask).is_ok());
-    assert!(first_access(Access::Default, || Access::Default).is_err());
-    for access in [Access::Ask, Access::AlwaysDeny, Access::AlwaysAllow] {
-        first_access(access, || panic!("must not read an already listed board")).unwrap();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_access_only_probes_an_unlisted_app() {
+        use NSPasteboardAccessBehavior as Access;
+        assert!(first_access(Access::Default, || Access::Ask).is_ok());
+        assert!(first_access(Access::Default, || Access::Default).is_err());
+        for access in [Access::Ask, Access::AlwaysDeny, Access::AlwaysAllow] {
+            first_access(access, || panic!("must not read an already listed board")).unwrap();
+        }
     }
 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recordable_enforces_exclusions_empty_checks_and_byte_budget() {
+        assert!(!recordable(&[], 1024));
+        assert!(!recordable(&[vec![]], 1024));
+        assert!(recordable(
+            &[vec![("public.utf8-plain-text".into(), b"hello".to_vec())]],
+            5
+        ));
+        assert!(!recordable(
+            &[vec![("public.utf8-plain-text".into(), b"hello!".to_vec())]],
+            5
+        ));
+        // File URLs do not consume byte budget.
+        assert!(recordable(
+            &[vec![("public.file-url".into(), b"file:///very/long/path".to_vec())]],
+            0
+        ));
+        // Sensitive / own markers reject the entire batch.
+        for ty in [
+            OWN_WRITE,
+            "org.nspasteboard.ConcealedType",
+            "org.nspasteboard.TransientType",
+            "com.apple.is-sensitive",
+            "com.agilebits.onepassword",
+        ] {
+            assert!(excluded(ty));
+            assert!(!recordable(
+                &[vec![
+                    ("public.utf8-plain-text".into(), b"secret".to_vec()),
+                    (ty.into(), vec![]),
+                ]],
+                1024
+            ));
+        }
+    }
 }

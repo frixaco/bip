@@ -76,3 +76,43 @@ impl History {
         boost + 35 / (1 + days) + count.min(30)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_load_forget_decay_and_backward_clock_skew() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = StateDb::open(dir.path()).unwrap();
+        let mut h = History::load(db.clone()).unwrap();
+
+        assert_eq!(h.score("app:safari", "saf", 1_000_000), 0);
+
+        h.record("app:safari", "saf", 1_000_000).unwrap();
+        // Exact pick match: 200 + 35/(1+0) + 1 = 236
+        assert_eq!(h.score("app:safari", "saf", 1_000_000), 236);
+        // Non-matching query: 0 + 35 + 1 = 36
+        assert_eq!(h.score("app:safari", "other", 1_000_000), 36);
+
+        // Decay after 6 days: 35 / (1 + 6) = 5 -> 5 + 1 = 6
+        assert_eq!(h.score("app:safari", "other", 1_000_000 + 6 * 86400), 6);
+
+        // Backward clock skew (now < last) clamps days to 0 instead of panicking or boosting.
+        assert_eq!(h.score("app:safari", "other", 500_000), 36);
+
+        // Count saturates at 30.
+        for _ in 0..40 {
+            h.record("app:safari", "", 1_000_000).unwrap();
+        }
+        assert_eq!(h.score("app:safari", "saf", 1_000_000), 200 + 35 + 30);
+
+        // Persists across reload.
+        let mut reloaded = History::load(db).unwrap();
+        assert_eq!(reloaded.score("app:safari", "saf", 1_000_000), 265);
+
+        // Forget removes both usage and picks.
+        reloaded.forget("app:safari").unwrap();
+        assert_eq!(reloaded.score("app:safari", "saf", 1_000_000), 0);
+    }
+}

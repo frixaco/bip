@@ -45,6 +45,8 @@ impl Limiter {
             self.pos = 0;
             self.previous = std::mem::take(&mut self.peak);
         }
+        // Explicit mute zeroes output immediately rather than leaking the 256-sample
+        // lookahead buffer (asserted by both dsp and tap mute tests).
         if gain == 0.0 {
             [0.0; 2]
         } else {

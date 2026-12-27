@@ -19,13 +19,29 @@ fn main() {
     for source in sources {
         println!("cargo:rerun-if-changed={source}");
     }
+    for var in [
+        "PROFILE",
+        "OPT_LEVEL",
+        "SDKROOT",
+        "DEVELOPER_DIR",
+        "MACOSX_DEPLOYMENT_TARGET",
+        "CARGO_CFG_TARGET_ARCH",
+        "CARGO_CFG_TARGET_OS",
+    ] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let opt_flag = if env::var("PROFILE").as_deref() == Ok("release") {
+        "-O"
+    } else {
+        "-Onone"
+    };
     let status = Command::new("xcrun")
         .args([
             "swiftc",
             "-parse-as-library",
             "-emit-library",
             "-static",
-            "-O",
+            opt_flag,
         ])
         .args(["-target", &format!("{arch}-apple-macosx26.0")])
         .args(sources)

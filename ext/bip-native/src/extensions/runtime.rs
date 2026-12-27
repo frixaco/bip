@@ -5,8 +5,11 @@ use async_channel::{Receiver, Sender};
 use bip_core::{
     api::Event,
     extensions::{self, Access},
+    store::StateDb,
 };
-use bip_platform::pasteboard::Pasteboard;
+use bip_platform::{
+    Native, commands::Commands, pasteboard::Pasteboard, processes::LocalSocket,
+};
 use cap_std::{ambient_authority, fs::Dir};
 use nsh_core::{
     JsonValue,
@@ -22,7 +25,6 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::{SyncSender, TrySendError, sync_channel},
     },
     time::Duration,
 };
@@ -42,6 +44,23 @@ const FS_MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 const CLIPBOARD_MAX_BYTES: usize = 1024 * 1024;
 /// Maximum serialized JSON bytes for a single `bip.state` value (64 KiB).
 const STATE_MAX_VALUE_BYTES: usize = 64 * 1024;
+/// Concurrent worker threads per `HostChannel` so `Promise.all` runs in parallel.
+const WORKER_POOL_SIZE: usize = 4;
+/// Bounded pending request queue per `HostChannel`.
+const WORKER_QUEUE_CAPACITY: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FsLimits {
+    pub max_file_bytes: usize,
+    pub max_files: usize,
+    pub max_total_bytes: u64,
+}
+
+const DEFAULT_FS_LIMITS: FsLimits = FsLimits {
+    max_file_bytes: FS_MAX_FILE_BYTES,
+    max_files: FS_MAX_FILES,
+    max_total_bytes: FS_MAX_TOTAL_BYTES,
+};
 
 /// Permission-free host API methods served directly by `bip-native`.
 pub(super) const HOST_BASE_METHODS: &[&str] = &[
@@ -66,7 +85,7 @@ pub(super) const CLIPBOARD_METHODS: &[&str] = &[
     "bip.clipboard.write_text",
 ];
 
-/// NSH 0.10.1 VM resource limits applied to every embedded extension engine:
+/// NSH 0.11.0 VM resource limits applied to every embedded extension engine:
 /// - `memory_bytes`: 256 MiB QuickJS heap ceiling (enforced natively by NSH/QuickJS)
 /// - `call_budget`: 2 s per JS call / event / timer / microtask drain
 /// - `load_budget`: 10 s bundle evaluation budget
@@ -74,9 +93,9 @@ pub(super) const CLIPBOARD_METHODS: &[&str] = &[
 /// - `max_op_values` / `max_canvas_ops` / `max_nodes`: NSH Rust-side memory caps
 ///
 /// Host-side caps complement these VM limits: 2 s `bip.invoke` reply timeout,
-/// 30 s idle task shutdown, 16-request bounded worker queue, 1 KiB × 64 state keys,
-/// 64 KiB × 64 SQLite storage keys, 256 KiB / 256 files / 8 MiB `bip.fs` quota,
-/// and a 50-entry log ring buffer.
+/// 30 s idle task shutdown, 16-request bounded concurrent worker pool (4 workers),
+/// 64 KiB × 64 state keys, 64 KiB × 64 SQLite storage keys,
+/// 256 KiB / 256 files / 8 MiB `bip.fs` quota, and a 50-entry log ring buffer.
 pub(super) fn extension_limits() -> Limits {
     Limits {
         memory_bytes: (EXTENSION_HEAP_LIMIT_MB as usize) << 20,
@@ -86,7 +105,7 @@ pub(super) fn extension_limits() -> Limits {
 }
 
 pub(super) fn merged_theme_json() -> String {
-    let Ok(k) = crate::kernel() else {
+    let Some(k) = crate::kernel_if_initialized() else {
         return THEME.to_owned();
     };
     let overrides = k.theme_overrides();
@@ -96,6 +115,21 @@ pub(super) fn merged_theme_json() -> String {
     bip_core::config::merge_theme(THEME, &overrides)
         .and_then(|value| serde_json::to_string(&value).map_err(|e| e.to_string()))
         .unwrap_or_else(|_| THEME.to_owned())
+}
+
+fn default_island_tile() -> &'static str {
+    static TILE: OnceLock<String> = OnceLock::new();
+    TILE.get_or_init(|| {
+        serde_json::from_str::<JsonValue>(THEME)
+            .ok()
+            .and_then(|v| {
+                v["cssVars"]["dark"]["island-tile"]
+                    .as_str()
+                    .or_else(|| v["cssVars"]["dark"]["card"].as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default()
+    })
 }
 
 /// Produce a forced-dark island theme JSON so island tiles always render on the
@@ -111,8 +145,8 @@ pub(super) fn island_theme_from(base_json: &str) -> String {
             .get("island-tile")
             .and_then(JsonValue::as_str)
             .or_else(|| dark.get("card").and_then(JsonValue::as_str))
-            .unwrap_or("#141416")
-            .to_owned();
+            .map(str::to_owned)
+            .unwrap_or_else(|| default_island_tile().to_owned());
         dark.insert("background".into(), JsonValue::String(tile.clone()));
         dark.insert("card".into(), JsonValue::String(tile));
         vars.insert("dark".into(), JsonValue::Object(dark.clone()));
@@ -193,8 +227,7 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
             .iter()
             .map(|h| HostPattern::new(h).ok())
             .collect::<Option<Vec<_>>>()?;
-        grants.network.hosts = patterns.clone();
-        grants.webview = Some(patterns);
+        grants.network.hosts = patterns;
     }
     let surface = match program.get("surface") {
         Some(v) if v.is_object() => v.clone(),
@@ -223,10 +256,19 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
             code.as_str()?.into(),
         ));
     }
+    let app_id = crate::kernel_if_initialized()
+        .map(|k| extensions::secret_service_for(&k.data, name))
+        .or_else(|| {
+            Native
+                .data_dir()
+                .ok()
+                .map(|data| extensions::secret_service_for(&data, name))
+        })
+        .unwrap_or_else(|| format!("com.frixaco.bip.ext.{name}"));
     Some(
         Bundle::source("import '@bip/bootstrap'; import '@bip/module/0';".into())
             .with_chunks(chunks)
-            .with_app_id(Some(&format!("com.frixaco.bip.ext.{name}")))
+            .with_app_id(Some(&app_id))
             .with_policy(Policy {
                 harden: true,
                 declared: Some(grants.clone()),
@@ -243,32 +285,64 @@ struct State {
 
 static STATES: Mutex<BTreeMap<String, State>> = Mutex::new(BTreeMap::new());
 static LAUNCHER_SUBSCRIBERS: Mutex<Vec<Sender<JsonValue>>> = Mutex::new(Vec::new());
+static FS_OWNER_LOCKS: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn fs_owner_lock(owner: &str) -> Arc<Mutex<()>> {
+    let mut map = crate::lock_mutex(&FS_OWNER_LOCKS);
+    map.entry(owner.to_owned())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 pub(super) fn clear_state(scope: &str) {
-    STATES.lock().unwrap().remove(scope);
+    crate::lock_mutex(&STATES).remove(scope);
+    let mut fs_locks = crate::lock_mutex(&FS_OWNER_LOCKS);
+    if fs_locks
+        .get(scope)
+        .is_some_and(|lock| Arc::strong_count(lock) == 1)
+    {
+        fs_locks.remove(scope);
+    }
 }
 
 pub(super) fn broadcast_settings(owner: &str, settings: JsonValue) {
-    let mut states = STATES.lock().unwrap();
-    if let Some(state) = states.get_mut(owner) {
-        state
-            .listeners
-            .retain(|sender| sender.send("bip.settings", settings.clone()) == Ok(true));
+    let listeners: Vec<HostSender> = {
+        let mut states = crate::lock_mutex(&STATES);
+        let Some(state) = states.get_mut(owner) else {
+            return;
+        };
+        state.listeners.retain(|sender| !sender.is_closed());
+        state.listeners.clone()
+    };
+    let mut any_dead = false;
+    for sender in &listeners {
+        if sender.send("bip.settings", settings.clone()) != Ok(true) {
+            any_dead = true;
+        }
+    }
+    if any_dead {
+        let mut states = crate::lock_mutex(&STATES);
+        if let Some(state) = states.get_mut(owner) {
+            state.listeners.retain(|sender| !sender.is_closed());
+        }
     }
 }
 
 pub(super) fn subscribe_launcher() -> Receiver<JsonValue> {
     let (tx, rx) = async_channel::bounded(64);
-    let mut subs = LAUNCHER_SUBSCRIBERS.lock().unwrap();
+    let mut subs = crate::lock_mutex(&LAUNCHER_SUBSCRIBERS);
     subs.retain(|s| !s.is_closed());
     subs.push(tx);
     rx
 }
 
 fn emit_launcher_event(event: JsonValue) {
-    let mut subs = LAUNCHER_SUBSCRIBERS.lock().unwrap();
-    subs.retain(|tx| !tx.is_closed());
-    for tx in subs.iter() {
+    let targets: Vec<Sender<JsonValue>> = {
+        let mut subs = crate::lock_mutex(&LAUNCHER_SUBSCRIBERS);
+        subs.retain(|tx| !tx.is_closed());
+        subs.clone()
+    };
+    for tx in targets {
         let _ = tx.try_send(event.clone());
     }
 }
@@ -281,30 +355,70 @@ fn available(scope: &str, call: &HostCall) -> bool {
 
 type GuestCall = Box<dyn Fn(&str, &str, JsonValue) -> Result<JsonValue, String> + Send + Sync>;
 
-// NSH delivers calls on the engine thread. Start one bounded FIFO on first
-// use; replacing the handlers drops its senders and retires the worker.
-fn worker(scope: String, run: Arc<GuestCall>) -> Result<SyncSender<HostCall>, String> {
-    let (tx, rx) = sync_channel::<HostCall>(16);
-    std::thread::Builder::new()
-        .name("bip-extension".into())
-        .spawn(move || {
-            for mut call in rx {
-                if !available(&scope, &call) {
-                    call.reject("Extension unavailable");
-                    continue;
+// NSH delivers calls on the engine thread. Start a bounded concurrent pool
+// on first use so `Promise.all` calls run in parallel; replacing the handlers
+// drops the sender and retires all workers cleanly.
+fn worker(scope: String, run: Arc<GuestCall>) -> Result<Sender<HostCall>, String> {
+    let (tx, rx) = async_channel::bounded::<HostCall>(WORKER_QUEUE_CAPACITY);
+    for idx in 0..WORKER_POOL_SIZE {
+        let rx = rx.clone();
+        let scope = scope.clone();
+        let run = run.clone();
+        std::thread::Builder::new()
+            .name(format!("bip-ext-{idx}"))
+            .spawn(move || {
+                while let Ok(mut call) = rx.recv_blocking() {
+                    if !available(&scope, &call) {
+                        call.reject("Extension unavailable");
+                        continue;
+                    }
+                    super::record_call(&scope);
+                    let method = call.name().to_owned();
+                    let args = call.take_data();
+                    let result = run(&scope, &method, args);
+                    if let Err(ref error) = result {
+                        super::record_log(&scope, format!("{method}: {error}"));
+                    }
+                    call.reply(result);
                 }
-                super::record_call(&scope);
-                let method = call.name().to_owned();
-                let args = call.take_data();
-                let result = run(&scope, &method, args);
-                if let Err(ref error) = result {
-                    super::record_log(&scope, format!("{method}: {error}"));
-                }
-                call.reply(result);
-            }
-        })
-        .map_err(|e| e.to_string())?;
+            })
+            .map_err(|e| e.to_string())?;
+    }
     Ok(tx)
+}
+
+pub(super) fn check_access_in(
+    db: &StateDb,
+    platform: &impl Commands,
+    owner: &str,
+    access: &Access,
+    bundled_trusted: bool,
+) -> Result<(), String> {
+    if access.is_empty() {
+        return Ok(());
+    }
+    let state = extensions::get_state(db, owner)?;
+    let db_source = state.as_ref().and_then(|(_, s)| s.as_deref());
+    if bundled_trusted {
+        // Pure-bundled extensions are signed with Bip.app; auto-approve only if
+        // not explicitly revoked (`bundled:revoked` or disabled without a grant).
+        if !extensions::is_approved(db, platform, owner, access)? {
+            let explicitly_revoked =
+                db_source == Some("bundled:revoked") || matches!(state, Some((false, _)));
+            if explicitly_revoked {
+                return Err("Extension permissions have been revoked".into());
+            }
+            extensions::approve(db, platform, owner, access)?;
+            if db_source.is_none() {
+                extensions::set_source(db, owner, Some("bundled"))?;
+            }
+        }
+    } else if matches!(db_source, Some("bundled") | Some("bundled:revoked"))
+        || !extensions::is_approved(db, platform, owner, access)?
+    {
+        return Err("Extension permissions have not been approved".into());
+    }
+    Ok(())
 }
 
 pub(super) fn connect(
@@ -314,75 +428,62 @@ pub(super) fn connect(
     bundled_trusted: bool,
     widget_route: Option<String>,
 ) {
-    connect_with(channel, name, move |owner, method, args| {
-        let k = crate::kernel()?;
-        if !access.is_empty() {
-            if bundled_trusted {
-                // Pure-bundled extensions are signed with Bip.app; ensure the kernel's
-                // ext_grants table accepts their declared [access] without nagging.
-                if !extensions::is_approved(&k.state_db, &k.platform, owner, &access)? {
-                    extensions::approve(&k.state_db, &k.platform, owner, &access)?;
-                    if extensions::get_state(&k.state_db, owner)?
-                        .and_then(|(_, src)| src)
-                        .is_none()
-                    {
-                        extensions::set_source(&k.state_db, owner, Some("bundled"))?;
-                    }
-                }
-            } else {
-                let db_source = extensions::get_state(&k.state_db, owner)?.and_then(|(_, s)| s);
-                if db_source.as_deref() == Some("bundled")
-                    || !extensions::is_approved(&k.state_db, &k.platform, owner, &access)?
-                {
-                    return Err("Extension permissions have not been approved".into());
-                }
+    connect_with_settings(
+        channel,
+        name,
+        |owner| {
+            crate::kernel()
+                .ok()
+                .and_then(|k| extensions::list_settings(&k.state_db, owner).ok())
+                .map(|m| json!(m))
+                .unwrap_or_else(|| json!({}))
+        },
+        move |owner, method, args| {
+            let k = crate::kernel()?;
+            check_access_in(&k.state_db, &k.platform, owner, &access, bundled_trusted)?;
+            if method.starts_with("bip.fs.") {
+                return fs_call(&k.data, owner, method, args);
             }
-        }
-        if method.starts_with("bip.fs.") {
-            return fs_call(&k.data, owner, method, args);
-        }
-        if method.starts_with("bip.clipboard.") {
-            return clipboard_call_with(
-                &access,
-                method,
-                args,
-                || Ok(read_plain_text(&k.platform)),
-                |text| k.write_text(text, false).map(|_| ()),
-            );
-        }
-        if method.starts_with("bip.launcher.") {
-            return launcher_call_with(owner, widget_route.as_deref(), method, args, |route| {
-                let is_view = k
-                    .catalog
-                    .read()
-                    .map_err(|_| "Catalog unavailable".to_string())?
-                    .find(&route)
-                    .is_some_and(|row| row.actions.first() == Some(&"view"));
-                if !is_view {
-                    return Err("Unknown extension view command".into());
-                }
-                k.emit(Event::Run {
-                    id: route,
-                    args: vec![],
+            if method.starts_with("bip.clipboard.") {
+                return clipboard_call_with(
+                    &access,
+                    method,
+                    args,
+                    || Ok(read_plain_text(&k.platform)),
+                    |text| k.write_text(text, false).map(|_| ()),
+                );
+            }
+            if method.starts_with("bip.launcher.") {
+                return launcher_call_with(owner, widget_route.as_deref(), method, args, |route| {
+                    let is_view = crate::read_rwlock(&k.catalog)
+                        .find(&route)
+                        .is_some_and(|row| row.actions.first() == Some(&"view"));
+                    if !is_view {
+                        return Err("Unknown extension view command".into());
+                    }
+                    k.emit(Event::Run {
+                        id: route,
+                        args: vec![],
+                    });
+                    Ok(())
                 });
-                Ok(())
-            });
-        }
-        if method == "bip.hotkeys.list" {
-            let bindings = k
-                .catalog
-                .read()
-                .map_err(|_| "Catalog unavailable".to_string())?
-                .bindings();
-            return hotkeys_call(&bindings, args);
-        }
-        if method.starts_with("bip.audio.") {
-            return audio_call_with(method, args, |action, id, value| {
-                k.audio_action(action, id, value)
-            });
-        }
-        extensions::call(k, owner, &access, method, args)
-    });
+            }
+            if method == "bip.hotkeys.list" {
+                let bindings = crate::read_rwlock(&k.catalog).bindings();
+                return hotkeys_call(&bindings, args);
+            }
+            if method.starts_with("bip.audio.") {
+                return audio_call_with(method, args, |action, id, value| {
+                    k.audio_action(action, id, value)
+                });
+            }
+            let result = extensions::call(k, owner, &access, method, args);
+            if result.is_ok() && matches!(method, "bip.secrets.set" | "bip.secrets.remove") {
+                manifest::invalidate_secret_cache(owner, None);
+            }
+            result
+        },
+    );
 }
 
 fn read_plain_text(platform: &impl Pasteboard) -> Option<String> {
@@ -464,29 +565,55 @@ fn reject_symlinks(dir: &Dir, segments: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn open_or_create_subdir(parent: &Dir, name: &str, create: bool) -> Result<Option<Dir>, String> {
+    match parent.symlink_metadata(name) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("Extension storage path is invalid".into());
+            }
+            parent.open_dir(name).map(Some).map_err(|e| e.to_string())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            match parent.create_dir(name) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            let meta = parent.symlink_metadata(name).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("Extension storage path is invalid".into());
+            }
+            parent.open_dir(name).map(Some).map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn ensure_sandbox_dir(data_dir: &Path, owner: &str, create: bool) -> Result<Option<Dir>, String> {
     if !manifest::slug(owner) {
         return Err("Invalid extension name".into());
     }
-    let ext_root = data_dir.join("extensions");
-    let owner_dir = ext_root.join(owner);
-    let files_dir = owner_dir.join("files");
-    for candidate in [&ext_root, &owner_dir, &files_dir] {
-        if let Ok(meta) = std::fs::symlink_metadata(candidate)
-            && (meta.file_type().is_symlink() || !meta.is_dir())
-        {
-            return Err("Extension storage path is invalid".into());
+    let root = match Dir::open_ambient_dir(data_dir, ambient_authority()) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+            Dir::open_ambient_dir(data_dir, ambient_authority()).map_err(|e| e.to_string())?
         }
-    }
-    if !files_dir.exists() {
-        if !create {
-            return Ok(None);
-        }
-        std::fs::create_dir_all(&files_dir).map_err(|e| e.to_string())?;
-    }
-    Dir::open_ambient_dir(&files_dir, ambient_authority())
-        .map(Some)
-        .map_err(|e| e.to_string())
+        Err(e) => return Err(e.to_string()),
+    };
+    let Some(ext_root) = open_or_create_subdir(&root, "extensions", create)? else {
+        return Ok(None);
+    };
+    let Some(owner_dir) = open_or_create_subdir(&ext_root, owner, create)? else {
+        return Ok(None);
+    };
+    open_or_create_subdir(&owner_dir, "files", create)
 }
 
 fn count_sandbox_usage(dir: &Dir, depth: usize) -> Result<(usize, u64), String> {
@@ -521,6 +648,16 @@ pub(super) fn fs_call(
     method: &str,
     args: JsonValue,
 ) -> Result<JsonValue, String> {
+    fs_call_with_limits(data_dir, owner, method, args, DEFAULT_FS_LIMITS)
+}
+
+pub(super) fn fs_call_with_limits(
+    data_dir: &Path,
+    owner: &str,
+    method: &str,
+    args: JsonValue,
+    limits: FsLimits,
+) -> Result<JsonValue, String> {
     match method {
         "bip.fs.read_text" => {
             let FsPathArg { path } = serde_json::from_value(args).map_err(|e| e.to_string())?;
@@ -538,9 +675,12 @@ pub(super) fn fs_call(
             let mut text = String::new();
             sandbox
                 .open(&path)
-                .and_then(|f| f.take(FS_MAX_FILE_BYTES as u64 + 1).read_to_string(&mut text))
+                .and_then(|f| {
+                    f.take(limits.max_file_bytes as u64 + 1)
+                        .read_to_string(&mut text)
+                })
                 .map_err(|e| e.to_string())?;
-            if text.len() > FS_MAX_FILE_BYTES {
+            if text.len() > limits.max_file_bytes {
                 return Err("File exceeds 256 KiB".into());
             }
             Ok(JsonValue::String(text))
@@ -549,9 +689,11 @@ pub(super) fn fs_call(
             let FsWriteArg { path, text } =
                 serde_json::from_value(args).map_err(|e| e.to_string())?;
             let segments = validate_rel_path(&path)?;
-            if text.len() > FS_MAX_FILE_BYTES {
+            if text.len() > limits.max_file_bytes {
                 return Err("File exceeds 256 KiB".into());
             }
+            let owner_lock = fs_owner_lock(owner);
+            let _guard = crate::lock_mutex(&owner_lock);
             let sandbox = ensure_sandbox_dir(data_dir, owner, true)?
                 .ok_or("Extension storage unavailable")?;
             reject_symlinks(&sandbox, &segments)?;
@@ -566,13 +708,16 @@ pub(super) fn fs_call(
                 Err(e) => return Err(e.to_string()),
             };
             let (file_count, total_bytes) = count_sandbox_usage(&sandbox, 0)?;
-            if existing_len.is_none() && file_count >= FS_MAX_FILES {
-                return Err("Extension file limit (256 files) exceeded".into());
+            if existing_len.is_none() && file_count >= limits.max_files {
+                return Err(format!(
+                    "Extension file limit ({} files) exceeded",
+                    limits.max_files
+                ));
             }
             let next_total = total_bytes
                 .saturating_sub(existing_len.unwrap_or(0))
                 .saturating_add(text.len() as u64);
-            if next_total > FS_MAX_TOTAL_BYTES {
+            if next_total > limits.max_total_bytes {
                 return Err("Extension storage quota (8 MiB) exceeded".into());
             }
             if segments.len() > 1 {
@@ -587,6 +732,8 @@ pub(super) fn fs_call(
         "bip.fs.remove" => {
             let FsPathArg { path } = serde_json::from_value(args).map_err(|e| e.to_string())?;
             let segments = validate_rel_path(&path)?;
+            let owner_lock = fs_owner_lock(owner);
+            let _guard = crate::lock_mutex(&owner_lock);
             let Some(sandbox) = ensure_sandbox_dir(data_dir, owner, false)? else {
                 return Err("File not found".into());
             };
@@ -643,7 +790,7 @@ pub(super) fn fs_call(
                 let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 let kind = if ft.is_dir() { "dir" } else { "file" };
                 rows.push((name, kind, size));
-                if rows.len() >= FS_MAX_FILES {
+                if rows.len() >= limits.max_files {
                     break;
                 }
             }
@@ -924,9 +1071,19 @@ pub(super) fn audio_call_with(
     }
 }
 
+#[cfg(test)]
 pub(super) fn connect_with(
     channel: &HostChannel,
     name: &str,
+    run: impl Fn(&str, &str, JsonValue) -> Result<JsonValue, String> + Send + Sync + 'static,
+) {
+    connect_with_settings(channel, name, |_| json!({}), run);
+}
+
+fn connect_with_settings(
+    channel: &HostChannel,
+    name: &str,
+    initial_settings_fn: impl Fn(&str) -> JsonValue + Send + Sync + 'static,
     run: impl Fn(&str, &str, JsonValue) -> Result<JsonValue, String> + Send + Sync + 'static,
 ) {
     let run: Arc<GuestCall> = Arc::new(Box::new(run));
@@ -949,8 +1106,10 @@ pub(super) fn connect_with(
             };
             match tx.try_send(call) {
                 Ok(()) => (),
-                Err(TrySendError::Full(call)) => call.reject("Too many pending extension requests"),
-                Err(TrySendError::Disconnected(call)) => {
+                Err(async_channel::TrySendError::Full(call)) => {
+                    call.reject("Too many pending extension requests")
+                }
+                Err(async_channel::TrySendError::Closed(call)) => {
                     call.reject("Extension worker unavailable")
                 }
             }
@@ -963,18 +1122,22 @@ pub(super) fn connect_with(
             return call.reject("Extension unavailable");
         }
         if !subscribed.swap(true, Ordering::Relaxed) {
-            let initial_settings = crate::kernel()
-                .ok()
-                .and_then(|k| extensions::list_settings(&k.state_db, &scope).ok())
-                .map(|m| json!(m))
-                .unwrap_or_else(|| json!({}));
-            let mut states = STATES.lock().unwrap();
-            let state = states.entry(scope.clone()).or_default();
-            state.listeners.retain(|listener| !listener.is_closed());
+            let initial_settings = initial_settings_fn(&scope);
             let sender = call.sender();
-            if sender.send("bip.state", JsonValue::Object(state.values.clone())) == Ok(true) {
+            let snapshot = {
+                let mut states = crate::lock_mutex(&STATES);
+                let state = states.entry(scope.clone()).or_default();
+                state.listeners.retain(|listener| !listener.is_closed());
+                state.listeners.push(sender.clone());
+                JsonValue::Object(state.values.clone())
+            };
+            if sender.send("bip.state", snapshot) == Ok(true) {
                 let _ = sender.send("bip.settings", initial_settings);
-                state.listeners.push(sender);
+            } else {
+                let mut states = crate::lock_mutex(&STATES);
+                if let Some(state) = states.get_mut(&scope) {
+                    state.listeners.retain(|listener| !listener.is_closed());
+                }
             }
         }
         call.resolve(JsonValue::Null);
@@ -998,15 +1161,31 @@ pub(super) fn connect_with(
         if encoded_len > STATE_MAX_VALUE_BYTES {
             return call.reject("State value exceeds 64 KiB");
         }
-        let mut states = STATES.lock().unwrap();
-        let state = states.entry(scope.clone()).or_default();
-        if state.values.len() >= 64 && !state.values.contains_key(key) {
-            return call.reject("Too many state keys");
+        let (listeners, snapshot) = {
+            let mut states = crate::lock_mutex(&STATES);
+            let state = states.entry(scope.clone()).or_default();
+            if state.values.len() >= 64 && !state.values.contains_key(key) {
+                return call.reject("Too many state keys");
+            }
+            state.values.insert(key.into(), value.clone());
+            state.listeners.retain(|sender| !sender.is_closed());
+            (
+                state.listeners.clone(),
+                JsonValue::Object(state.values.clone()),
+            )
+        };
+        let mut any_dead = false;
+        for sender in &listeners {
+            if sender.send("bip.state", snapshot.clone()) != Ok(true) {
+                any_dead = true;
+            }
         }
-        state.values.insert(key.into(), value.clone());
-        state.listeners.retain(|sender| {
-            sender.send("bip.state", JsonValue::Object(state.values.clone())) == Ok(true)
-        });
+        if any_dead {
+            let mut states = crate::lock_mutex(&STATES);
+            if let Some(state) = states.get_mut(&scope) {
+                state.listeners.retain(|sender| !sender.is_closed());
+            }
+        }
         call.resolve(JsonValue::Null);
     });
 }

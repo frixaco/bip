@@ -1,4 +1,4 @@
-import { Scroll, Storage, Text, View, effect, keymap, signal, type ScrollRef } from "nsh";
+import { Scroll, Storage, Text, View, computed, effect, keymap, signal, type ScrollRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Window, displays } from "nsh/desktop";
 import { Bip } from "bip-native";
@@ -283,8 +283,9 @@ export function SettingsWindow(p: { close: () => void }) {
     })
     .catch(() => {});
 
+  const isOpen = computed(() => Boolean(section()));
   effect(() => {
-    if (!section()) return;
+    if (!isOpen()) return;
     void restoreSavedOrigin();
   });
 

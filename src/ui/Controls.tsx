@@ -455,11 +455,28 @@ export const DEFAULT_SHORTCUTS: readonly ShortcutHint[] = [
 
 export function formatShortcutHint(keys: string): string {
   if (capabilities().modifierStyle === "mac") return keys;
-  return keys
+  const translated = keys
+    .replace(/⌃⌘/g, "Ctrl+Alt+")
+    .replace(/⌘⌃/g, "Ctrl+Alt+")
     .replace(/⇧/g, "Shift+")
     .replace(/⌥/g, "Alt+")
     .replace(/⌃/g, "Ctrl+")
-    .replace(/⌘/g, "Ctrl+");
+    .replace(/⌘/g, "Ctrl+")
+    .replace(/\bReturn\b/g, "Enter");
+  const parts = translated.split("+");
+  if (parts.length <= 1) return translated;
+  const key = parts.pop()!;
+  const seen = new Set<string>();
+  const mods: string[] = [];
+  for (const mod of parts) {
+    if (!mod) continue;
+    const lower = mod.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      mods.push(mod);
+    }
+  }
+  return mods.length ? `${mods.join("+")}+${key}` : key;
 }
 
 export function ShortcutsPopover(p: {

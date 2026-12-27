@@ -1,5 +1,5 @@
-import { Image, Scroll, Text, View, cleanup, computed, effect, keymap, resource, signal } from "nsh";
-import { AlertDialog, Button, Command, Dialog, Input, type CommandItem, type CommandRef } from "nsh/base";
+import { Image, Text, View, cleanup, computed, effect, keymap, resource, signal } from "nsh";
+import { AlertDialog, Command, type CommandItem, type CommandRef } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { capabilities } from "../../state/profile";
@@ -12,368 +12,92 @@ import {
   Icon,
   LensStrip,
   Toast,
-  type DropdownOption,
-  type IconName,
   type LensId,
-  type ShortcutHint,
 } from "../../ui";
-import { frosted } from "../../ui/glass";
 import {
   LENS_HEIGHT,
   SEARCH_HEIGHT,
-  cardSurface,
   compactRow,
-  dialogSurface,
-  inputBase,
   searchBar,
   searchText,
   sectionHeader,
 } from "../../ui/tokens";
-
-type Status = {
-  enabled: boolean;
-  consented: boolean;
-  always_allowed: boolean;
-  running: boolean;
-  warning: string | null;
-  bytes: number;
-};
-
-type Entry = {
-  id: number;
-  kind: string;
-  preview: string;
-  image: string | null;
-  files: string[];
-  name: string;
-  has_png: boolean;
-  missing: boolean;
-  pinned: boolean;
-  copied_at: number;
-  source?: string | null;
-};
-
-type Draft = { id: number; action: "edit" | "rename"; value: string };
-
-const FILTER_OPTIONS: DropdownOption[] = [
-  { value: "all", label: "All Types" },
-  { value: "text", label: "Text" },
-  { value: "link", label: "Links" },
-  { value: "email", label: "Emails" },
-  { value: "image", label: "Images" },
-  { value: "color", label: "Colors" },
-  { value: "files", label: "Files" },
-];
-
-const KINDS: Record<string, string> = {
-  "": "All Types",
-  text: "Text",
-  link: "Links",
-  email: "Emails",
-  image: "Images",
-  color: "Colors",
-  files: "Files",
-};
-
-const RANGES: Record<string, string> = {
-  "5m": "Last 5 Minutes",
-  "15m": "Last 15 Minutes",
-  "30m": "Last 30 Minutes",
-  "1h": "Last Hour",
-  "24h": "Last 24 Hours",
-};
-
-const CLIPBOARD_SHORTCUTS: readonly ShortcutHint[] = [
-  { label: "Paste entry", keys: "↵" },
-  { label: "Copy entry", keys: "⌘↵" },
-  { label: "Paste as plain text", keys: "⌃⌘↵" },
-  { label: "Paste and keep open", keys: "⌥↵" },
-  { label: "Actions menu", keys: "⌘K" },
-  { label: "Filter by type", keys: "⌘P" },
-  { label: "Pin / Unpin", keys: "⌘." },
-  { label: "Delete entry", keys: "⌃X" },
-  { label: "Back", keys: "Esc" },
-];
-
-const filterAction = { id: "filter", label: "Filter by Type…", shortcut: "mod+p" };
-const refreshAction = { id: "refresh", label: "Check Again", shortcut: "mod+r" };
-
-function kindIcon(kind: string): IconName {
-  switch (kind) {
-    case "files": return "file";
-    case "link": return "link";
-    case "email": return "mail";
-    case "image": return "image";
-    case "color": return "palette";
-    default: return "clipboard";
-  }
-}
-
-function entryLabel(entry: Entry): string {
-  if (entry.name) return entry.name;
-  if (entry.kind === "files") {
-    if (entry.files.length > 1) {
-      const first = entry.files[0]?.split(/[/\\]/).at(-1) ?? "";
-      return `${entry.files.length} Files · ${first}`;
-    }
-    return entry.files[0]?.split(/[/\\]/).at(-1) || "File";
-  }
-  if (entry.kind === "image") return `Image · ${formatTime(entry.copied_at)}`;
-  return entry.preview.trim().replace(/\s+/g, " ") || "Whitespace";
-}
-
-function formatTime(unixSeconds: number): string {
-  const date = new Date(unixSeconds * 1000);
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
-}
-
-function formatCopied(unixSeconds: number): string {
-  const date = new Date(unixSeconds * 1000);
-  const now = new Date();
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-  const time = formatTime(unixSeconds);
-  if (sameDay(date, now)) return `Today, ${time}`;
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (sameDay(date, yesterday)) return `Yesterday, ${time}`;
-  return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
-}
-
-function relativeAge(unixSeconds: number): string {
-  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSeconds);
-  if (diff < 60) return "now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-  if (diff < 604800) return `${Math.floor(diff / 86400)}d`;
-  return new Date(unixSeconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function entryGroup(entry: Entry): string {
-  if (entry.pinned) return "Pinned";
-  const date = new Date(entry.copied_at * 1000);
-  const now = new Date();
-  if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
-    return "Today";
-  }
-  return "Earlier";
-}
-
-function formatMeta(entry: Entry): string {
-  switch (entry.kind) {
-    case "files":
-      return `${entry.files.length} ${entry.files.length === 1 ? "File" : "Files"}`;
-    case "image":
-      return entry.has_png ? "Image · PNG" : "Image";
-    case "color":
-      return "Color";
-    case "link":
-      return `Link · ${entry.preview.trim().length} chars`;
-    case "email":
-      return "Email";
-    default: {
-      const len = entry.preview.length;
-      return `Plain Text · ${len} ${len === 1 ? "char" : "chars"}`;
-    }
-  }
-}
-
-const GENERIC_BUNDLE_SEGMENTS = new Set(["app", "client", "desktop", "helper", "macos", "main", "ui"]);
-
-function hexColor(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed.startsWith("#")) return null;
-  const hex = trimmed.slice(1);
-  if (![3, 4, 6, 8].includes(hex.length)) return null;
-  return /^[0-9a-fA-F]+$/.test(hex) ? trimmed : null;
-}
-
-function formatSource(source: string): string {
-  const trimmed = source.trim().replace(/\.exe$/i, "");
-  if (!trimmed) return "";
-  if (!trimmed.includes(".") || /\s/.test(trimmed)) {
-    return trimmed === trimmed.toLowerCase() ? trimmed[0].toUpperCase() + trimmed.slice(1) : trimmed;
-  }
-  const parts = trimmed.split(".").filter(Boolean);
-  if (parts.length < 2) return trimmed;
-  let pick = parts.at(-1)!;
-  if (GENERIC_BUNDLE_SEGMENTS.has(pick.toLowerCase()) && parts.length >= 3) {
-    pick = parts.at(-2)!;
-  }
-  return pick === pick.toLowerCase() ? pick[0].toUpperCase() + pick.slice(1) : pick;
-}
-
-function sourceMeta(entry: Entry): string {
-  const formatted = entry.source ? formatSource(entry.source) : "";
-  if (formatted) return formatted;
-  if (entry.kind === "files") return capabilities().fileManagerName;
-  return "Clipboard";
-}
-
-function Editor(p: { draft: Draft; close: (saved: boolean) => void }) {
-  const multiline = p.draft.action === "edit";
-  const title = multiline ? "Edit Clipboard Text" : "Rename Entry";
-  const value = signal(p.draft.value);
-  const error = signal("");
-  const saving = signal(false);
-  let disposed = false;
-  cleanup(() => { disposed = true; });
-
-  async function save() {
-    if (saving() || (multiline && !value())) return;
-    saving.set(true);
-    try {
-      const result = await Bip.clipboard(p.draft.action, p.draft.id, value(), "") as string;
-      if (disposed) return;
-      if (result) error.set(result);
-      else p.close(true);
-    } catch (e) {
-      if (!disposed) error.set(String(e));
-    } finally {
-      if (!disposed) saving.set(false);
-    }
-  }
-
-  keymap.bind("mod+enter", save, { when: "always" });
-  return (
-    <Dialog
-      testID="history-editor"
-      accessibilityLabel={title}
-      style={frosted()}
-      class={`m-auto w-[440px] ${dialogSurface} p-4 gap-3`}
-      backdropClass="bg-blackout/45"
-      closeOnBackdropPress={false}
-      closeOnEscape={!saving()}
-      onOpenChange={e => { if (!e.open) p.close(false); }}
-    >
-      <Text class="text-[14px] font-medium text-popover-foreground">{title}</Text>
-      <Text class="text-[12px] text-secondary-foreground">
-        {multiline ? "Saving replaces original formats with plain text." : "Clear the name to restore the original label."}
-      </Text>
-      <Input
-        testID="history-draft"
-        accessibilityLabel={multiline ? "Clipboard text" : "Entry name"}
-        autoFocus
-        value={value()}
-        onChange={e => { value.set(e.value); error.set(""); }}
-        multiline={multiline}
-        readonly={saving()}
-        autoCorrect={false}
-        accessibilityState={{ invalid: !!error() }}
-        submitBehavior={multiline ? "newline" : "submit"}
-        onSubmit={() => save()}
-        class={`${inputBase} ${multiline ? "h-[120px] py-2" : "h-8"}`}
-      />
-      <If when={error()}>
-        <Scroll testID="history-edit-error" accessibilityLabel="Save error" class="max-h-10">
-          <Text class="text-[12px] text-destructive" accessibilityLiveRegion="polite">{error()}</Text>
-        </Scroll>
-      </If>
-      <View class="flex-row justify-end gap-2 pt-1">
-        <Control id="history-cancel" label="Cancel" press={() => p.close(false)} disabled={saving()} />
-        <Control
-          id="history-save"
-          label={multiline ? "Save" : "Rename"}
-          press={save}
-          selected
-          disabled={saving() || (multiline && !value())}
-        />
-      </View>
-    </Dialog>
-  );
-}
-
-function Preview(p: {
-  entry: Entry;
-  onRun: (action: string, id?: number) => void;
-  onActions: () => void;
-}) {
-  const failed = signal<number | null>(null);
-  function contents() {
-    const { files, preview } = p.entry;
-    if (files.length) return files.join("\n");
-    if (preview.trim()) return preview;
-    return `Whitespace · ${preview.length} ${preview.length === 1 ? "character" : "characters"}`;
-  }
-
-  return (
-    <View testID="history-preview" class="flex-1 p-3.5 gap-3">
-      <If when={p.entry.missing}>
-        <View class="flex-row items-center gap-2 px-3 py-2 rounded-[10px] bg-secondary border border-destructive">
-          <Icon name="alert" size={14} tone="destructive" />
-          <Text class="flex-1 text-[12px] text-destructive">File moved, deleted or unavailable</Text>
-          <Control id="history-missing-actions" label="Actions" press={p.onActions} />
-        </View>
-      </If>
-
-      <View class={`flex-1 ${cardSurface} p-3.5 overflow-hidden`}>
-        <If
-          when={p.entry.kind === "image"}
-          else={
-            <Scroll class="flex-1" testID="history-content" accessibilityLabel="Clipboard contents">
-              <If when={p.entry.kind === "color" ? hexColor(p.entry.preview) : null}>
-                {color => (
-                  <View
-                    testID="history-color-swatch"
-                    class="h-16 mb-3 rounded-[10px] border border-border"
-                    style={{ backgroundColor: color() }}
-                  />
-                )}
-              </If>
-              <Text class="text-[13px] text-foreground">{contents()}</Text>
-            </Scroll>
-          }
-        >
-          <If
-            when={!p.entry.missing && failed() !== p.entry.id ? p.entry.image : null}
-            else={
-              <View testID="history-image-fallback" class="flex-1 items-center justify-center">
-                <Text class="text-[12px] text-muted-foreground">Preview unavailable</Text>
-              </View>
-            }
-          >
-            {path => (
-              <Image
-                src={path()}
-                accessibilityLabel="Copied image"
-                class="flex-1"
-                style={{ objectFit: "contain" }}
-                onError={() => failed.set(p.entry.id)}
-              />
-            )}
-          </If>
-        </If>
-      </View>
-
-      <View testID="history-meta" class="gap-0">
-        <View class="flex-row items-center justify-between py-1.5 border-b border-divider">
-          <Text class="text-[12px] text-muted-foreground">Source</Text>
-          <Text testID="history-meta-source" class="text-[12px] text-foreground line-clamp-1">{sourceMeta(p.entry)}</Text>
-        </View>
-        <View class="flex-row items-center justify-between py-1.5 border-b border-divider">
-          <Text class="text-[12px] text-muted-foreground">Format</Text>
-          <Text testID="history-meta-format" class="text-[12px] text-foreground line-clamp-1">{formatMeta(p.entry)}</Text>
-        </View>
-        <View class="flex-row items-center justify-between py-1.5">
-          <Text class="text-[12px] text-muted-foreground">Copied</Text>
-          <Text testID="history-meta-copied" class="text-[12px] text-foreground tabular-nums">{formatCopied(p.entry.copied_at)}</Text>
-        </View>
-      </View>
-
-      <View class="flex-row items-center justify-end gap-2">
-        <If when={!p.entry.missing && p.entry.kind === "image" && p.entry.image}>
-          <Control id="history-ocr" label="Copy Text" press={() => p.onRun("copy-image-text", p.entry.id)} />
-        </If>
-        <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
-      </View>
-    </View>
-  );
-}
+import { ClipboardEditor } from "./ClipboardEditor";
+import { ClipboardPreview } from "./ClipboardPreview";
+import { ClipboardSetup } from "./ClipboardSetup";
+import {
+  CLIPBOARD_SHORTCUTS,
+  FILTER_OPTIONS,
+  KINDS,
+  RANGES,
+  entryGroup,
+  entryLabel,
+  filterAction,
+  hexColor,
+  kindIcon,
+  refreshAction,
+  relativeAge,
+  type Draft,
+  type Entry,
+  type Status,
+} from "./types";
 
 let cachedStatus: Status | undefined;
 let cachedEntries: Entry[] | undefined;
+const clipboardRevision = signal(0);
+
+/** Invalidate module-level clipboard caches when the kernel emits a `"copied"` event. */
+export function invalidateClipboardCache(): void {
+  cachedEntries = undefined;
+  clipboardRevision.update(n => n + 1);
+}
+
+function ClipboardRowLeading(p: {
+  id: string;
+  kind: string;
+  missing: boolean;
+  pinned: boolean;
+  swatch: string | null;
+  thumb: string | null;
+  onThumbError: () => void;
+}) {
+  const mode = computed<"swatch" | "thumb" | "icon">(() =>
+    p.swatch ? "swatch" : p.thumb ? "thumb" : "icon",
+  );
+  return (
+    <>
+      <If when={mode() === "swatch" ? p.swatch : null}>
+        {color => (
+          <View
+            testID={`history-kind-${p.id}`}
+            class="size-3.5 rounded-[4px] border border-border"
+            style={{ backgroundColor: color() }}
+          />
+        )}
+      </If>
+      <If when={mode() === "thumb" ? p.thumb : null}>
+        {src => (
+          <Image
+            testID={`history-kind-${p.id}`}
+            src={src()}
+            accessibilityLabel="Image thumbnail"
+            class="size-4 rounded-[4px] border border-divider"
+            style={{ objectFit: "cover" }}
+            onError={p.onThumbError}
+          />
+        )}
+      </If>
+      <If when={mode() === "icon"}>
+        <Icon
+          name={kindIcon(p.kind)}
+          size={14}
+          tone={p.missing ? "destructive" : p.pinned ? "primary" : "secondary"}
+          testID={`history-kind-${p.id}`}
+        />
+      </If>
+    </>
+  );
+}
 
 export function History(p: { back: () => void; hide: () => void; settings: () => void; selectLens?: (lens: LensId) => void }) {
   let field: CommandRef | undefined;
@@ -407,7 +131,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
   const searchParams = computed(() => {
     const s = currentStatus();
     if (status.error() || !s?.enabled || !s.consented || !s.always_allowed || !s.running) return null;
-    return { query: query(), kind: kind() };
+    return { query: query(), kind: kind(), rev: clipboardRevision() };
   });
   const entries = resource(searchParams, async search => {
     const rows = await Bip.clipboard("search", 0, search.query, search.kind) as Entry[];
@@ -434,7 +158,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
     if (!s) return;
     if (!s.always_allowed) {
       return prompted()
-        ? { id: "permissions", label: "Open System Settings" }
+        ? { id: "permissions", label: `Open ${capabilities().settingsAppName}` }
         : { id: "request", label: "Allow One Clipboard Read" };
     }
     if (!searchParams()) return { id: "enable", label: "Enable History" };
@@ -521,10 +245,13 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
     message.set(undefined);
     if (action === "settings") return p.settings();
     if (action === "refresh") return status.refetch();
+
+    let effectiveAction = action;
+    let effectiveRange = range;
     const output = [
       "copy", "copy-image-text", "paste", "keep", "paste-plain", "paste-png", "open", "reveal", "quick-look", "share",
-    ].includes(action);
-    const needsEntry = output || ["pin", "unpin", "delete", "edit", "rename"].includes(action);
+    ].includes(effectiveAction);
+    const needsEntry = output || ["pin", "unpin", "delete", "edit", "rename"].includes(effectiveAction);
     const row = rows().find(entry => entry.id === id);
     if (needsEntry && (!row || entries.loading() || (output && row.missing))) return;
 
@@ -535,15 +262,15 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
     busy = true;
     let askedConfirm = false;
     try {
-      if (row && (action === "edit" || action === "rename")) {
-        const value = action === "edit" ? await Bip.clipboard("text", row.id, "", "") as string : row.name;
-        if (!disposed && searchParams()) draft.set({ id: row.id, action, value });
+      if (row && (effectiveAction === "edit" || effectiveAction === "rename")) {
+        const value = effectiveAction === "edit" ? await Bip.clipboard("text", row.id, "", "") as string : row.name;
+        if (!disposed && searchParams()) draft.set({ id: row.id, action: effectiveAction, value });
         return;
       }
-      const bulk = action === "delete-all" || action === "delete-range";
-      if (bulk || (action === "delete" && row?.pinned)) {
-        const all = action === "delete-all";
-        if (!searchParams() || (bulk && !all && !Object.hasOwn(RANGES, range))) return;
+      const bulk = effectiveAction === "delete-all" || effectiveAction === "delete-range";
+      if (bulk || (effectiveAction === "delete" && row?.pinned)) {
+        const all = effectiveAction === "delete-all";
+        if (!searchParams() || (bulk && !all && !Object.hasOwn(RANGES, effectiveRange))) return;
         askedConfirm = true;
         confirming.set(true);
         const answer = await AlertDialog.show({
@@ -551,7 +278,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             ? "Delete this pinned entry?"
             : all
               ? "Delete all unpinned entries?"
-              : `Delete entries from the ${RANGES[range].toLowerCase()}?`,
+              : `Delete entries from the ${RANGES[effectiveRange].toLowerCase()}?`,
           description: bulk
             ? "This permanently deletes unpinned entries across all types, regardless of the current search or filter. Pinned entries are kept."
             : "This can’t be undone.",
@@ -562,20 +289,25 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
           ],
         });
         if (disposed || answer.action !== "delete" || !searchParams()) return;
-        if (all) range = "all";
-        if (bulk) action = "delete-range";
+        if (all) effectiveRange = "all";
+        if (bulk) effectiveAction = "delete-range";
       }
-      if (action === "request") {
+      if (effectiveAction === "request") {
         await Bip.clipboard("request", 0, "", "");
         if (disposed) return;
         prompted.set(true);
-        action = "permissions";
+        effectiveAction = "permissions";
       }
-      if (action === "copy-image-text") report("Reading text from image…");
-      const result = await Bip.clipboard(action === "keep" ? "paste" : action, needsEntry ? id : 0, range, "") as string;
+      if (effectiveAction === "copy-image-text") report("Reading text from image…");
+      const result = await Bip.clipboard(
+        effectiveAction === "keep" ? "paste" : effectiveAction,
+        needsEntry ? id : 0,
+        effectiveRange,
+        "",
+      ) as string;
       if (disposed) return;
       report(result);
-      if (output && !result && action !== "keep") p.hide();
+      if (output && !result && effectiveAction !== "keep") p.hide();
     } catch (e) {
       if (!disposed) report(String(e), true);
     } finally {
@@ -613,66 +345,15 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       <If
         when={searchParams()}
         else={
-          <View class="flex-1" testID="history-setup">
-            <View testID="history-setup-bar" class={searchBar} desktop={{ windowDrag: true }}>
-              <If when={!p.selectLens}>
-                <View desktop={{ windowDrag: false }}>
-                  <BackButton id="history-back" back={p.back} />
-                </View>
-              </If>
-              <Icon
-                testID="history-setup-icon"
-                name={checking() && p.selectLens ? "search" : "clipboard"}
-                size={16}
-                tone="muted"
-              />
-              <Text
-                testID="history-setup-title"
-                class={`flex-1 text-[16px] ${checking() && p.selectLens ? "text-muted-foreground" : "font-medium text-foreground"}`}
-              >
-                {checking() && p.selectLens ? "Search clipboard…" : "Clipboard History"}
-              </Text>
-            </View>
-            <If when={p.selectLens}>
-              {select => (
-                <View testID="history-lens-container" desktop={{ windowDrag: true }}>
-                  <LensStrip active="clipboard" select={select()} />
-                </View>
-              )}
-            </If>
-            <If when={!checking() || !p.selectLens} else={<View class="flex-1" />}>
-              <View class="flex-1 items-center justify-center px-10">
-                <View class={`w-full max-w-[440px] ${cardSurface} p-6 items-center gap-3`}>
-                  <Icon name="clipboard" size={24} tone="muted" />
-                  <Text class="text-[16px] text-center font-medium text-foreground">
-                    {status.error() ? "Couldn’t check clipboard access" : !currentStatus() ? "Checking access…" : "Clipboard history is off"}
-                  </Text>
-                  <If when={currentStatus() && !status.error()}>
-                    <Text class="text-[12px] text-center text-secondary-foreground">
-                      Once enabled, Bip saves future copies locally, even when the palette is closed. History isn’t encrypted.
-                    </Text>
-                    <If when={!currentStatus()?.always_allowed}>
-                      <Text class="text-[12px] text-center text-foreground">
-                        {primary()?.id === "request"
-                          ? "Allow one clipboard read so System Settings lists Bip, then set Paste from Other Apps to Always Allow."
-                          : "Set Paste from Other Apps to Always Allow for Bip in System Settings."}
-                      </Text>
-                    </If>
-                  </If>
-                  <If when={primary()}>
-                    {action => (
-                      <View class="pt-1">
-                        <Control id="history-setup-action" label={action().label} selected press={() => run(action().id)} />
-                      </View>
-                    )}
-                  </If>
-                </View>
-              </View>
-            </If>
-            <View class="px-4 pb-3 flex-row justify-end">
-              <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
-            </View>
-          </View>
+          <ClipboardSetup
+            checking={checking()}
+            hasError={!!status.error()}
+            status={currentStatus()}
+            primary={primary()}
+            back={p.back}
+            selectLens={p.selectLens}
+            onRun={action => void run(action)}
+          />
         }
       >
         <View class="flex-1">
@@ -751,41 +432,15 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
               const thumb = () => (kindName() === "image" && !missing() && !failedThumbs()[entry.id] ? row()?.image ?? null : null);
               return (
                 <View testID={`history-${entry.id}`} desktop={{ windowDrag: false }} class="flex-1 flex-row items-center gap-2">
-                  <If
-                    when={swatch()}
-                    else={
-                      <If
-                        when={thumb()}
-                        else={
-                          <Icon
-                            name={kindIcon(kindName())}
-                            size={14}
-                            tone={missing() ? "destructive" : entry.checked ? "primary" : "secondary"}
-                            testID={`history-kind-${entry.id}`}
-                          />
-                        }
-                      >
-                        {src => (
-                          <Image
-                            testID={`history-kind-${entry.id}`}
-                            src={src()}
-                            accessibilityLabel="Image thumbnail"
-                            class="size-4 rounded-[4px] border border-divider"
-                            style={{ objectFit: "cover" }}
-                            onError={() => failedThumbs.update(m => ({ ...m, [entry.id]: true }))}
-                          />
-                        )}
-                      </If>
-                    }
-                  >
-                    {color => (
-                      <View
-                        testID={`history-kind-${entry.id}`}
-                        class="size-3.5 rounded-[4px] border border-border"
-                        style={{ backgroundColor: color() }}
-                      />
-                    )}
-                  </If>
+                  <ClipboardRowLeading
+                    id={entry.id}
+                    kind={kindName()}
+                    missing={missing()}
+                    pinned={!!entry.checked}
+                    swatch={swatch()}
+                    thumb={thumb()}
+                    onThumbError={() => failedThumbs.update(m => ({ ...m, [entry.id]: true }))}
+                  />
                   <Text
                     class="flex-1 line-clamp-1 text-[13px] text-foreground"
                     style={{ textOverflow: kindName() === "files" ? "ellipsis-middle" : "ellipsis" }}
@@ -840,7 +495,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
               }
             >
               <Each of={selected() ? [selected()] : []} key={row => row.id}>
-                {entry => <Preview entry={entry()} onRun={(action, id) => void run(action, id)} onActions={toggle} />}
+                {entry => <ClipboardPreview entry={entry()} onRun={(action, id) => void run(action, id)} onActions={toggle} />}
               </Each>
             </If>
           </View>
@@ -883,7 +538,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
         />
       </If>
       <If when={draft()}>
-        {entry => <Editor draft={entry()} close={saved => { draft.set(null); close(); if (saved) status.refetch(); }} />}
+        {entry => <ClipboardEditor draft={entry()} close={saved => { draft.set(null); close(); if (saved) status.refetch(); }} />}
       </If>
     </View>
   );

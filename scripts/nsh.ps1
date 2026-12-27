@@ -22,35 +22,41 @@ if (-not (Test-Path $NshBin)) {
             "arm64"  { "425ea7ea32e07f5eeb23071ad9d3536fe89c641dca3e382cf2bea0f8783706ed" }
         }
     }
-    New-Item -ItemType Directory -Force -Path $SdkDir | Out-Null
-    $Archive = Join-Path $SdkDir "nsh.zip"
-    $Url = "https://github.com/longbridge/nsh/releases/download/v$Version/nsh-windows-$Arch.zip"
-    if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
-        & curl.exe -fLsS $Url -o $Archive
-        if ($LASTEXITCODE -ne 0) {
-            Remove-Item -Force -ErrorAction SilentlyContinue $Archive
-            throw "Failed to download NSH SDK from $Url"
+    $TargetRoot = Join-Path $RepoRoot "target"
+    New-Item -ItemType Directory -Force -Path $TargetRoot | Out-Null
+    $StageDir = Join-Path $TargetRoot ("nsh-$Version.tmp." + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+    try {
+        $Archive = Join-Path $StageDir "nsh.zip"
+        $Url = "https://github.com/longbridge/nsh/releases/download/v$Version/nsh-windows-$Arch.zip"
+        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+            & curl.exe -fLsS $Url -o $Archive
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to download NSH SDK from $Url"
+            }
+        } else {
+            $ProgressPreference = "SilentlyContinue"
+            Invoke-WebRequest -Uri $Url -OutFile $Archive
         }
-    } else {
-        $ProgressPreference = "SilentlyContinue"
-        Invoke-WebRequest -Uri $Url -OutFile $Archive
+        $Actual = (Get-FileHash -Path $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($Actual -ne $ExpectedSha256) {
+            throw "NSH SDK SHA-256 mismatch: expected $ExpectedSha256, got $Actual"
+        }
+        $ExtractDir = Join-Path $StageDir "_extract"
+        Expand-Archive -Path $Archive -DestinationPath $ExtractDir -Force
+        $Inner = Get-ChildItem -Path $ExtractDir -Directory | Select-Object -First 1
+        $Source = if ($Inner -and (Test-Path (Join-Path $Inner.FullName "bin\nsh.exe"))) {
+            $Inner.FullName
+        } else {
+            $ExtractDir
+        }
+        if (-not (Test-Path $NshBin)) {
+            if (Test-Path $SdkDir) { Remove-Item -Recurse -Force $SdkDir }
+            Move-Item -Path $Source -Destination $SdkDir
+        }
+    } finally {
+        if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue }
     }
-    $Actual = (Get-FileHash -Path $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($Actual -ne $ExpectedSha256) {
-        Remove-Item -Force $Archive
-        throw "NSH SDK SHA-256 mismatch: expected $ExpectedSha256, got $Actual"
-    }
-    $ExtractDir = Join-Path $SdkDir "_extract"
-    if (Test-Path $ExtractDir) { Remove-Item -Recurse -Force $ExtractDir }
-    Expand-Archive -Path $Archive -DestinationPath $ExtractDir -Force
-    $Inner = Get-ChildItem -Path $ExtractDir -Directory | Select-Object -First 1
-    $Source = if ($Inner -and (Test-Path (Join-Path $Inner.FullName "bin\nsh.exe"))) {
-        $Inner.FullName
-    } else {
-        $ExtractDir
-    }
-    Copy-Item -Path (Join-Path $Source "*") -Destination $SdkDir -Recurse -Force
-    Remove-Item -Recurse -Force $ExtractDir, $Archive
 }
 
 $Subcommand = if ($args.Count -gt 0) { $args[0] } else { "" }
@@ -60,13 +66,23 @@ if ($Subcommand -eq "run") {
     $DevConfig = Join-Path $DevRoot "config"
     $DevData = Join-Path $DevRoot "data"
     New-Item -ItemType Directory -Force -Path $DevConfig, $DevData | Out-Null
-    if (-not $env:BIP_CONFIG_DIR) { $env:BIP_CONFIG_DIR = $DevConfig }
-    if (-not $env:BIP_DATA_DIR) { $env:BIP_DATA_DIR = $DevData }
-    if (-not $env:BIP_BUNDLED_EXTENSIONS_DIR) {
-        $env:BIP_BUNDLED_EXTENSIONS_DIR = Join-Path $RepoRoot "extensions"
+    $PrevConfig = $env:BIP_CONFIG_DIR
+    $PrevData = $env:BIP_DATA_DIR
+    $PrevExt = $env:BIP_BUNDLED_EXTENSIONS_DIR
+    try {
+        if (-not $env:BIP_CONFIG_DIR) { $env:BIP_CONFIG_DIR = $DevConfig }
+        if (-not $env:BIP_DATA_DIR) { $env:BIP_DATA_DIR = $DevData }
+        if (-not $env:BIP_BUNDLED_EXTENSIONS_DIR) {
+            $env:BIP_BUNDLED_EXTENSIONS_DIR = Join-Path $RepoRoot "extensions"
+        }
+        & $NshBin @args
+        $Code = $LASTEXITCODE
+    } finally {
+        $env:BIP_CONFIG_DIR = $PrevConfig
+        $env:BIP_DATA_DIR = $PrevData
+        $env:BIP_BUNDLED_EXTENSIONS_DIR = $PrevExt
     }
-    & $NshBin @args
-    exit $LASTEXITCODE
+    exit $Code
 }
 
 if ($Subcommand -eq "test") {

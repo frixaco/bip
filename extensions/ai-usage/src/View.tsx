@@ -1,31 +1,16 @@
-import { bip, Button, cleanup, computed, mount, Ring, Scroll, signal, Text, ui, View } from "@bip/api";
+import { Button, computed, mount, Ring, Scroll, Text, ui, View } from "@bip/api";
+import { useAiUsage } from "./hook";
 import {
-  DEFAULT_LOW_THRESHOLD,
   DEFAULT_PROVIDERS,
   formatRemaining,
   formatReset,
   formatRing,
-  isStoredSnapshot,
-  parseThreshold,
   PROVIDER_URLS,
-  refreshSnapshot,
-  STALE_AFTER_MS,
   type ProviderReport,
-  type StoredSnapshot,
 } from "./shared";
 
 function AiUsageView() {
-  const sharedSnap = bip.state<StoredSnapshot | null>("snapshot", null);
-  const cachedSnap = signal<StoredSnapshot | null>(null);
-  const loading = signal(false);
-  const lowThreshold = signal(DEFAULT_LOW_THRESHOLD);
-  const errorNote = signal<string | null>(null);
-
-  const snapshot = computed<StoredSnapshot | null>(() => {
-    const live = sharedSnap();
-    if (isStoredSnapshot(live)) return live;
-    return cachedSnap();
-  });
+  const { snapshot, loading, lowThreshold, errorNote, refresh, openUrl } = useAiUsage();
 
   const providers = computed<ProviderReport[]>(() => snapshot()?.providers ?? DEFAULT_PROVIDERS);
 
@@ -35,59 +20,6 @@ function AiUsageView() {
     const d = new Date(ts);
     const pad = (n: number) => String(n).padStart(2, "0");
     return `Updated ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  });
-
-  let disposed = false;
-
-  async function refresh(force = false) {
-    if (disposed || loading()) return;
-    const current = snapshot();
-    if (!force && current && Date.now() - current.updatedAt < STALE_AFTER_MS) {
-      return;
-    }
-    loading.set(true);
-    errorNote.set(null);
-    try {
-      const next = await refreshSnapshot(current?.providers);
-      if (!disposed) cachedSnap.set(next);
-    } catch (error) {
-      if (!disposed) errorNote.set(String(error));
-    } finally {
-      if (!disposed) loading.set(false);
-    }
-  }
-
-  async function hydrate() {
-    const [stored, warningSetting] = await Promise.all([
-      bip.storage.get<StoredSnapshot>("snapshot").catch(() => undefined),
-      bip.settings.get("limit_warning", String(DEFAULT_LOW_THRESHOLD)).catch(() => String(DEFAULT_LOW_THRESHOLD)),
-    ]);
-    if (disposed) return;
-    lowThreshold.set(parseThreshold(warningSetting));
-    if (isStoredSnapshot(stored)) {
-      cachedSnap.set(stored);
-      if (Date.now() - stored.updatedAt >= STALE_AFTER_MS) {
-        void refresh(true);
-      }
-      return;
-    }
-    const live = snapshot();
-    if (!live || Date.now() - live.updatedAt >= STALE_AFTER_MS) {
-      void refresh(true);
-    }
-  }
-
-  const stopSettings = bip.settings.onChange(settings => {
-    if ("limit_warning" in settings) {
-      lowThreshold.set(parseThreshold(settings.limit_warning));
-    }
-  });
-
-  void hydrate();
-
-  cleanup(() => {
-    disposed = true;
-    stopSettings();
   });
 
   return (
@@ -143,7 +75,7 @@ function AiUsageView() {
                       <Button
                         testID={`ai-provider-open-${provider().id}`}
                         accessibilityLabel={`Open ${provider().name} usage in browser`}
-                        onPress={() => void bip.openUrl(PROVIDER_URLS[provider().id])}
+                        onPress={() => openUrl(PROVIDER_URLS[provider().id])}
                         class="h-6 px-2 rounded-[7px] items-center justify-center border border-border bg-secondary hover:bg-accent focus-visible:bg-accent"
                       >
                         <Text class="text-[11px] text-secondary-foreground">Open</Text>

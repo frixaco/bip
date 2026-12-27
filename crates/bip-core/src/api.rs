@@ -2,7 +2,7 @@
 //! Every command, query, and event flows through this contract so both
 //! transports stay in lockstep.
 
-use crate::{Row, config, ipc, island, kernel::Kernel};
+use crate::{Row, config, island, kernel::Kernel, servers};
 use bip_platform::Platform;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -81,6 +81,17 @@ enum Request {
     Check {},
     #[serde(rename = "config.schema")]
     Schema {},
+    #[serde(rename = "config.edit")]
+    ConfigEdit {
+        section: String,
+        key: String,
+        value: Value,
+    },
+    #[serde(rename = "config.refresh")]
+    ConfigRefresh {
+        #[serde(default = "default_refresh_reason")]
+        reason: String,
+    },
     #[serde(rename = "theme.get")]
     ThemeGet {},
     #[serde(rename = "settings.get")]
@@ -91,6 +102,8 @@ enum Request {
     HotkeysCapture { active: bool },
     #[serde(rename = "login.status")]
     LoginStatus {},
+    #[serde(rename = "login.set")]
+    LoginSet { enabled: bool },
     #[serde(rename = "icon")]
     Icon { id: String },
     #[serde(rename = "link")]
@@ -123,6 +136,16 @@ enum Request {
     ClipboardStatus {},
     #[serde(rename = "clipboard.search")]
     ClipboardSearch {
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        kind: String,
+    },
+    #[serde(rename = "clipboard.action")]
+    ClipboardAction {
+        action: String,
+        #[serde(default)]
+        id: i64,
         #[serde(default)]
         query: String,
         #[serde(default)]
@@ -185,6 +208,16 @@ enum Request {
     CommandsList {},
     #[serde(rename = "commands.targets")]
     CommandsTargets {},
+    #[serde(rename = "commands.run")]
+    CommandsRun {
+        id: String,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        token: Option<String>,
+    },
     #[serde(rename = "commands.save")]
     CommandsSave {
         #[serde(flatten)]
@@ -199,9 +232,11 @@ enum Request {
         #[serde(default)]
         force: bool,
         #[serde(default)]
-        manifest: Option<String>,
+        recorded: bool,
         #[serde(default)]
-        current_version: Option<String>,
+        ready_version: Option<String>,
+        #[serde(default)]
+        ready_notes: Option<String>,
     },
     #[serde(rename = "updates.restart")]
     UpdatesRestart {
@@ -216,6 +251,10 @@ enum Request {
         #[serde(default)]
         mixer: Option<crate::updater::MixerSnapshot>,
     },
+}
+
+fn default_refresh_reason() -> String {
+    "config".into()
 }
 
 /// Shell-only dispatch wrapper: grants two privileges unavailable to socket clients
@@ -246,7 +285,7 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
         }
         Some("servers.list" | "servers.open" | "servers.stop") => {
             let current = k.current_settings();
-            return ipc::servers(&k.platform, current.island_processes(), &request);
+            return servers::servers(&k.platform, current.island_processes(), &request);
         }
         Some("shelf.list" | "shelf.add" | "shelf.remove" | "shelf.copy") => {
             return island::shelf_dispatch(k, &request);
@@ -315,11 +354,31 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                     .config()?;
             }
             Request::Schema {} => return Ok(config::schema()),
+            Request::ConfigEdit {
+                section,
+                key,
+                value,
+            } => {
+                k.edit(&section, &key, value)?;
+                return Ok(k.settings());
+            }
+            Request::ConfigRefresh { reason } => {
+                if reason == "apps" {
+                    k.update_apps();
+                } else if reason == "config" {
+                    k.reload()?;
+                }
+                return Ok(k.settings());
+            }
             Request::ThemeGet {} => return Ok(json!(k.theme_overrides())),
             Request::SettingsGet {} => return Ok(k.settings()),
             Request::HotkeysConflicts {} => return Ok(json!(k.hotkey_conflicts())),
             Request::HotkeysCapture { active } => k.set_hotkey_capture(active),
             Request::LoginStatus {} => return Ok(json!(format!("{:?}", k.login_status()))),
+            Request::LoginSet { enabled } => {
+                let status = crate::recovery::set_enabled(&k.platform, None, enabled)?;
+                return Ok(json!(format!("{status:?}")));
+            }
             Request::Icon { id } => return Ok(json!(k.icon(&id))),
             Request::Link { url, decision } => return crate::links::link(k, &url, &decision),
             Request::CancelConfirmation { token } => k.confirmations.cancel(&token),
@@ -364,6 +423,12 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                     100
                 )?));
             }
+            Request::ClipboardAction {
+                action,
+                id,
+                query,
+                kind,
+            } => return k.clipboard_action(&action, id, &query, &kind),
             Request::Audio { action, id, value } => return k.audio_action(&action, &id, value),
             Request::Cleaning { action } => return k.cleaning_action(&action),
             Request::Widget { source } => return k.widget(&source),
@@ -395,23 +460,38 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                     .bindable_targets();
                 return Ok(json!(targets));
             }
+            Request::CommandsRun {
+                id,
+                query,
+                args,
+                token,
+            } => {
+                let outcome = k.run_command(&id, &query, &args, token.as_deref(), &mut |_| {})?;
+                return Ok(json!(outcome));
+            }
             Request::CommandsSave { spec } => {
                 let show_in_search = spec.show_in_search;
                 let saved = crate::commands::save_script(&k.config, spec)?;
                 let scripts = crate::commands::rows(&k.platform, &k.config);
-                {
-                    let mut catalog = k.catalog.write().map_err(|_| "Catalog unavailable")?;
-                    let hidden_val = if show_in_search {
-                        Value::Null
-                    } else {
-                        Value::Bool(true)
-                    };
-                    if let Ok(cfg) = catalog.write_setting("hidden", &saved.id, hidden_val) {
-                        let _ = catalog.apply(&cfg, scripts);
-                    } else {
-                        catalog.replace_scripts(scripts);
-                    }
-                }
+                let hidden_val = if show_in_search {
+                    Value::Null
+                } else {
+                    Value::Bool(true)
+                };
+                // Perform config disk write under read lock, then apply under write lock.
+                let cfg = {
+                    k.catalog
+                        .read()
+                        .map_err(|_| "Catalog unavailable")?
+                        .write_setting("hidden", &saved.id, hidden_val)?
+                };
+                let next_settings = {
+                    k.catalog
+                        .write()
+                        .map_err(|_| "Catalog unavailable")?
+                        .apply(&cfg, scripts)?
+                };
+                k.set_settings(next_settings);
                 k.emit(Event::Config);
                 return Ok(json!(saved));
             }
@@ -419,76 +499,100 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                 crate::commands::delete_script(&k.config, &slug)?;
                 let cmd_id = format!("cmd:{slug}");
                 let scripts = crate::commands::rows(&k.platform, &k.config);
-                {
-                    let mut catalog = k.catalog.write().map_err(|_| "Catalog unavailable")?;
-                    let stale_hotkeys: Vec<String> = catalog
+                let (stale_hotkeys, has_alias, has_hidden) = {
+                    let catalog = k.catalog.read().map_err(|_| "Catalog unavailable")?;
+                    let hotkeys: Vec<String> = catalog
                         .settings
                         .hotkeys
                         .iter()
                         .filter(|(_, target)| target.as_str() == cmd_id)
                         .map(|(chord, _)| chord.clone())
                         .collect();
+                    (
+                        hotkeys,
+                        catalog.settings.aliases.contains_key(&cmd_id),
+                        catalog.settings.hidden.contains_key(&cmd_id),
+                    )
+                };
+                let cfg = {
+                    let catalog = k.catalog.read().map_err(|_| "Catalog unavailable")?;
                     for chord in stale_hotkeys {
-                        let _ = catalog.write_setting("hotkeys", &chord, Value::Null);
+                        catalog.write_setting("hotkeys", &chord, Value::Null)?;
                     }
-                    if catalog.settings.aliases.contains_key(&cmd_id) {
-                        let _ = catalog.write_setting("aliases", &cmd_id, Value::Null);
+                    if has_alias {
+                        catalog.write_setting("aliases", &cmd_id, Value::Null)?;
                     }
-                    if catalog.settings.hidden.contains_key(&cmd_id) {
-                        let _ = catalog.write_setting("hidden", &cmd_id, Value::Null);
+                    if has_hidden {
+                        catalog.write_setting("hidden", &cmd_id, Value::Null)?;
                     }
-                    if let Ok(cfg) = catalog.config() {
-                        let _ = catalog.apply(&cfg, scripts);
-                    } else {
-                        catalog.replace_scripts(scripts);
-                    }
-                }
+                    catalog.config()?
+                };
+                let next_settings = {
+                    k.catalog
+                        .write()
+                        .map_err(|_| "Catalog unavailable")?
+                        .apply(&cfg, scripts)?
+                };
+                k.set_settings(next_settings);
                 k.emit(Event::Config);
                 return Ok(Value::Null);
             }
             Request::UpdatesStatus {} => {
-                let manager = crate::updater::for_data(&k.data);
-                return Ok(updates_status_json(k, &manager));
+                return Ok(updates_status_json(k, &k.updater));
             }
             Request::UpdatesCheck {
                 force,
-                manifest,
-                current_version,
+                recorded,
+                ready_version,
+                ready_notes,
             } => {
-                let manager = crate::updater::for_data(&k.data);
+                let manager = &k.updater;
+                let now_epoch = crate::updater::now_epoch();
+                if let Some(version) = ready_version {
+                    let version = version.trim();
+                    if version.is_empty()
+                        || version.len() > 128
+                        || version.chars().any(char::is_control)
+                    {
+                        return Err("Invalid update version".into());
+                    }
+                    manager.mark_ready(version, ready_notes);
+                    k.emit(Event::Updates);
+                    return Ok(json!({
+                        "skipped": false,
+                        "status": updates_status_json(k, manager),
+                    }));
+                }
+                if recorded {
+                    manager.record_check(now_epoch);
+                    k.emit(Event::Updates);
+                    return Ok(json!({
+                        "skipped": false,
+                        "status": updates_status_json(k, manager),
+                    }));
+                }
                 let settings = k.current_settings();
                 let mode = settings.updates_mode();
                 let interval_hours = settings.updates_check_interval_hours();
-                let now_epoch = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
                 if !force && mode == "off" {
                     return Ok(json!({
                         "skipped": true,
                         "reason": "off",
-                        "status": updates_status_json(k, &manager),
+                        "status": updates_status_json(k, manager),
                     }));
                 }
                 if !force && !manager.is_check_due(now_epoch, interval_hours) {
                     return Ok(json!({
                         "skipped": true,
                         "reason": "not_due",
-                        "status": updates_status_json(k, &manager),
+                        "status": updates_status_json(k, manager),
                     }));
                 }
-                if let Some(manifest_json) = manifest {
-                    let current = current_version
-                        .as_deref()
-                        .unwrap_or(env!("CARGO_PKG_VERSION"));
-                    manager.apply_manifest(current, &manifest_json)?;
-                } else {
-                    manager.set_checking();
-                }
+                manager.set_checking();
                 k.emit(Event::Updates);
                 return Ok(json!({
                     "skipped": false,
-                    "status": updates_status_json(k, &manager),
+                    "status": updates_status_json(k, manager),
                 }));
             }
             Request::UpdatesRestart {
@@ -498,7 +602,7 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                 keep_awake,
                 mixer,
             } => {
-                let manager = crate::updater::for_data(&k.data);
+                let manager = &k.updater;
                 let cleaning_active = k.cleaning.status().active;
                 if cleaning_active {
                     return Err("Cannot restart for update while Cleaning Mode is active".into());
@@ -518,6 +622,10 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                         return Err("No verified update is ready to restart".into());
                     }
                 }
+                let keep_awake_snapshot = keep_awake.or_else(|| {
+                    let settings = k.current_settings();
+                    k.power.snapshot(&settings.keep_awake)
+                });
                 let mixer_snapshot = match mixer {
                     Some(snapshot) => Some(snapshot),
                     None if k.mixer.adjusted().unwrap_or(false) => {
@@ -538,12 +646,12 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                     }
                     None => None,
                 };
-                let snapshot = manager.prepare_restart(keep_awake, mixer_snapshot)?;
+                let snapshot = manager.prepare_restart(keep_awake_snapshot, mixer_snapshot)?;
                 k.emit(Event::Updates);
                 return Ok(json!({
                     "ready": true,
                     "restartState": snapshot,
-                    "status": updates_status_json(k, &manager),
+                    "status": updates_status_json(k, manager),
                 }));
             }
         },
@@ -685,115 +793,163 @@ mod tests {
 
     #[test]
     fn bridge_and_socket_return_identical_results_for_shared_api() {
+        use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let data = dir.path().join("data");
-        let kernel: &'static Kernel<bip_platform::Native> = Box::leak(Box::new(
-            Kernel::open(bip_platform::Native, config, data.clone()).unwrap(),
-        ));
-        let _server = ipc::serve(&bip_platform::Native, &data, move |req| dispatch(kernel, req))
-            .unwrap();
-        let cases = [
+        let kernel = Arc::new(Kernel::open(bip_platform::Native, config, data.clone()).unwrap());
+        let server_kernel = kernel.clone();
+        let _server = crate::ipc::serve(&bip_platform::Native, &data, move |req| {
+            dispatch(&server_kernel, req)
+        })
+        .unwrap();
+
+        // Idempotent queries must succeed and return identical JSON over both transports.
+        let idempotent = [
             json!({"method": "config.schema"}),
             json!({"method": "config.check"}),
             json!({"method": "settings.get"}),
             json!({"method": "hotkeys.conflicts"}),
             json!({"method": "login.status"}),
             json!({"method": "clipboard.status"}),
-            json!({"method": "island.push", "id": "parity", "title": "Check", "progress": 0.5}),
+            json!({"method": "clipboard.action", "action": "status"}),
             json!({"method": "island.list"}),
-            json!({"method": "island.end", "id": "parity", "title": "Done"}),
             json!({"method": "shelf.list"}),
             json!({"method": "cleaning", "action": "status"}),
             json!({"method": "calc.history", "query": ""}),
             json!({"method": "updates.status"}),
-            json!({"method": "desktop.pointer"}),
         ];
-        for req in cases {
-            let via_socket = ipc::call(&bip_platform::Native, &data, &req).unwrap();
-            let direct = dispatch(kernel, req.clone()).unwrap_or_else(|_| via_socket.clone());
-            // For idempotent queries, assert exact byte-for-byte JSON equality across transports.
-            if matches!(
-                req["method"].as_str(),
-                Some("config.schema" | "config.check" | "settings.get" | "hotkeys.conflicts" | "login.status" | "clipboard.status" | "island.list" | "shelf.list" | "cleaning" | "calc.history" | "updates.status")
-            ) {
-                assert_eq!(via_socket, direct, "transport mismatch for {req}");
-            }
+        for req in idempotent {
+            let via_socket = crate::ipc::call(&bip_platform::Native, &data, &req).unwrap();
+            let direct = dispatch(&kernel, req.clone()).unwrap();
+            assert_eq!(via_socket, direct, "transport mismatch for {req}");
         }
+
+        // Mutating RPCs: verify state transitions across socket + direct dispatch cleanly.
+        assert_eq!(
+            crate::ipc::call(
+                &bip_platform::Native,
+                &data,
+                &json!({"method": "island.push", "id": "parity", "title": "Check", "progress": 0.5}),
+            )
+            .unwrap(),
+            Value::Null
+        );
+        let list = dispatch(&kernel, json!({"method": "island.list"})).unwrap();
+        assert_eq!(list[0]["id"], "parity");
+        assert_eq!(
+            crate::ipc::call(
+                &bip_platform::Native,
+                &data,
+                &json!({"method": "island.end", "id": "parity", "title": "Done"}),
+            )
+            .unwrap(),
+            Value::Null
+        );
+
+        // New parity routes: config.edit, config.refresh, commands.save/delete updating k.settings.
+        let edited = crate::ipc::call(
+            &bip_platform::Native,
+            &data,
+            &json!({"method": "config.edit", "section": "calculator", "key": "currency", "value": "EUR"}),
+        )
+        .unwrap();
+        assert_eq!(edited["values"]["calculator"]["currency"], "EUR");
+        let refreshed = crate::ipc::call(
+            &bip_platform::Native,
+            &data,
+            &json!({"method": "config.refresh", "reason": "config"}),
+        )
+        .unwrap();
+        assert_eq!(refreshed["values"]["calculator"]["currency"], "EUR");
+
+        let saved = dispatch(
+            &kernel,
+            json!({
+                "method": "commands.save",
+                "title": "Hidden Tool",
+                "command": "echo hi",
+                "showInSearch": false
+            }),
+        )
+        .unwrap();
+        let slug = saved["slug"].as_str().unwrap().to_owned();
+        let cmd_id = saved["id"].as_str().unwrap().to_owned();
+        assert!(kernel.current_settings().is_hidden(&cmd_id));
+        dispatch(&kernel, json!({"method": "commands.delete", "slug": slug})).unwrap();
+        assert!(!kernel.current_settings().is_hidden(&cmd_id));
     }
 
     #[test]
     fn updates_rpc_check_and_restart_work_over_both_transports() {
+        use std::sync::Arc;
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let data = dir.path().join("data");
-        let kernel: &'static Kernel<bip_platform::Native> = Box::leak(Box::new(
-            Kernel::open(bip_platform::Native, config, data.clone()).unwrap(),
-        ));
-        let _server = ipc::serve(&bip_platform::Native, &data, move |req| dispatch(kernel, req))
-            .unwrap();
+        let kernel = Arc::new(Kernel::open(bip_platform::Native, config, data.clone()).unwrap());
+        let server_kernel = kernel.clone();
+        let _server = crate::ipc::serve(&bip_platform::Native, &data, move |req| {
+            dispatch(&server_kernel, req)
+        })
+        .unwrap();
 
-        let status = ipc::call(&bip_platform::Native, &data, &json!({"method": "updates.status"}))
-            .unwrap();
+        let status = crate::ipc::call(
+            &bip_platform::Native,
+            &data,
+            &json!({"method": "updates.status"}),
+        )
+        .unwrap();
         assert_eq!(status["mode"], "ask");
         assert_eq!(status["checkIntervalHours"], 24);
         assert_eq!(status["state"]["state"], "idle");
+        assert_eq!(status["checkDue"], true);
 
-        let sha = crate::updater::sha256_hex(b"archive-bytes");
-        let manifest = json!({
-            "version": "9.9.9",
-            "published_at": "2026-12-25T10:00:00Z",
-            "notes": "Release 9.9.9",
-            "macos_arm64": {
-                "url": "https://github.com/frixaco/bip/releases/download/v9.9.9/Bip-macos-arm64.tar.gz",
-                "sha256": sha,
-                "signature": "sig-arm64"
-            },
-            "macos_x64": {
-                "url": "https://github.com/frixaco/bip/releases/download/v9.9.9/Bip-macos-x64.tar.gz",
-                "sha256": sha,
-                "signature": "sig-x64"
-            },
-            "windows_x64": {
-                "url": "https://github.com/frixaco/bip/releases/download/v9.9.9/Bip-windows-x64.zip",
-                "sha256": sha,
-                "signature": "sig-win"
-            }
-        })
-        .to_string();
+        // Recording a completed check updates lastCheckedEpoch and flips checkDue to false.
+        let recorded = crate::ipc::call(
+            &bip_platform::Native,
+            &data,
+            &json!({"method": "updates.check", "recorded": true}),
+        )
+        .unwrap();
+        assert_eq!(recorded["skipped"], false);
+        assert_eq!(recorded["status"]["state"]["state"], "upToDate");
+        assert_eq!(recorded["status"]["checkDue"], false);
+        assert!(recorded["status"]["lastCheckedEpoch"].is_u64());
 
-        let checked = ipc::call(
+        // Subsequent non-forced check is skipped because cadence has not elapsed.
+        let skipped = dispatch(&kernel, json!({"method": "updates.check"})).unwrap();
+        assert_eq!(skipped["skipped"], true);
+        assert_eq!(skipped["reason"], "not_due");
+
+        // Quiet-moment restart fails before an update is marked ready.
+        let err = dispatch(&kernel, json!({"method": "updates.restart"})).unwrap_err();
+        assert!(err.contains("No verified update"), "{err}");
+
+        // Reporting a downloaded update from nsh/updater marks ReadyToRestart.
+        let ready = crate::ipc::call(
             &bip_platform::Native,
             &data,
             &json!({
                 "method": "updates.check",
-                "force": true,
-                "manifest": manifest,
-                "current_version": "0.1.0"
+                "ready_version": "9.9.9",
+                "ready_notes": "Release 9.9.9"
             }),
         )
         .unwrap();
-        assert_eq!(checked["skipped"], false);
-        assert_eq!(checked["status"]["state"]["state"], "available");
-        assert_eq!(checked["status"]["state"]["data"]["version"], "9.9.9");
+        assert_eq!(ready["skipped"], false);
+        assert_eq!(ready["status"]["state"]["state"], "readyToRestart");
+        assert_eq!(ready["status"]["state"]["data"]["version"], "9.9.9");
 
-        // Quiet-moment restart fails before download is verified
-        let err = dispatch(kernel, json!({"method": "updates.restart"})).unwrap_err();
-        assert!(err.contains("No verified update"), "{err}");
-
-        // Mark downloaded, then verify quiet-moment gating rejects visible palette
-        let mgr = crate::updater::for_data(&data);
-        mgr.mark_downloaded(data.join("Bip-9.9.9.tar.gz"), &sha)
-            .unwrap();
+        // Quiet-moment gating rejects visible palette.
         let deferred = dispatch(
-            kernel,
+            &kernel,
             json!({"method": "updates.restart", "palette_visible": true}),
         )
         .unwrap_err();
         assert!(deferred.contains("quiet moment"), "{deferred}");
 
-        // Quiet moment succeeds and persists Keep Awake & Mixer snapshot
-        let restarted = ipc::call(
+        // Quiet moment succeeds and persists Keep Awake & Mixer snapshot.
+        let restarted = crate::ipc::call(
             &bip_platform::Native,
             &data,
             &json!({
@@ -824,7 +980,7 @@ mod tests {
         assert_eq!(restarted["restartState"]["version"], "9.9.9");
         assert_eq!(restarted["status"]["hasRestartSnapshot"], true);
 
-        let restored = mgr.take_restart_snapshot().unwrap().unwrap();
+        let restored = kernel.updater.take_restart_snapshot().unwrap().unwrap();
         assert_eq!(restored.keep_awake.unwrap().until_epoch, Some(1800000000));
         assert_eq!(restored.mixer.unwrap().apps[0].volume, 135);
     }

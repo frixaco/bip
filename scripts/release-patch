@@ -16,7 +16,7 @@ Build a signed NSH 0.11 .nshpkg OTA patch and signed latest.json + latest.json.s
 Options:
   -o, --out <DIR>                  Output directory (default: out/release-patch)
       --tag <TAG>                  GitHub release tag (default: v<version>)
-      --base-url <URL>             Asset base URL (default: https://github.com/frixaco/bip/releases/download/<tag>)
+      --base-url <URL>             Asset base URL (default: https://github.com/<updater.github>/releases/download/<tag>)
       --version, --app-version <V> Override version from nsh.json
       --build <N>                  Override build number from nsh.json
       --key-dir <DIR>              Signing key directory (default: $BIP_SIGNING_DIR or ~/.config/bip-signing)
@@ -32,14 +32,44 @@ Required signing keys in KEY_DIR:
 
 Examples:
   scripts/release-patch --tag v0.1.0-b2 --build 2 --previous-package out/bip-0.1.0-1.nshpkg
-  scripts/release-patch -o dist --tag v0.2.0 --previous old/Bip-0.1.0-macos-arm64.tar.gz \
-    out/Bip-0.2.0-macos-arm64.tar.gz
+  scripts/release-patch -o dist --tag v0.2.0 --previous old/Bip-0.1.0-macos-aarch64.tar.gz \
+    out/Bip-0.2.0-macos-aarch64.tar.gz
 EOF
 }
 
 die() {
   printf 'release-patch: %s\n' "$1" >&2
   exit 1
+}
+
+read_manifest_field() {
+  file="$1"
+  key="$2"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$file" "$key" <<'PY'
+import json, plistlib, sys
+
+path, dotted = sys.argv[1], sys.argv[2]
+if path.endswith(".plist"):
+    with open(path, "rb") as f:
+        data = plistlib.load(f)
+else:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+cur = data
+for part in dotted.split("."):
+    if not isinstance(cur, dict) or part not in cur:
+        sys.exit(1)
+    cur = cur[part]
+if cur is None or isinstance(cur, (dict, list)):
+    sys.exit(1)
+print(cur)
+PY
+  elif command -v plutil >/dev/null 2>&1; then
+    plutil -extract "$key" raw -o - "$file"
+  else
+    die "need python3 or plutil to read $file"
+  fi
 }
 
 out="out/release-patch"
@@ -119,9 +149,9 @@ if [ -n "$missing" ]; then
 Set BIP_SIGNING_DIR (or --key-dir) to your signing directory (default: $HOME/.config/bip-signing).
 To generate keys for a new signing setup:
   mkdir -p "$KEY_DIR"
-  scripts/nsh keygen -o "$KEY_DIR/update"
-  scripts/nsh keygen -o "$KEY_DIR/root"
-  scripts/nsh keygen -o "$KEY_DIR/release"
+  scripts/nsh keygen "$KEY_DIR/update"
+  scripts/nsh keygen "$KEY_DIR/root"
+  scripts/nsh keygen "$KEY_DIR/release"
   scripts/nsh certify --root "$KEY_DIR/root.secret" --key "$KEY_DIR/release.pub" -o "$KEY_DIR/release.cert"
 EOF
   exit 1
@@ -129,16 +159,17 @@ fi
 
 manifest_json="$root/nsh.json"
 if [ -z "$version" ]; then
-  version=$(plutil -extract version raw -o - "$manifest_json")
+  version=$(read_manifest_field "$manifest_json" version) || die "missing version in $manifest_json"
 fi
 if [ -z "$build" ]; then
-  build=$(plutil -extract build raw -o - "$manifest_json")
+  build=$(read_manifest_field "$manifest_json" build) || die "missing build in $manifest_json"
 fi
 if [ -z "$tag" ]; then
   tag="v$version"
 fi
 if [ -z "$base_url" ]; then
-  base_url="https://github.com/frixaco/bip/releases/download/$tag"
+  github_repo=$(read_manifest_field "$manifest_json" updater.github) || die "missing updater.github in $manifest_json (or pass --base-url)"
+  base_url="https://github.com/$github_repo/releases/download/$tag"
 fi
 
 mkdir -p "$out"

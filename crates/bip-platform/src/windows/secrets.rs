@@ -1,6 +1,6 @@
 //! Windows Credential Manager (`CredReadW` / `CredWriteW` / `CredDeleteW`) for `Secrets`.
 
-use super::focus::wide;
+use super::win_util::wide;
 use std::ptr;
 use windows::{
     Win32::{
@@ -13,6 +13,9 @@ use windows::{
     core::{PCWSTR, PWSTR},
 };
 
+/// Maximum payload length accepted by Windows Credential Manager (`CRED_MAX_CREDENTIAL_BLOB_SIZE`).
+const MAX_CRED_BLOB_BYTES: usize = 5 * 512;
+
 fn target_name(service: &str, account: &str) -> String {
     format!("{service}/{account}")
 }
@@ -20,7 +23,8 @@ fn target_name(service: &str, account: &str) -> String {
 pub(crate) fn get(service: &str, account: &str) -> Result<Option<String>, String> {
     let target = wide(&target_name(service, account));
     let mut cred_ptr: *mut CREDENTIALW = ptr::null_mut();
-    let ok = unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, Some(0), &mut cred_ptr) };
+    let ok =
+        unsafe { CredReadW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, Some(0), &mut cred_ptr) };
     if ok.is_err() {
         let err = unsafe { GetLastError() };
         if err == ERROR_NOT_FOUND {
@@ -49,6 +53,11 @@ pub(crate) fn get(service: &str, account: &str) -> Result<Option<String>, String
 }
 
 pub(crate) fn set(service: &str, account: &str, value: &str) -> Result<(), String> {
+    if value.len() > MAX_CRED_BLOB_BYTES {
+        return Err(format!(
+            "Secret exceeds Windows Credential Manager {MAX_CRED_BLOB_BYTES}-byte limit"
+        ));
+    }
     let mut target = wide(&target_name(service, account));
     let mut user = wide(account);
     let mut blob = value.as_bytes().to_vec();
@@ -85,15 +94,42 @@ pub(crate) fn delete(service: &str, account: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    struct CredCleanup {
+        service: String,
+        account: String,
+    }
+
+    impl Drop for CredCleanup {
+        fn drop(&mut self) {
+            let _ = delete(&self.service, &self.account);
+        }
+    }
+
     #[test]
-    fn round_trips_and_deletes_windows_credential() {
+    fn round_trips_and_deletes_windows_credential_with_raii_cleanup() {
         let service = format!("com.frixaco.bip.test.{}", std::process::id());
         let account = "unit-secret";
+        let _cleanup = CredCleanup {
+            service: service.clone(),
+            account: account.to_owned(),
+        };
         let _ = delete(&service, account);
         assert_eq!(get(&service, account).unwrap(), None);
         set(&service, account, "top-secret-42").unwrap();
-        assert_eq!(get(&service, account).unwrap().as_deref(), Some("top-secret-42"));
+        assert_eq!(
+            get(&service, account).unwrap().as_deref(),
+            Some("top-secret-42")
+        );
         delete(&service, account).unwrap();
         assert_eq!(get(&service, account).unwrap(), None);
+        // Deleting a missing credential is idempotent.
+        delete(&service, account).unwrap();
+    }
+
+    #[test]
+    fn rejects_secret_exceeding_windows_credential_limit() {
+        let oversized = "x".repeat(MAX_CRED_BLOB_BYTES + 1);
+        let err = set("com.frixaco.bip.test", "too-big", &oversized).unwrap_err();
+        assert!(err.contains("2560"));
     }
 }

@@ -8,29 +8,42 @@ pub struct Filters {
     pub keep_days: Option<u32>,
 }
 
+pub const DEFAULT_MAX_ITEM: usize = 50_000_000;
+
 impl Default for Filters {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            ignore_apps: [
-                "com.apple.Passwords",
-                "com.apple.keychainaccess",
-                "com.1password.1password",
-                "com.1password.safari",
-                "com.agilebits.onepassword7",
-            ]
-            .map(str::to_owned)
-            .into(),
-            max_item: 1_000_000_000,
-            keep_days: None,
-        }
+        Self::with_default_ignore_apps(bip_platform::MACOS_DEFAULT_CLIPBOARD_IGNORE_APPS)
     }
 }
 
 impl Filters {
+    pub fn with_default_ignore_apps(default_ignore_apps: &[&str]) -> Self {
+        let mut ignore_apps: Vec<String> =
+            default_ignore_apps.iter().map(|s| (*s).to_owned()).collect();
+        // Preserve 1Password Safari extension exclusion alongside the macOS 1Password bundle.
+        if ignore_apps.iter().any(|s| s == "com.1password.1password")
+            && !ignore_apps.iter().any(|s| s == "com.1password.safari")
+        {
+            ignore_apps.push("com.1password.safari".into());
+        }
+        Self {
+            enabled: true,
+            ignore_apps,
+            max_item: DEFAULT_MAX_ITEM,
+            keep_days: None,
+        }
+    }
+
     /// Do not silently substitute defaults for an invalid privacy or retention rule.
     pub fn from_settings(s: &ClipboardSettings) -> Result<Self, String> {
-        let mut filters = Self::default();
+        Self::from_settings_with_defaults(s, bip_platform::MACOS_DEFAULT_CLIPBOARD_IGNORE_APPS)
+    }
+
+    pub fn from_settings_with_defaults(
+        s: &ClipboardSettings,
+        default_ignore_apps: &[&str],
+    ) -> Result<Self, String> {
+        let mut filters = Self::with_default_ignore_apps(default_ignore_apps);
         if let Some(enabled) = s.enabled {
             filters.enabled = enabled;
         }

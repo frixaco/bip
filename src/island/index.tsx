@@ -13,7 +13,6 @@ type Context = {
   hidden: boolean;
   playerFront: boolean;
   haptics: boolean;
-  limitWarning?: number;
   modules?: string[];
   showAwake?: boolean;
   showServers?: boolean;

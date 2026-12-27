@@ -227,12 +227,16 @@ fn solve(query: &str, context: Option<EvalContext<'_>>) -> Result<Option<String>
         return Ok(None);
     };
     if u.kind == Currency {
-        let places = if n == 0. || n.abs() >= 0.01 {
-            2
+        let amount = if n != 0. && (n.abs() < 1e-9 || n.abs() >= 1e15) {
+            format_scientific(n)
         } else {
-            (3. - n.abs().log10().floor()) as usize
+            let places = if n == 0. || n.abs() >= 0.01 {
+                2
+            } else {
+                (3. - n.abs().log10().floor()) as usize
+            };
+            grouped(format!("{:.*}", places, n.abs()), n < 0.)
         };
-        let amount = grouped(format!("{:.*}", places, n.abs()), n < 0.);
         return Ok(Some(format!("{amount} {}", u.symbol.to_ascii_uppercase())));
     }
     let mut result = format_number(n);
@@ -483,6 +487,7 @@ impl<'a> Parser<'a> {
                 _ if self.rest.starts_with("of ") => ("of", 2),
                 _ if self.rest.starts_with("off ") => ("off", 2),
                 _ if minimum <= 2 && left.is_ok_and(|(_, u)| u.kind == Percent) => {
+                    let saved = self.rest;
                     let tax = self.label(&["tax", "sales tax", "vat"]);
                     if tax {
                         self.take("included ");
@@ -497,6 +502,7 @@ impl<'a> Parser<'a> {
                     {
                         ("in", 2)
                     } else {
+                        self.rest = saved;
                         break;
                     }
                 }
@@ -508,6 +514,12 @@ impl<'a> Parser<'a> {
             self.take(op);
             self.operation = true;
             let right = self.expr(level + u8::from(op != "^"), depth + 1)?;
+            if matches!(op, "+" | "-" | "with")
+                && left.is_ok_and(|(_, u)| u.kind != Percent)
+                && right.is_ok_and(|(_, v)| v.kind == Percent)
+            {
+                self.label(&["tax", "sales tax", "vat", "tip"]);
+            }
             left = combine(left, op, right)?;
         }
         Some(left)
@@ -612,17 +624,21 @@ fn combine<'a>(left: Value<'a>, op: &str, right: Value<'a>) -> Option<Value<'a>>
     n.is_finite().then_some(Ok((n, unit)))
 }
 
+fn format_scientific(n: f64) -> String {
+    let scientific = format!("{n:.9e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap();
+    format!(
+        "{}e{exponent}",
+        mantissa.trim_end_matches('0').trim_end_matches('.')
+    )
+}
+
 fn format_number(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
     }
     let text = if n.abs() > (1_u64 << 53) as f64 || n.abs() < 1e-9 {
-        let scientific = format!("{n:.9e}");
-        let (mantissa, exponent) = scientific.split_once('e').unwrap();
-        return format!(
-            "{}e{exponent}",
-            mantissa.trim_end_matches('0').trim_end_matches('.')
-        );
+        return format_scientific(n);
     } else if n.fract() == 0.0 {
         n.abs().to_string()
     } else {

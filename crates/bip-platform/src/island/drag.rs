@@ -35,37 +35,22 @@ pub fn normalize_drag_paths(paths: &[String]) -> Vec<PathBuf> {
         if trimmed.is_empty() {
             continue;
         }
-        let candidate = if let Some(rest) = trimmed.strip_prefix("file://") {
-            let path_part = rest
-                .strip_prefix("localhost")
-                .filter(|s| s.starts_with('/'))
-                .unwrap_or(rest);
-            if !path_part.starts_with('/') {
+        let path = if let Some(rest) = trimmed.strip_prefix("file://") {
+            let local_authority = rest.starts_with('/')
+                || rest
+                    .get(..10)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("localhost/"));
+            if !local_authority {
                 continue;
             }
-            let decoded = decode_file_uri_path(path_part);
-            #[cfg(windows)]
-            let decoded = {
-                let bytes = decoded.as_bytes();
-                if bytes.len() >= 3
-                    && bytes[0] == b'/'
-                    && bytes[1].is_ascii_alphabetic()
-                    && bytes[2] == b':'
-                {
-                    decoded[1..].replace('/', "\\")
-                } else {
-                    decoded
-                }
+            let Some(decoded) = crate::util::file_uri_to_path(trimmed) else {
+                continue;
             };
             decoded
         } else {
-            trimmed.to_owned()
+            PathBuf::from(trimmed)
         };
-        if candidate.contains('\0') {
-            continue;
-        }
-        let path = PathBuf::from(candidate);
-        if !path.is_absolute() {
+        if path.as_os_str().to_string_lossy().contains('\0') || !path.is_absolute() {
             continue;
         }
         if seen.insert(path.clone()) {
@@ -94,34 +79,6 @@ pub fn stack_item_frame(anchor: (f64, f64), index: usize, icon_size: f64) -> [f6
     let x = anchor.0 - size / 2.0 + step;
     let y = anchor.1 - size / 2.0 - step;
     [x, y, size, size]
-}
-
-fn decode_file_uri_path(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
-}
-
-fn hex_val(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 /// Drag operations allowed for the given AppKit `NSDraggingContext`.
@@ -358,7 +315,10 @@ mod macos {
             let workspace = NSWorkspace::sharedWorkspace();
             let mut attached = 0usize;
             for path in paths {
-                let ns_path = NSString::from_str(&path.to_string_lossy());
+                let Some(path_str) = path.to_str() else {
+                    continue;
+                };
+                let ns_path = NSString::from_str(path_str);
                 let url = NSURL::fileURLWithPath_isDirectory(&ns_path, path.is_dir());
                 let alloc: Allocated<AnyObject> = msg_send![class!(NSDraggingItem), alloc];
                 let Some(item): Option<Retained<AnyObject>> =
@@ -471,11 +431,10 @@ mod tests {
 
     #[test]
     fn validate_drag_paths_keeps_only_existing_files() {
-        let dir = std::env::temp_dir().join(format!("bip-drag-test-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
-        let existing = dir.join("shelf-item.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("shelf-item.txt");
         fs::write(&existing, b"hello").unwrap();
-        let missing = dir.join("missing.txt");
+        let missing = dir.path().join("missing.txt");
 
         let valid = validate_drag_paths(&[
             existing.to_string_lossy().into_owned(),
@@ -486,17 +445,11 @@ mod tests {
         assert!(has_draggable_paths(&[existing
             .to_string_lossy()
             .into_owned()]));
-        let existing_uri = if cfg!(windows) {
-            format!("file:///{}", existing.to_string_lossy().replace('\\', "/"))
-        } else {
-            format!("file://{}", existing.to_string_lossy())
-        };
+        let existing_uri = crate::util::path_to_file_uri(&existing);
         assert!(has_draggable_paths(&[existing_uri]));
         assert!(!has_draggable_paths(&[missing
             .to_string_lossy()
             .into_owned()]));
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

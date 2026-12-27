@@ -159,7 +159,7 @@ fn check_reports_source_lines_even_in_shadowed_files() {
         "clipboard.max_item = '10'",
         "launcher.reopen_within = 'soon'",
         "calculator.currency = 'ABC123'",
-        "island.limit_warning = 101",
+        "keep_awake.stop_at_battery = 101",
         "launcher.widgets = [['one:2']]",
         "launcher.widgets = [['a:8', 'b:6']]",
         "launcher.widgets = [['a:12'],['b:12'],['c:12']]",
@@ -390,6 +390,7 @@ allow_excluded = ["com.hnc.Discord", "com.microsoft.teams2"]
         "island.agents = true",
         "island.widgets = ['ai-usage/limits']",
         "island.show_ai_limits = true",
+        "island.limit_warning = 80",
         "[sounds]\nagents = false",
         "mixer.allow_excluded = ['']",
         "mixer.allow_excluded = 'com.hnc.Discord'",
@@ -520,4 +521,39 @@ fn files_roots_accept_windows_and_unix_paths_and_reject_traversal() {
 
     fs::write(&path, "[files]\nroots = ['C:\\Users\\..\\secret']\n").unwrap();
     assert!(Config::load(&path, "").is_err());
+}
+
+#[test]
+fn hotkey_chords_accept_win_and_function_keys_and_reject_invalid_chords() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    for valid in [
+        "[hotkeys]\n'win+space' = 'bip.toggle'\n",
+        "[hotkeys]\n'win+shift+c' = 'clipboard.history'\n",
+        "[hotkeys]\n'alt+spacebar' = 'bip.toggle'\n",
+        "[hotkeys]\n'ctrl+plus' = 'bip.toggle'\n",
+        "[hotkeys]\n'f12' = 'bip.toggle'\n",
+    ] {
+        fs::write(&path, valid).unwrap();
+        check(&path, "").unwrap_or_else(|e| panic!("expected valid for {valid}: {e}"));
+    }
+
+    // win+space and cmd+space normalize to the same chord and must collide.
+    fs::write(
+        &path,
+        "[hotkeys]\n'win+space' = 'bip.toggle'\n'cmd+space' = 'other'\n",
+    )
+    .unwrap();
+    assert!(check(&path, "").unwrap_err().contains("duplicate chord"));
+
+    for bad in [
+        "[hotkeys]\n'win' = 'bip.toggle'\n",
+        "[hotkeys]\n'space' = 'bip.toggle'\n",
+        "[hotkeys]\n'a' = 'bip.toggle'\n",
+        "[hotkeys]\n'win+cmd+space' = 'bip.toggle'\n",
+    ] {
+        fs::write(&path, bad).unwrap();
+        assert!(check(&path, "").is_err(), "expected error for: {bad}");
+    }
 }

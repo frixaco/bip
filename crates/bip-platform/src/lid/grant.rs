@@ -123,27 +123,32 @@ pub(super) fn set_disabled(disabled: bool, lock: &File) -> Result<(), String> {
         .ok_or_else(|| "macOS refused Bip’s lid sleep change".into())
 }
 
-#[test]
-fn accepts_only_the_exact_owned_rule_for_this_uid() {
-    let expected =
-        "#501 ALL=(root) NOPASSWD: /usr/bin/pmset disablesleep 1, /usr/bin/pmset disablesleep 0\n";
-    assert!(matches(501, 0, 0, 0o100440, expected));
-    assert!(!matches(502, 0, 0, 0o440, expected));
-    assert!(!matches(501, 501, 0, 0o440, expected));
-    assert!(!matches(501, 0, 20, 0o440, expected));
-    assert!(!matches(501, 0, 0, 0o640, expected));
-    assert!(!matches(
-        501,
-        0,
-        0,
-        0o440,
-        &format!("{expected}#501 ALL=(ALL) ALL\n")
-    ));
-    assert!(!matches(
-        501,
-        0,
-        0,
-        0o440,
-        &expected.replace("disablesleep 1", "*")
-    ));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_the_exact_owned_rule_for_this_uid() {
+        let expected =
+            "#501 ALL=(root) NOPASSWD: /usr/bin/pmset disablesleep 1, /usr/bin/pmset disablesleep 0\n";
+        assert!(matches(501, 0, 0, 0o100440, expected));
+        assert!(!matches(502, 0, 0, 0o440, expected));
+        assert!(!matches(501, 501, 0, 0o440, expected));
+        assert!(!matches(501, 0, 20, 0o440, expected));
+        assert!(!matches(501, 0, 0, 0o640, expected));
+        assert!(!matches(
+            501,
+            0,
+            0,
+            0o440,
+            &format!("{expected}#501 ALL=(ALL) ALL\n")
+        ));
+        assert!(!matches(
+            501,
+            0,
+            0,
+            0o440,
+            &expected.replace("disablesleep 1", "*")
+        ));
+    }
 }

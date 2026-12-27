@@ -7,6 +7,29 @@ set -eu
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo_root"
 
+extensions_only=0
+for arg in "$@"; do
+  case "$arg" in
+    --extensions-only)
+      extensions_only=1
+      ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: scripts/prove [--extensions-only]
+
+Runs Bip's full verification suite (boundaries, Rust tests, NSH check,
+parallel UI test suites, synthetic demo validation, and extension validation).
+Pass --extensions-only to run only first-party extension manifest validation.
+EOF
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
 log_dir=$(mktemp -d "${TMPDIR:-/tmp}/bip-prove.XXXXXXXX")
 trap 'rm -rf "$log_dir"' EXIT
 
@@ -51,7 +74,14 @@ import_re = re.compile(r"""(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?
 dyn_import_re = re.compile(r"\bimport\s*\(")
 hex_color_re = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 
-expected = ["ai-usage", "amp"]
+ext_root = os.path.join(repo, "extensions")
+expected = sorted(
+    entry
+    for entry in os.listdir(ext_root)
+    if os.path.isfile(os.path.join(ext_root, entry, "extension.toml"))
+)
+if not expected:
+    raise SystemExit(f"No bundled extensions found under {ext_root}/*/extension.toml")
 allowed_manifest_keys = {
     "name",
     "title",
@@ -267,7 +297,7 @@ for name in expected:
             if target_rel not in visited:
                 queue.append(target_rel)
 
-print("Validated first-party extensions: ai-usage, amp (manifests, widgets, settings, reachable src/ imports & zero raw hex)")
+print(f"Validated first-party extensions: {', '.join(expected)} (manifests, widgets, settings, reachable src/ imports & zero raw hex)")
 PY
 }
 
@@ -275,18 +305,91 @@ validate_demo() {
   ./scripts/demo --prepare-only
   BIP_CONFIG_DIR="$repo_root/target/demo-profile/config" \
     BIP_DATA_DIR="$repo_root/target/demo-profile/data" \
-    cargo run -q -p bip-cli -- config check
+    cargo run --locked -q -p bip-cli -- config check
 }
 
+run_ui_suites_parallel() {
+  set -- tests/*.test.tsx
+  if [ "$#" -eq 1 ] && [ ! -f "$1" ]; then
+    echo "No UI test suites found in tests/" >&2
+    overall_fail=1
+    return 0
+  fi
+
+  # Run the first suite alone to warm up the headless runner without lock contention.
+  first_suite="$1"
+  shift
+  run_step "nsh test $(basename "$first_suite")" ./scripts/nsh test "$first_suite"
+
+  if [ "$#" -eq 0 ]; then
+    return 0
+  fi
+
+  ui_jobs="${BIP_UI_TEST_JOBS:-4}"
+  ui_dir="$log_dir/ui"
+  mkdir -p "$ui_dir"
+
+  active_pids=""
+  active_count=0
+  suite_idx=0
+  for suite in "$@"; do
+    [ -f "$suite" ] || continue
+    suite_idx=$((suite_idx + 1))
+    name=$(basename "$suite")
+    meta="$ui_dir/$suite_idx.meta"
+    s_log="$ui_dir/$suite_idx.log"
+    (
+      s_start=$(date +%s)
+      if ./scripts/nsh test "$suite" >"$s_log" 2>&1; then
+        s_status="PASS"
+      else
+        s_status="FAIL"
+      fi
+      s_end=$(date +%s)
+      s_elapsed=$((s_end - s_start))
+      printf '%s\t%s\t%ss\t%s\n' "$s_status" "nsh test $name" "$s_elapsed" "$s_log" > "$meta"
+    ) &
+    active_pids="$active_pids $!"
+    active_count=$((active_count + 1))
+    if [ "$active_count" -ge "$ui_jobs" ]; then
+      for pid in $active_pids; do
+        wait "$pid" || true
+      done
+      active_pids=""
+      active_count=0
+    fi
+  done
+  for pid in $active_pids; do
+    wait "$pid" || true
+  done
+
+  idx=1
+  while [ "$idx" -le "$suite_idx" ]; do
+    meta="$ui_dir/$idx.meta"
+    if [ -f "$meta" ]; then
+      IFS=$(printf '\t') read -r s_status s_label s_elapsed s_log < "$meta"
+      step_num=$((step_num + 1))
+      printf '%s\t%s\t%s\n' "$s_status" "$s_label" "$s_elapsed" >> "$results_file"
+      if [ "$s_status" = "FAIL" ]; then
+        overall_fail=1
+        printf '\n%s\n' "--- FAILURE OUTPUT: $s_label ---" >&2
+        tail -n 60 "$s_log" >&2
+        printf '%s\n' "--- END FAILURE OUTPUT ---" >&2
+      fi
+    fi
+    idx=$((idx + 1))
+  done
+}
+
+if [ "$extensions_only" -eq 1 ]; then
+  validate_extensions
+  exit 0
+fi
+
 run_step "check-boundaries" ./scripts/check-boundaries
-run_step "cargo test --workspace" cargo test --workspace
+run_step "cargo test --workspace --locked" cargo test --workspace --locked
 run_step "nsh check" ./scripts/nsh check
-
-for suite in tests/*.test.tsx; do
-  [ -f "$suite" ] || continue
-  run_step "nsh test $(basename "$suite")" ./scripts/nsh test "$suite"
-done
-
+run_ui_suites_parallel
 run_step "demo --prepare-only + config check" validate_demo
 run_step "extensions manifest & @bip/api validation" validate_extensions
 

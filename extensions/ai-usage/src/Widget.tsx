@@ -1,34 +1,20 @@
-import { bip, Button, cleanup, computed, mount, Ring, signal, Text, ui, View } from "@bip/api";
+import { bip, Button, cleanup, computed, mount, Ring, Text, ui, View } from "@bip/api";
+import { useAiUsage } from "./hook";
 import {
-  DEFAULT_LOW_THRESHOLD,
   DEFAULT_PROVIDERS,
   formatRemaining,
   formatReset,
   formatRing,
-  isStoredSnapshot,
-  parseThreshold,
   PROVIDER_URLS,
-  refreshSnapshot,
   SHORT_DAYS,
-  STALE_AFTER_MS,
   windowLabel,
   type ProviderReport,
-  type StoredSnapshot,
 } from "./shared";
 
 const WIDGET_IDS = ["codex", "antigravity"] as const;
 
 function AiUsageWidget() {
-  const sharedSnap = bip.state<StoredSnapshot | null>("snapshot", null);
-  const cachedSnap = signal<StoredSnapshot | null>(null);
-  const loading = signal(false);
-  const lowThreshold = signal(DEFAULT_LOW_THRESHOLD);
-
-  const snapshot = computed<StoredSnapshot | null>(() => {
-    const live = sharedSnap();
-    if (isStoredSnapshot(live)) return live;
-    return cachedSnap();
-  });
+  const { snapshot, loading, lowThreshold, refresh, openUrl } = useAiUsage();
 
   const widgetProviders = computed<ProviderReport[]>(() => {
     const list = snapshot()?.providers ?? DEFAULT_PROVIDERS;
@@ -46,50 +32,7 @@ function AiUsageWidget() {
     });
   });
 
-  let disposed = false;
-
-  async function refresh(force = false) {
-    if (disposed || loading()) return;
-    const current = snapshot();
-    if (!force && current && Date.now() - current.updatedAt < STALE_AFTER_MS) {
-      return;
-    }
-    loading.set(true);
-    try {
-      const next = await refreshSnapshot(current?.providers);
-      if (!disposed) cachedSnap.set(next);
-    } finally {
-      if (!disposed) loading.set(false);
-    }
-  }
-
-  async function hydrate() {
-    const [stored, warningSetting] = await Promise.all([
-      bip.storage.get<StoredSnapshot>("snapshot").catch(() => undefined),
-      bip.settings.get("limit_warning", String(DEFAULT_LOW_THRESHOLD)).catch(() => String(DEFAULT_LOW_THRESHOLD)),
-    ]);
-    if (disposed) return;
-    lowThreshold.set(parseThreshold(warningSetting));
-    if (isStoredSnapshot(stored)) {
-      cachedSnap.set(stored);
-      if (Date.now() - stored.updatedAt >= STALE_AFTER_MS) {
-        void refresh(true);
-      }
-      return;
-    }
-    const live = snapshot();
-    if (!live || Date.now() - live.updatedAt >= STALE_AFTER_MS) {
-      void refresh(true);
-    }
-  }
-
-  const stopSettings = bip.settings.onChange(settings => {
-    if ("limit_warning" in settings) {
-      lowThreshold.set(parseThreshold(settings.limit_warning));
-    }
-  });
-
-  const disposers: Array<() => void> = [stopSettings];
+  const disposers: Array<() => void> = [];
 
   if (bip.surface.kind === "launcher") {
     void bip.launcher
@@ -103,9 +46,9 @@ function AiUsageWidget() {
     disposers.push(
       bip.launcher.onCardAction(id => {
         if (id === "codex") {
-          void bip.openUrl(PROVIDER_URLS.codex);
+          openUrl(PROVIDER_URLS.codex);
         } else if (id === "antigravity") {
-          void bip.openUrl(PROVIDER_URLS.antigravity);
+          openUrl(PROVIDER_URLS.antigravity);
         } else if (id === "refresh") {
           void refresh(true);
         }
@@ -113,15 +56,12 @@ function AiUsageWidget() {
     );
     disposers.push(
       bip.onPress(() => {
-        void bip.launcher.pushView("show");
+        void bip.launcher.pushView("show").catch(() => undefined);
       }),
     );
   }
 
-  void hydrate();
-
   cleanup(() => {
-    disposed = true;
     for (const stop of disposers) stop();
   });
 
@@ -166,7 +106,7 @@ function AiUsageWidget() {
                       ? `${entry().name}: ${formatRemaining(rem())} remaining. ${subtitle()}`
                       : `${entry().name}: ${subtitle()}`
                   }
-                  onPress={() => void bip.openUrl(PROVIDER_URLS[entry().id])}
+                  onPress={() => openUrl(PROVIDER_URLS[entry().id])}
                   class="flex-row items-center gap-3 rounded-[10px] px-1.5 py-1 hover:bg-on-blackout/5 active:opacity-80"
                 >
                   <Ring
@@ -221,7 +161,11 @@ function AiUsageWidget() {
           const rightMeta = () => {
             if (stale()) return "Stale";
             const sec = secondary();
-            if (sec) return `${formatRing(sec.remaining)} ${windowLabel(sec.name)}`;
+            if (sec) {
+              const label = windowLabel(sec.name);
+              const compact = label === "weekly" || label === "week" ? "7d" : label;
+              return `${formatRing(sec.remaining)} ${compact}`;
+            }
             return "";
           };
           return (
@@ -236,13 +180,13 @@ function AiUsageWidget() {
                     ? `Open ${entry().name} usage, ${formatRemaining(rem())} remaining. ${detail()}`
                     : `Open ${entry().name} usage. ${detail()}`
                 }
-                onPress={() => void bip.openUrl(PROVIDER_URLS[entry().id])}
-                class="flex-1 min-w-0 h-full flex-row items-center gap-2.5 px-2.5 rounded-[10px] hover:bg-secondary/50 focus-visible:bg-accent"
+                onPress={() => openUrl(PROVIDER_URLS[entry().id])}
+                class="flex-1 min-w-0 h-full flex-row items-center gap-2 px-2 rounded-[10px] hover:bg-secondary/50 focus-visible:bg-accent"
               >
                 <Ring
                   testID={`widget-${entry().id}-ring`}
                   percent={hasData() ? rem() : 0}
-                  size={38}
+                  size={36}
                   strokeWidth={3.5}
                   tone={!hasData() ? "muted" : isLow() ? "primary" : "foreground"}
                   trackTone="divider"
@@ -252,13 +196,13 @@ function AiUsageWidget() {
                   }
                 />
                 <View class="flex-1 min-w-0 justify-center gap-0.5">
-                  <View class="flex-row items-center justify-between gap-1.5">
-                    <Text class="text-[12.5px] font-medium text-foreground line-clamp-1">
+                  <View class="flex-row items-center justify-between gap-1 min-w-0">
+                    <Text class="flex-1 min-w-0 text-[12.5px] font-medium text-foreground line-clamp-1">
                       {entry().name}
                     </Text>
                     <If when={rightMeta()}>
                       {meta => (
-                        <Text class={`text-[11px] tabular-nums line-clamp-1 ${stale() ? "text-destructive" : "text-muted-foreground"}`}>
+                        <Text class={`shrink-0 text-[11px] tabular-nums ${stale() ? "text-destructive" : "text-muted-foreground"}`}>
                           {meta()}
                         </Text>
                       )}

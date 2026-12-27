@@ -4,10 +4,16 @@
 //! privileged `bip-native` modules), enforce `runtime::extension_limits()`, and share the same
 //! `runtime::connect()` host channel and launcher card action delivery.
 
-use super::{manifest, runtime};
+use super::{
+    runtime,
+    surface_common::{
+        self, EmbeddingGuard, dispatch_activation, enter_guest_ui_sets, is_embedding,
+        parse_program, register_live_card, unregister_live_card,
+    },
+};
 use nsh_core::JsonValue;
 use nsh_platform_windows::{
-    AppOptions, AppView, Components, NativeComponent, set_ui_sets,
+    AppOptions, AppView, Components, NativeComponent,
     windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{
@@ -18,25 +24,19 @@ use nsh_platform_windows::{
         },
     },
 };
-use serde_json::json;
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    rc::{Rc, Weak},
-};
-
-thread_local! {
-    static EMBEDDING: Cell<bool> = const { Cell::new(false) };
-    static LIVE_CARDS: RefCell<BTreeMap<String, Vec<Weak<AppView>>>> = const { RefCell::new(BTreeMap::new()) };
-}
+use std::rc::Rc;
 
 pub(crate) fn register(components: &Components) {
     // AppView::new runs the shell's component registrar even for embedded views.
     // Never let a guest construct nested AppViews or load arbitrary bundles.
-    if EMBEDDING.get() {
+    if is_embedding() {
         return;
     }
     components.register("bip.extension", Rc::new(|_| Box::new(Surface::new())));
+}
+
+pub(super) fn send_card_action(widget_route: &str, action_id: &str) -> Result<(), String> {
+    surface_common::send_card_action(widget_route, action_id)
 }
 
 fn strip_window_chrome(hwnd: HWND) {
@@ -64,7 +64,7 @@ fn strip_window_chrome(hwnd: HWND) {
 }
 
 fn create_app_view(embedded: bool, theme_json: &str) -> Option<Rc<AppView>> {
-    EMBEDDING.set(true);
+    let _embedding = EmbeddingGuard::enter();
     let created = AppView::new(
         None,
         AppOptions {
@@ -74,7 +74,6 @@ fn create_app_view(embedded: bool, theme_json: &str) -> Option<Rc<AppView>> {
         },
     )
     .ok();
-    EMBEDDING.set(false);
     if let Some(ref view) = created {
         if embedded {
             strip_window_chrome(view.hwnd());
@@ -84,63 +83,20 @@ fn create_app_view(embedded: bool, theme_json: &str) -> Option<Rc<AppView>> {
     created
 }
 
-fn register_live_card(widget_route: &str, app_view: &Rc<AppView>) {
-    LIVE_CARDS.with_borrow_mut(|cards| {
-        let list = cards.entry(widget_route.to_owned()).or_default();
-        list.retain(|w| w.upgrade().is_some());
-        if !list
-            .iter()
-            .any(|w| w.upgrade().is_some_and(|existing| Rc::ptr_eq(&existing, app_view)))
-        {
-            list.push(Rc::downgrade(app_view));
-        }
-    });
-}
-
-fn unregister_live_card(widget_route: &str, app_view: &Rc<AppView>) {
-    let _ = LIVE_CARDS.try_with(|cell| {
-        if let Ok(mut cards) = cell.try_borrow_mut() {
-            if let Some(list) = cards.get_mut(widget_route) {
-                list.retain(|w| {
-                    w.upgrade()
-                        .is_some_and(|existing| !Rc::ptr_eq(&existing, app_view))
-                });
-                if list.is_empty() {
-                    cards.remove(widget_route);
-                }
+fn destroy_app_view(view: Rc<AppView>) {
+    let is_last_owner = Rc::strong_count(&view) == 1;
+    let hwnd = view.hwnd();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        drop(view);
+    }));
+    // Only destroy the adopted child HWND if we dropped the final owner and the window is still live.
+    if is_last_owner && !hwnd.0.is_null() {
+        unsafe {
+            if IsWindow(Some(hwnd)).as_bool() {
+                let _ = DestroyWindow(hwnd);
             }
         }
-    });
-}
-
-/// Deliver a contextual card action directly to mounted launcher widget(s).
-/// Must be called on the UI thread.
-pub(super) fn send_card_action(widget_route: &str, action_id: &str) -> Result<(), String> {
-    let mut sent = 0usize;
-    LIVE_CARDS.with_borrow_mut(|cards| {
-        if let Some(list) = cards.get_mut(widget_route) {
-            list.retain(|weak| match weak.upgrade() {
-                Some(av) => {
-                    if av
-                        .host()
-                        .send("bip.card_action", json!({ "id": action_id }))
-                        .is_ok()
-                    {
-                        sent += 1;
-                    }
-                    true
-                }
-                None => false,
-            });
-            if list.is_empty() {
-                cards.remove(widget_route);
-            }
-        }
-    });
-    if sent == 0 {
-        return Err("Launcher widget is not mounted".into());
     }
-    Ok(())
 }
 
 /// Dynamic Island is macOS-only (Decision 12), so island cache eviction is a no-op on Windows.
@@ -153,6 +109,7 @@ pub(super) struct Surface {
     mounted: bool,
     track_view: bool,
     owner: Option<String>,
+    last_owner: Option<String>,
     route: Option<String>,
     widget: Option<String>,
     program: Option<JsonValue>,
@@ -168,30 +125,30 @@ impl Surface {
             mounted: false,
             track_view: true,
             owner: None,
+            last_owner: None,
             route: None,
             widget: None,
             program: None,
         }
     }
 
-    pub(super) fn new_task() -> Self {
-        let view = create_app_view(false, &runtime::merged_theme_json());
-        Self {
-            view,
+    pub(super) fn new_task() -> Result<Self, String> {
+        let view = create_app_view(false, &runtime::merged_theme_json())
+            .ok_or_else(|| "Unable to create Windows task AppView".to_string())?;
+        Ok(Self {
+            view: Some(view),
             mounted: false,
             track_view: false,
             owner: None,
+            last_owner: None,
             route: None,
             widget: None,
             program: None,
-        }
+        })
     }
 
-    pub(super) fn host(&self) -> nsh_engine::HostChannel {
-        self.view
-            .as_ref()
-            .expect("task surface always holds an AppView")
-            .host()
+    pub(super) fn host(&self) -> Option<nsh_engine::HostChannel> {
+        self.view.as_ref().map(|view| view.host())
     }
 
     fn stop_view(&mut self) {
@@ -206,32 +163,28 @@ impl Surface {
                 view.stop();
             }));
         }
-        if self.track_view {
-            if let Some(prev) = self.owner.take() {
-                super::view_stopped(&prev);
-            }
+        if self.track_view
+            && let Some(prev) = self.owner.take()
+        {
+            super::view_stopped(&prev);
         }
         self.route = None;
         self.widget = None;
         self.program = None;
     }
+
+    fn reset_view(&mut self) {
+        self.stop_view();
+        self.last_owner = None;
+        if let Some(view) = self.view.take() {
+            destroy_app_view(view);
+        }
+    }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        self.stop_view();
-        if let Some(view) = self.view.take() {
-            let hwnd = view.hwnd();
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                drop(view);
-            }));
-            // Destroy the adopted child HWND so unmounted surfaces never leak hidden child windows.
-            unsafe {
-                if IsWindow(Some(hwnd)).as_bool() {
-                    let _ = DestroyWindow(hwnd);
-                }
-            }
-        }
+        self.reset_view();
     }
 }
 
@@ -242,50 +195,36 @@ impl NativeComponent for Surface {
 
     fn set_prop(&mut self, key: &str, value: Option<&JsonValue>) {
         if key == "activation" {
-            if self.mounted
-                && let Some(ref view) = self.view
-            {
-                let _ = view.host().send("bip.press", JsonValue::Null);
-            }
-            self.mounted = true;
+            dispatch_activation(&mut self.mounted, self.view.as_ref());
             return;
         }
         if key != "program" {
             return;
         }
-        let Some(program) = value else {
+        let Some(parsed) = parse_program(value) else {
             return self.stop_view();
         };
-        let Some(name) = program["name"]
-            .as_str()
-            .filter(|s| manifest::slug(s) && !super::is_session_disabled(s))
-        else {
-            return self.stop_view();
-        };
-        let route = program["route"].as_str();
-        let widget = program["widget"].as_str();
-        let bundled_trusted = program["bundled"].as_bool().unwrap_or(false);
 
-        if self.program.as_ref() == Some(program) && self.view.is_some() {
+        if self.program.as_ref() == Some(parsed.program) && self.view.is_some() {
             return;
         }
 
-        let Some(bundle) = runtime::bundle(name, program) else {
+        let Some(bundle) = runtime::bundle(parsed.name, parsed.program) else {
             return self.stop_view();
         };
         self.load(
-            name,
-            runtime::access_of(program),
-            bundled_trusted,
-            widget.map(str::to_owned),
+            parsed.name,
+            runtime::access_of(parsed.program),
+            parsed.bundled_trusted,
+            parsed.widget.map(str::to_owned),
             bundle,
             false,
         );
-        self.route = route.map(str::to_owned);
-        self.widget = widget.map(str::to_owned);
-        self.program = Some(program.clone());
-        if route.is_some_and(|r| r.starts_with("launcher:"))
-            && let (Some(w), Some(av)) = (widget, &self.view)
+        self.route = parsed.route.map(str::to_owned);
+        self.widget = parsed.widget.map(str::to_owned);
+        self.program = Some(parsed.program.clone());
+        if parsed.route.is_some_and(|r| r.starts_with("launcher:"))
+            && let (Some(w), Some(av)) = (parsed.widget, &self.view)
         {
             register_live_card(w, av);
         }
@@ -302,7 +241,16 @@ impl Surface {
         bundle: nsh_engine::Bundle,
         _is_island: bool,
     ) {
-        self.stop_view();
+        // Never reuse an AppView across different extension owners.
+        if self
+            .last_owner
+            .as_deref()
+            .is_some_and(|previous| previous != name)
+        {
+            self.reset_view();
+        } else {
+            self.stop_view();
+        }
         let theme_json = runtime::merged_theme_json();
         let Some(app_view) = self.view.clone().or_else(|| {
             let created = create_app_view(self.track_view, &theme_json);
@@ -314,16 +262,10 @@ impl Surface {
         runtime::connect(&app_view.host(), name, access, bundled_trusted, widget_route);
         app_view.set_limits(runtime::extension_limits());
 
-        struct RestoreShell;
-        impl Drop for RestoreShell {
-            fn drop(&mut self) {
-                set_ui_sets(vec![nsh_base::registry(), crate::registry()]);
-            }
-        }
-        let _restore = RestoreShell;
-        set_ui_sets(vec![nsh_base::registry()]);
+        let _restore = enter_guest_ui_sets();
         let _ = app_view.set_theme_overrides(Some(&theme_json));
         app_view.load(bundle.into());
+        self.last_owner = Some(name.to_owned());
         if self.track_view {
             self.owner = Some(name.to_owned());
             super::view_started(name);

@@ -21,14 +21,65 @@ export type StoredThreads = {
 type TrackedIslandEntry = {
   phase: ThreadPhase;
   title: string;
+  source?: "local" | "api";
 };
 
 type TrackedIslandMap = Record<string, TrackedIslandEntry>;
 
+type IslandSyncOptions = {
+  localFailed: boolean;
+  apiFailed: boolean;
+  whenBundleId?: string;
+};
+
 export const API_TOKEN_KEY = "api_token";
+export const TERMINAL_BUNDLE_ID_KEY = "terminal_bundle_id";
 export const THREAD_URL_PREFIX = "https://ampcode.com/threads/";
-export const REX_BUNDLE_ID = "com.superlogical.rex";
 export const STALE_AFTER_MS = 15_000;
+const HTTP_TIMEOUT_MS = 10_000;
+
+function parseBundleId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 256 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = HTTP_TIMEOUT_MS,
+): Promise<Response> {
+  let controller: AbortController | undefined;
+  if (typeof AbortController !== "undefined") {
+    try {
+      controller = new AbortController();
+    } catch {
+      controller = undefined;
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      try {
+        controller?.abort();
+      } catch {
+        // Ignore abort errors on runtimes with partial AbortController support.
+      }
+      reject(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    const reqInit: RequestInit = controller ? { ...init, signal: controller.signal } : init;
+    const fetchPromise = fetch(url, reqInit);
+    fetchPromise.catch(() => undefined);
+    return await Promise.race([fetchPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export function threadUrl(id: string): string {
   return `${THREAD_URL_PREFIX}${id}`;
@@ -169,13 +220,16 @@ export async function fetchApprovalThreadsFromApi(
   apiToken: string,
 ): Promise<{ threads: AmpThread[]; error: string | null }> {
   try {
-    const response = await fetch("https://ampcode.com/api/internal/threads?status=awaiting_approval", {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        Accept: "application/json",
+    const response = await fetchWithTimeout(
+      "https://ampcode.com/api/internal/threads?status=awaiting_approval",
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          Accept: "application/json",
+        },
       },
-    });
+    );
     if (!response.ok) {
       return {
         threads: [],
@@ -215,7 +269,17 @@ export function mergeThreads(local: AmpThread[], api: AmpThread[]): AmpThread[] 
   );
 }
 
-async function syncIslandActivities(threads: AmpThread[], sounds: boolean): Promise<void> {
+function isProtectedByFailure(prev: TrackedIslandEntry, options: IslandSyncOptions): boolean {
+  if (prev.source === "local") return options.localFailed;
+  if (prev.source === "api") return options.apiFailed;
+  return options.localFailed || options.apiFailed;
+}
+
+async function syncIslandActivities(
+  threads: AmpThread[],
+  sounds: boolean,
+  options: IslandSyncOptions,
+): Promise<void> {
   let prevTracked: TrackedIslandMap = {};
   try {
     const stored = await bip.storage.get<TrackedIslandMap>("island_tracked");
@@ -232,6 +296,7 @@ async function syncIslandActivities(threads: AmpThread[], sounds: boolean): Prom
   }
 
   const nextTracked: TrackedIslandMap = {};
+  const whenOpt = options.whenBundleId ? { when: options.whenBundleId } : {};
 
   for (const thread of threads) {
     const actId = activityIdFor(thread.id);
@@ -242,26 +307,43 @@ async function syncIslandActivities(threads: AmpThread[], sounds: boolean): Prom
         await bip.island.push({
           id: actId,
           title: `Approval needed: ${thread.title}`,
-          when: REX_BUNDLE_ID,
+          ...whenOpt,
           ...(sounds && newlyWaiting ? { sound: "attention" as const } : {}),
         });
-        nextTracked[thread.id] = { phase: thread.phase, title: thread.title };
+        nextTracked[thread.id] = {
+          phase: thread.phase,
+          title: thread.title,
+          source: thread.source,
+        };
       } catch {
-        // Skip rejected activity update without blocking remaining threads.
+        if (prev) nextTracked[thread.id] = prev;
       }
     } else if (thread.phase === "working") {
+      // If the API failed transiently, do not downgrade a tracked API awaiting_approval thread.
+      if (prev && prev.phase === "awaiting_approval" && prev.source === "api" && options.apiFailed) {
+        nextTracked[thread.id] = prev;
+        continue;
+      }
       try {
         await bip.island.push({
           id: actId,
           title: thread.title,
           ...(thread.progress !== null ? { progress: thread.progress } : {}),
-          when: REX_BUNDLE_ID,
+          ...whenOpt,
         });
-        nextTracked[thread.id] = { phase: thread.phase, title: thread.title };
+        nextTracked[thread.id] = {
+          phase: thread.phase,
+          title: thread.title,
+          source: thread.source,
+        };
       } catch {
-        // Skip rejected activity update without blocking remaining threads.
+        if (prev) nextTracked[thread.id] = prev;
       }
     } else if (prev) {
+      if (isProtectedByFailure(prev, options)) {
+        nextTracked[thread.id] = prev;
+        continue;
+      }
       try {
         await bip.island.end(actId, `Finished: ${thread.title}`, sounds ? "done" : undefined);
       } catch {
@@ -272,6 +354,10 @@ async function syncIslandActivities(threads: AmpThread[], sounds: boolean): Prom
 
   for (const [id, prev] of Object.entries(prevTracked)) {
     if (!currentById.has(id)) {
+      if (isProtectedByFailure(prev, options)) {
+        nextTracked[id] = prev;
+        continue;
+      }
       const actId = activityIdFor(id);
       const finished = prev.phase === "working";
       try {
@@ -289,16 +375,24 @@ async function syncIslandActivities(threads: AmpThread[], sounds: boolean): Prom
   await bip.storage.set("island_tracked", nextTracked).catch(() => undefined);
 }
 
-export async function pollThreads(): Promise<StoredThreads> {
-  const [soundsSetting, tokenResult] = await Promise.all([
+export async function pollThreads(previous?: AmpThread[]): Promise<StoredThreads> {
+  const [soundsSetting, bundleSetting, tokenResult, cachedThreads] = await Promise.all([
     bip.settings.get<boolean>("sounds", true).catch(() => true),
+    bip.settings.get<string>(TERMINAL_BUNDLE_ID_KEY, "").catch(() => ""),
     bip.secrets
       .get(API_TOKEN_KEY)
       .then(value => ({ value, error: null as string | null }))
       .catch(error => ({ value: undefined as string | undefined, error: String(error) })),
+    previous
+      ? Promise.resolve(previous)
+      : bip.storage
+          .get<StoredThreads>("threads")
+          .then(stored => (isStoredThreads(stored) ? stored.threads : []))
+          .catch(() => [] as AmpThread[]),
   ]);
 
   const sounds = soundsSetting !== false;
+  const whenBundleId = parseBundleId(bundleSetting);
   const trimmedToken = tokenResult.value?.trim() ?? "";
   const tokenPresent = trimmedToken.length > 0;
 
@@ -309,13 +403,28 @@ export async function pollThreads(): Promise<StoredThreads> {
       : Promise.resolve({ threads: [] as AmpThread[], error: tokenResult.error }),
   ]);
 
-  const merged = mergeThreads(localResult.threads, apiResult.threads);
-  await syncIslandActivities(merged, sounds);
+  const localFailed = localResult.error !== null;
+  const apiFailed = Boolean(tokenResult.error || (tokenPresent && apiResult.error !== null));
+
+  const freshMerged = mergeThreads(localResult.threads, apiResult.threads);
+  await syncIslandActivities(freshMerged, sounds, {
+    localFailed,
+    apiFailed,
+    whenBundleId,
+  });
+
+  const effectiveLocal = localFailed
+    ? cachedThreads.filter(t => t.source === "local")
+    : localResult.threads;
+  const effectiveApi = apiFailed
+    ? cachedThreads.filter(t => t.source === "api")
+    : apiResult.threads;
+  const displayThreads = mergeThreads(effectiveLocal, effectiveApi);
 
   const errors = [localResult.error, apiResult.error].filter((e): e is string => Boolean(e));
   const snap: StoredThreads = {
     updatedAt: Date.now(),
-    threads: merged,
+    threads: displayThreads,
     hasToken: tokenPresent,
     error: errors.length > 0 ? errors.join(" · ") : null,
   };

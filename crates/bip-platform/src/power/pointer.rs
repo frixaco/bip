@@ -99,16 +99,21 @@ fn post(point: NSPoint) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn one_point_within_the_same_display_even_at_negative_origins() {
-    let screen = NSRect::new(
-        NSPoint::new(-100., -100.),
-        objc2_foundation::NSSize::new(100., 100.),
-    );
-    let next = |x, y| step(NSPoint::new(x, y), screen);
-    assert_eq!(next(-40., -20.), Some(NSPoint::new(-39., -20.)));
-    assert_eq!(next(-2., -20.), Some(NSPoint::new(-3., -20.)));
-    assert_eq!(next(-20., -99.), Some(NSPoint::new(-20., -98.)));
-    assert_eq!(next(-20., -1.), Some(NSPoint::new(-20., -2.)));
-    assert_eq!(next(-1., -1.), None);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_point_within_the_same_display_even_at_negative_origins() {
+        let screen = NSRect::new(
+            NSPoint::new(-100., -100.),
+            objc2_foundation::NSSize::new(100., 100.),
+        );
+        let next = |x, y| step(NSPoint::new(x, y), screen);
+        assert_eq!(next(-40., -20.), Some(NSPoint::new(-39., -20.)));
+        assert_eq!(next(-2., -20.), Some(NSPoint::new(-3., -20.)));
+        assert_eq!(next(-20., -99.), Some(NSPoint::new(-20., -98.)));
+        assert_eq!(next(-20., -1.), Some(NSPoint::new(-20., -2.)));
+        assert_eq!(next(-1., -1.), None);
+    }
 }

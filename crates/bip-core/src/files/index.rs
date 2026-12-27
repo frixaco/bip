@@ -7,9 +7,8 @@ use fff_search::{
 use neo_frizbee::{CaseMatching, Config, Matcher};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
-    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, RwLock, mpsc},
+    sync::{Arc, Mutex, RwLock, mpsc},
     thread,
     time::Duration,
 };
@@ -27,7 +26,7 @@ pub(super) struct Root {
 struct Index {
     picker: FilePicker,
     folders: Vec<String>,
-    hidden: OnceLock<Vec<Entry>>,
+    hidden: Mutex<Option<Arc<Vec<Entry>>>>,
     walker: WalkBuilder,
 }
 
@@ -191,9 +190,20 @@ impl Root {
             .map_err(|e| e.to_string())?;
         // Older snapshots still contain excluded directory records and paths.
         // A snapshot can only be reused under the rules that built it.
-        let mut key = DefaultHasher::new();
-        (&root, &rules).hash(&mut key);
-        let snapshot = data.join(format!("{:016x}.fff", key.finish()));
+        let mut hasher = bip_platform::crypto::Sha256::new();
+        hasher.update(root.to_string_lossy().as_bytes());
+        hasher.update(&[0]);
+        for rule in &rules {
+            hasher.update(rule.as_bytes());
+            hasher.update(&[0]);
+        }
+        let digest = hasher.finalize();
+        let mut key_hex = String::with_capacity(16);
+        for b in &digest[..8] {
+            use std::fmt::Write as _;
+            let _ = write!(&mut key_hex, "{b:02x}");
+        }
+        let snapshot = data.join(format!("{key_hex}.fff"));
 
         // Subscribe before loading or walking so changes during a scan queue another pass.
         // A single pending signal suffices, even for a whole tree moving in or out.
@@ -242,7 +252,7 @@ impl Root {
                     if let Ok(next) = Index::load(&root, &walker, &snapshot, None)
                         && let Some(current) = current.upgrade()
                     {
-                        *current.write().unwrap() = Arc::new(next);
+                        *current.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next);
                         if let Some(tx) = &updates {
                             let _ = tx.try_send(Event::Files);
                         }
@@ -259,7 +269,7 @@ impl Root {
 
     pub(super) fn search(&self, query: &str, hidden: bool, hits: &mut Vec<Hit>) {
         let _ = self.requested.try_send(());
-        let index = self.index.read().unwrap().clone();
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner()).clone();
         index.search(query, hidden, hits);
     }
 }
@@ -302,7 +312,7 @@ impl Index {
         Ok(Self {
             picker,
             folders,
-            hidden: OnceLock::new(),
+            hidden: Mutex::new(None),
             walker: walker.clone(),
         })
     }
@@ -369,34 +379,7 @@ impl Index {
             }
         }
         if hidden {
-            let entries = self.hidden.get_or_init(|| {
-                let mut entries = Vec::new();
-                // Reuse all exclusions, including nested Git rules. Dot entries
-                // live only in memory, and only after an explicit opt-in.
-                let expected = super::strip_verbatim(root);
-                if super::canonical(root).as_deref().ok() != Some(expected.as_path()) {
-                    return entries;
-                }
-                let mut walker = self.walker.clone();
-                let result = walker.options(WalkFlags::GITIGNORE).run_serial(|item| {
-                    if (item.is_file() || item.is_dir())
-                        && let Some(path) = item.relative_path().to_str()
-                        && (path.starts_with('.') || path.contains("/.") || path.contains("\\."))
-                    {
-                        entries.push(Entry {
-                            relative: path.to_owned(),
-                            folder: item.is_dir(),
-                            modified: item.modified_ns().unwrap_or_default().max(0) / 1_000_000_000,
-                        });
-                    }
-                    WalkState::Continue
-                });
-                if result.is_err() {
-                    return Vec::new();
-                }
-                entries.sort_unstable_by_key(|e| std::cmp::Reverse(e.modified));
-                entries
-            });
+            let entries = self.hidden_entries(root);
             if query.is_empty() || query.starts_with("*.") {
                 for item in entries
                     .iter()
@@ -412,7 +395,7 @@ impl Index {
                     });
                 }
             } else {
-                for m in matcher.match_list(entries).into_iter().take(200) {
+                for m in matcher.match_list(entries.as_slice()).into_iter().take(200) {
                     let item = &entries[m.index as usize];
                     hits.push(Hit {
                         path: normalize_hit_path(root.join(&item.relative)),
@@ -422,6 +405,41 @@ impl Index {
                 }
             }
         }
+    }
+
+    fn hidden_entries(&self, root: &Path) -> Arc<Vec<Entry>> {
+        if let Some(cached) = self.hidden.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return cached.clone();
+        }
+        // Reuse all exclusions, including nested Git rules. Dot entries
+        // live only in memory, and only after an explicit opt-in.
+        let expected = super::strip_verbatim(root);
+        if super::canonical(root).as_deref().ok() != Some(expected.as_path()) {
+            return Arc::new(Vec::new());
+        }
+        let mut entries = Vec::new();
+        let mut walker = self.walker.clone();
+        let result = walker.options(WalkFlags::GITIGNORE).run_serial(|item| {
+            if (item.is_file() || item.is_dir())
+                && let Some(path) = item.relative_path().to_str()
+                && (path.starts_with('.') || path.contains("/.") || path.contains("\\."))
+            {
+                entries.push(Entry {
+                    relative: path.to_owned(),
+                    folder: item.is_dir(),
+                    modified: item.modified_ns().unwrap_or_default().max(0) / 1_000_000_000,
+                });
+            }
+            WalkState::Continue
+        });
+        if result.is_err() {
+            // Do not permanently cache an empty list after a transient walk error.
+            return Arc::new(Vec::new());
+        }
+        entries.sort_unstable_by_key(|e| std::cmp::Reverse(e.modified));
+        let arc = Arc::new(entries);
+        *self.hidden.lock().unwrap_or_else(|e| e.into_inner()) = Some(arc.clone());
+        arc
     }
 }
 
@@ -446,8 +464,9 @@ mod metadata {
         }
         fn write(&mut self, bytes: &[u8]) {
             let mut h = self.0;
-            for chunk in bytes.chunks_exact(8) {
-                let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+            let (chunks, _) = bytes.as_chunks::<8>();
+            for &chunk in chunks {
+                let word = u64::from_ne_bytes(chunk);
                 h = (h.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
             }
             self.0 = h;

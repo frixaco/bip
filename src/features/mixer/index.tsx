@@ -2,7 +2,7 @@ import { List, Text, View, batch, cleanup, computed, effect, keymap, signal, unt
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import type { AudioAction as Action, AudioApp, AudioDraft as Draft, AudioSnapshot } from "../../state/audio";
-import { capabilities, profile } from "../../state/profile";
+import { capabilities, message as profileMessage, profile, save } from "../../state/profile";
 import {
   BackButton,
   Control,
@@ -211,25 +211,14 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
     busy.set(true);
     error.set("");
     try {
-      const current = profile();
-      const existing = new Set<string>(current?.values.mixer?.allow_excluded ?? []);
+      const existing = new Set<string>(profile()?.values.mixer?.allow_excluded ?? []);
       existing.add(bundle);
       const nextList = Array.from(existing);
-      const updated = await Bip.edit("mixer", "allow_excluded", nextList) as
-        | Partial<NonNullable<ReturnType<typeof profile>>>
-        | undefined;
+      const ok = await save("mixer", "allow_excluded", nextList);
       if (disposed) return;
-      if (updated && typeof updated === "object" && updated.values) {
-        profile.set(
-          current
-            ? { ...current, ...updated, values: { ...current.values, ...updated.values } }
-            : (updated as NonNullable<ReturnType<typeof profile>>),
-        );
-      } else if (current) {
-        profile.set({
-          ...current,
-          values: { ...current.values, mixer: { ...current.values.mixer, allow_excluded: nextList } },
-        });
+      if (!ok) {
+        error.set(profileMessage() || "Could not update excluded apps.");
+        return;
       }
       const next = await Bip.audio("snapshot", "", 0) as MixerSnapshot;
       if (!disposed) {
@@ -364,7 +353,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
                         testID="mixer-scale-200"
                         class={`text-[10px] font-medium tabular-nums ${state().apps.some(app => !app.excluded && app.can_mix) ? "text-primary" : "text-muted-foreground"}`}
                       >
-                        200%
+                        {`${capabilities().audioMaxVolume}%`}
                       </Text>
                     </View>
                   </View>

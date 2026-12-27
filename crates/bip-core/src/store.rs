@@ -153,3 +153,99 @@ impl StateDb {
         f(&mut guard)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_checked_commits_and_rolls_back_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("nested/data.txt");
+
+        write_atomic(&target, b"v1").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+
+        // Pre-rename check failure leaves existing file intact and removes temp file.
+        let err = write_atomic_checked(&target, b"v2", true, || {
+            Err(io::Error::other("concurrent modification"))
+        });
+        assert!(err.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+        let leftovers: Vec<_> = fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp file leaked: {leftovers:?}");
+
+        // Successful checked write updates content atomically.
+        write_atomic_checked(&target, b"v3", true, || Ok(())).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v3");
+    }
+
+    #[test]
+    fn state_db_migrates_v0_v1_v2_to_v3_and_rejects_future_schema() {
+        // v0 -> v3 (fresh DB)
+        let d0 = tempfile::tempdir().unwrap();
+        let db0 = StateDb::open(d0.path()).unwrap();
+        let v: i64 = db0
+            .with(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))
+            .unwrap();
+        assert_eq!(v, 3);
+
+        // v1 -> v3
+        let d1 = tempfile::tempdir().unwrap();
+        {
+            let c = Connection::open(d1.path().join(STATE_DB_FILE)).unwrap();
+            c.execute_batch(
+                "CREATE TABLE usage(id TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let db1 = StateDb::open(d1.path()).unwrap();
+        db1.with(|c| {
+            let v: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            assert_eq!(v, 3);
+            c.execute(
+                "INSERT INTO ext_grants(owner, digest) VALUES ('demo', X'01')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO ext_state(owner, enabled, source) VALUES ('demo', 1, 'local')",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO ext_settings(owner, key, value) VALUES ('demo', 'k', 'v')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // v2 -> v3
+        let d2 = tempfile::tempdir().unwrap();
+        {
+            let c = Connection::open(d2.path().join(STATE_DB_FILE)).unwrap();
+            c.execute_batch(
+                "CREATE TABLE ext_grants(owner TEXT PRIMARY KEY, digest BLOB NOT NULL);
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let db2 = StateDb::open(d2.path()).unwrap();
+        let v2: i64 = db2
+            .with(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))
+            .unwrap();
+        assert_eq!(v2, 3);
+
+        // v4+ rejected
+        let d4 = tempfile::tempdir().unwrap();
+        {
+            let c = Connection::open(d4.path().join(STATE_DB_FILE)).unwrap();
+            c.execute_batch("PRAGMA user_version = 4;").unwrap();
+        }
+        assert!(StateDb::open(d4.path()).is_err());
+    }
+}

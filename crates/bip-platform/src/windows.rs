@@ -16,12 +16,16 @@ mod login;
 mod power;
 mod processes;
 mod secrets;
+mod win_util;
 
 use crate::{
-    Accessibility, Bundle, Capabilities, Desktop, Region,
+    Accessibility, Bundle, Capabilities, Desktop, Region, WINDOWS_DEFAULT_CLIPBOARD_IGNORE_APPS,
+    WINDOWS_DEFAULT_HOME_APPS, WINDOWS_DEFAULT_MEDIA_PLAYERS, WINDOWS_HARD_EXCLUDED_AUDIO_APPS,
+    WINDOWS_OPT_IN_EXCLUDED_AUDIO_APPS,
     audio::{Audio, Endpoint, HeadphoneAudio, Output, Outputs, Process as AudioProcess, Speakers, Stream},
     cleaning::{Input, InputGuard},
     commands::{Commands, ExecOutput, ExecSpec, OpenWith, Script},
+    crypto::sha256,
     island::{Agents, IslandDisplay, MediaKeys},
     launcher::Launcher,
     lid::{LidControl, LidSession},
@@ -40,11 +44,18 @@ use std::{
     collections::BTreeMap,
     env, fs, io,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc::SyncSender,
+    sync::mpsc::SyncSender,
+};
+use windows::{
+    Win32::{
+        Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
+        Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            GetFileInformationByHandle, OPEN_EXISTING,
+        },
     },
-    time::{SystemTime, UNIX_EPOCH},
+    core::PCWSTR,
 };
 
 #[derive(Clone, Default)]
@@ -95,15 +106,24 @@ impl Desktop for Windows {
         None
     }
 
-    fn system_action_confirm_prompt(&self, id: &str) -> Option<&'static str> {
-        match id {
-            "restart" => Some("Restart this PC?"),
-            "shut-down" => Some("Shut down this PC?"),
-            "log-out" => Some("Sign out of Windows?"),
-            "empty-trash" => Some("Permanently delete everything in the Recycle Bin?"),
-            "quit-all" => Some("Close all open applications?"),
-            _ => None,
-        }
+    fn hard_excluded_audio_apps(&self) -> &'static [&'static str] {
+        WINDOWS_HARD_EXCLUDED_AUDIO_APPS
+    }
+
+    fn opt_in_excluded_audio_apps(&self) -> &'static [&'static str] {
+        WINDOWS_OPT_IN_EXCLUDED_AUDIO_APPS
+    }
+
+    fn default_clipboard_ignore_apps(&self) -> &'static [&'static str] {
+        WINDOWS_DEFAULT_CLIPBOARD_IGNORE_APPS
+    }
+
+    fn default_media_players(&self) -> &'static [&'static str] {
+        WINDOWS_DEFAULT_MEDIA_PLAYERS
+    }
+
+    fn default_home_apps(&self) -> &'static [&'static str] {
+        WINDOWS_DEFAULT_HOME_APPS
     }
 }
 
@@ -224,16 +244,16 @@ impl Commands for Windows {
     }
 
     fn confirmation_token(&self) -> String {
-        static COUNTER: AtomicU64 = AtomicU64::new(1);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let hash = sha256(format!("{pid}:{seq}:{nanos}").as_bytes());
+        let mut bytes = [0u8; 16];
+        // SAFETY: `bytes` is a writable 16-byte buffer; system preferred RNG needs no alg handle.
+        let status = unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        assert!(
+            status.is_ok(),
+            "BCryptGenRandom failed with NTSTATUS 0x{:08x}",
+            status.0 as u32
+        );
         let mut hex = String::with_capacity(32);
-        for byte in &hash[..16] {
+        for byte in bytes {
             use std::fmt::Write as _;
             let _ = write!(&mut hex, "{byte:02x}");
         }
@@ -272,8 +292,7 @@ impl Commands for Windows {
     }
 
     fn trash_identity(&self, path: &Path) -> Result<(u64, u64), String> {
-        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        Ok((meta.len(), 0))
+        file_identity(path)
     }
 
     fn uninstall_identity(&self, _path: &Path) -> Result<(u64, u64), String> {
@@ -586,73 +605,85 @@ impl Widgets for Windows {
     }
 }
 
-/// Pure-Rust SHA-256 (FIPS 180-4) so Windows never depends on CommonCrypto or OpenSSL.
-fn sha256(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = Vec::with_capacity((data.len() + 9 + 63) & !63);
-    msg.extend_from_slice(data);
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+/// Identify a file, folder, or reparse point by its NTFS `(volume_serial, file_index)`
+/// without following symbolic links or junctions.
+pub(crate) fn file_identity(path: &Path) -> Result<(u64, u64), String> {
+    let wpath = win_util::wide_os(path.as_os_str());
+    // SAFETY: `wpath` is null-terminated UTF-16; zero desired access queries metadata only,
+    // `FILE_FLAG_BACKUP_SEMANTICS` allows directories, and `FILE_FLAG_OPEN_REPARSE_POINT`
+    // avoids following symlinks/junctions.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wpath.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
     }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *slot = slot.wrapping_add(delta);
-        }
+    .map_err(|e| e.to_string())?;
+    let handle = win_util::OwnedHandle(handle);
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `handle` is open and `info` is writable.
+    unsafe { GetFileInformationByHandle(handle.raw(), &mut info) }.map_err(|e| e.to_string())?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((u64::from(info.dwVolumeSerialNumber), index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_token_is_csprng_hex_and_unique() {
+        let win = Windows;
+        let a = win.confirmation_token();
+        let b = win.confirmation_token();
+        assert_eq!(a.len(), 32);
+        assert_eq!(b.len(), 32);
+        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(b.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
     }
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+
+    #[test]
+    fn trash_identity_distinguishes_files_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("a.txt");
+        let f2 = dir.path().join("b.txt");
+        let d1 = dir.path().join("sub1");
+        let d2 = dir.path().join("sub2");
+        fs::write(&f1, "same").unwrap();
+        fs::write(&f2, "same").unwrap();
+        fs::create_dir(&d1).unwrap();
+        fs::create_dir(&d2).unwrap();
+
+        let win = Windows;
+        let id_f1 = win.trash_identity(&f1).unwrap();
+        let id_f2 = win.trash_identity(&f2).unwrap();
+        let id_d1 = win.trash_identity(&d1).unwrap();
+        let id_d2 = win.trash_identity(&d2).unwrap();
+
+        assert_eq!(id_f1, win.trash_identity(&f1).unwrap());
+        assert_ne!(id_f1, id_f2);
+        assert_ne!(id_d1, id_d2);
+        assert_ne!(id_d1.1, 0);
     }
-    out
+
+    #[test]
+    fn desktop_exposes_windows_app_lists() {
+        let win = Windows;
+        assert_eq!(win.hard_excluded_audio_apps(), WINDOWS_HARD_EXCLUDED_AUDIO_APPS);
+        assert_eq!(win.opt_in_excluded_audio_apps(), WINDOWS_OPT_IN_EXCLUDED_AUDIO_APPS);
+        assert_eq!(win.default_clipboard_ignore_apps(), WINDOWS_DEFAULT_CLIPBOARD_IGNORE_APPS);
+        assert_eq!(win.default_media_players(), WINDOWS_DEFAULT_MEDIA_PLAYERS);
+        assert_eq!(win.default_home_apps(), WINDOWS_DEFAULT_HOME_APPS);
+        assert_eq!(
+            win.digest(b"abc"),
+            crate::crypto::sha256(b"abc")
+        );
+    }
 }

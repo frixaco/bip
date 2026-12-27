@@ -201,8 +201,6 @@ pub struct IslandSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_for: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit_warning: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub processes: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modules: Option<Vec<String>>,
@@ -288,10 +286,6 @@ impl Settings {
 
     pub fn island_hide_fullscreen(&self) -> bool {
         self.island.full_screen.as_deref() != Some("show")
-    }
-
-    pub fn island_limit_warning(&self) -> u64 {
-        self.island.limit_warning.unwrap_or(80)
     }
 
     pub fn island_processes(&self) -> &[String] {

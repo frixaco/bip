@@ -31,8 +31,6 @@ pub fn check(path: &Path, host: &str) -> Result<(), String> {
 fn os_config_file() -> &'static str {
     if cfg!(target_os = "windows") {
         "os/windows.toml"
-    } else if cfg!(target_os = "linux") {
-        "os/linux.toml"
     } else {
         "os/macos.toml"
     }
@@ -126,6 +124,7 @@ impl Config {
     }
 
     fn merge(layers: &[Layer], host: &str) -> Result<Self, String> {
+        let base = layers.first().ok_or("Missing base configuration layer")?;
         let mut doc = DocumentMut::new();
         let mut sources = HashMap::new();
         let mut chords = HashMap::new();
@@ -133,8 +132,11 @@ impl Config {
             let Some(text) = &layer.text else { continue };
             let parsed = schema::validate(&layer.path, text, &mut chords)?;
             for (section, table) in parsed.iter() {
+                let Some(table) = table.as_table_like() else {
+                    return Err(format!("{}: [{section}] must be a table", layer.path.display()));
+                };
                 let merged = doc.entry(section).or_insert(Item::Table(Table::new()));
-                for (key, item) in table.as_table_like().unwrap().iter() {
+                for (key, item) in table.iter() {
                     merged[key] = item.clone();
                     sources.insert((section.to_owned(), key.to_owned()), layer.path.clone());
                 }
@@ -142,7 +144,7 @@ impl Config {
         }
         Ok(Self {
             doc,
-            path: layers[0].path.clone(),
+            path: base.path.clone(),
             host: host.to_owned(),
             sources,
         })
@@ -171,7 +173,11 @@ impl Config {
         let mut files = layers(config_path, host)?;
         let current = Self::merge(&files, host)?;
         let path = current.source(section, key);
-        let original = files.iter().find(|file| file.path == path).unwrap().clone();
+        let original = files
+            .iter()
+            .find(|file| file.path == path)
+            .ok_or_else(|| format!("{}: configuration layer disappeared", path.display()))?
+            .clone();
         let text = original.text.as_deref().unwrap_or_default();
         let edited = edit(text, section, key, value)?;
         if edited == text {
@@ -204,24 +210,27 @@ fn edit(text: &str, section: &str, key: &str, value: Option<Value>) -> Result<St
     if let Some((name, old)) = existing {
         // Splice only the value so spacing, comments, line endings and even
         // interleaved dotted keys outside the setting stay byte-for-byte intact.
-        let range = old.span().unwrap();
-        if let Some(mut value) = value {
-            if old.is_str() && old.as_str() == value.as_str() {
-                return Ok(text.to_owned());
+        if let Some(range) = old.span() {
+            if let Some(mut value) = value {
+                if old.is_str() && old.as_str() == value.as_str() {
+                    return Ok(text.to_owned());
+                }
+                value.decor_mut().clear();
+                let mut result = text.to_owned();
+                result.replace_range(range, &value.to_string());
+                return Ok(result);
             }
-            value.decor_mut().clear();
-            let mut result = text.to_owned();
-            result.replace_range(range, &value.to_string());
-            return Ok(result);
-        }
-        if doc[section].is_table() {
-            let start = text[..name.span().unwrap().start]
-                .rfind('\n')
-                .map_or(0, |i| i + 1);
-            let end = text[range.end..]
-                .find('\n')
-                .map_or(text.len(), |i| range.end + i + 1);
-            return Ok(format!("{}{}", &text[..start], &text[end..]));
+            if doc[section].is_table()
+                && let Some(name_span) = name.span()
+            {
+                let start = text[..name_span.start]
+                    .rfind('\n')
+                    .map_or(0, |i| i + 1);
+                let end = text[range.end..]
+                    .find('\n')
+                    .map_or(text.len(), |i| range.end + i + 1);
+                return Ok(format!("{}{}", &text[..start], &text[end..]));
+            }
         }
     } else if value.is_none() {
         return Ok(text.to_owned());
@@ -231,7 +240,7 @@ fn edit(text: &str, section: &str, key: &str, value: Option<Value>) -> Result<St
         .entry(section)
         .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
-        .unwrap();
+        .ok_or_else(|| format!("[{section}] must be a table"))?;
     match value {
         Some(mut value) => {
             value.decor_mut().clear();

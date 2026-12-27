@@ -98,15 +98,16 @@ fn supported(app: &str, client: &str) -> bool {
 
 pub fn list() -> Result<Vec<Process>, String> {
     let mut groups = HashMap::new();
-    let default = DEFAULT.read::<u32>(SYSTEM).ok();
+    // SAFETY: CoreAudio default-output, pid and running-output selectors return u32/i32.
+    let default = unsafe { DEFAULT.read::<u32>(SYSTEM) }.ok();
     for object in global(b"prs#").ids(SYSTEM)? {
-        let Ok(pid) = global(b"ppid").read::<i32>(object) else {
+        let Ok(pid) = (unsafe { global(b"ppid").read::<i32>(object) }) else {
             continue;
         };
         if pid <= 1 || pid as u32 == std::process::id() {
             continue;
         }
-        let playing = global(b"piro").read::<u32>(object).unwrap_or(0) != 0;
+        let playing = unsafe { global(b"piro").read::<u32>(object) }.unwrap_or(0) != 0;
         let outputs = output(b"pdv#").ids(object).unwrap_or_default();
         let app = owner(pid);
         let owner_pid = app.as_ref().map_or(0, |a| a.processIdentifier());

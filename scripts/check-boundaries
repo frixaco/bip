@@ -2,6 +2,9 @@
 # Enforce architectural boundaries from AGENTS.md and docs/DESIGN.md.
 set -eu
 
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repo_root"
+
 fail=0
 
 check_absent() {
@@ -15,29 +18,89 @@ check_absent() {
   fi
 }
 
+check_filtered_absent() {
+  rule="$1"
+  out="$2"
+  if [ -n "$out" ]; then
+    echo "BOUNDARY VIOLATION: $rule" >&2
+    printf '%s\n' "$out" >&2
+    fail=1
+  fi
+}
+
 # 1. crates/bip-core has no NSH dependency and no OS-crate imports.
 check_absent "bip-core must not depend on NSH" \
   '(^|[[:space:][:punct:]])nsh([_-]|$)' crates/bip-core/Cargo.toml
 check_absent "bip-core must not import OS crates" \
-  '(objc2|core_foundation|core_graphics|cocoa|windows_sys|appkit)' crates/bip-core/Cargo.toml crates/bip-core/src/
+  '(objc2|core[_-]foundation|core[_-]graphics|cocoa|windows[_-]sys|windows::Win32|appkit)' \
+  crates/bip-core/Cargo.toml crates/bip-core/src/
 
 # 2. crates/bip-calc reads neither the clock nor the network.
+check_absent "bip-calc must not depend on clock or network crates" \
+  '(^|[[:space:][:punct:]])(reqwest|ureq|hyper|tokio|async-std|smol|curl|surf|isahc|time|quanta|coarsetime|clock)([[:space:][:punct:]]|$)' \
+  crates/bip-calc/Cargo.toml
 check_absent "bip-calc must not read clock or network" \
-  '(SystemTime|Instant::now|Utc::now|Local::now|std::net|TcpStream|UdpSocket|reqwest|ureq)' crates/bip-calc/src/
+  '(SystemTime|Instant::now|Utc::now|Local::now|std::time|std::net|TcpStream|UdpSocket|reqwest|ureq|hyper|tokio)' \
+  crates/bip-calc/src/
 
-# 3. OS crates stay in crates/bip-platform (except NSH AppView NSView hosting in surface.rs).
+# 3. OS crates and std::os stay in crates/bip-platform
+#    (except NSH AppView hosting in surface.rs / surface_win.rs, and POSIX file
+#    permission bits in bip-core's store.rs / commands.rs).
 check_absent "OS crates must stay in crates/bip-platform" \
-  --exclude=surface.rs '(objc2|core_foundation|core_graphics|cocoa|windows_sys|appkit)' crates/bip-calc/ crates/bip-cli/ ext/bip-native/
+  --exclude=surface.rs --exclude=surface_win.rs \
+  '(objc2|core[_-]foundation|core[_-]graphics|cocoa|windows[_-]sys|windows::Win32|appkit)' \
+  crates/bip-calc/ crates/bip-cli/ ext/bip-native/
 
-# 4. No raw hex colors or dark: variants outside src/ui/.
+# Flag production std::os:: usage outside bip-platform (ignoring #[cfg(test)] blocks
+# and the documented POSIX mode helpers in bip-core/src/{store,commands}.rs).
+std_os_out=$(
+  find crates/bip-core/src crates/bip-calc/src crates/bip-cli/src ext/bip-native/src \
+    -type f -name '*.rs' \
+    ! -name 'tests.rs' \
+    ! -path 'crates/bip-core/src/store.rs' \
+    ! -path 'crates/bip-core/src/commands.rs' \
+    ! -path 'ext/bip-native/src/extensions/surface.rs' \
+    ! -path 'ext/bip-native/src/extensions/surface_win.rs' \
+    -exec awk '
+      FNR == 1 { in_test = 0 }
+      /^[[:space:]]*#\[cfg\(test\)\]/ { in_test = 1 }
+      !in_test && /std::os::/ { printf "%s:%d:%s\n", FILENAME, FNR, $0 }
+    ' {} + 2>/dev/null || true
+)
+check_filtered_absent "Production std::os:: usage must stay in crates/bip-platform" "$std_os_out"
+
+# 4. No premature Linux code before M6 (outside spikes/).
+check_absent "No Linux code before M6 (outside spikes/)" \
+  'target_os[[:space:]]*=[[:space:]]*"linux"' \
+  crates/ ext/ src/ App.tsx extensions/ packages/
+
+# 5. No raw hex colors or dark: variants outside src/ui/.
 check_absent "No raw hex colors or dark: variants outside src/ui/" \
   --exclude-dir=ui '(#[0-9a-fA-F]{3,8}\b|\bdark:)' src/ App.tsx
 
-# 5. Views never branch on the OS.
+# 6. Views never branch on the OS (src/ui/glass.ts is explicitly sanctioned by docs/DESIGN.md).
 check_absent "Views must not branch on the OS" \
   '(process\.platform|navigator\.platform|\bisMac\b|\bisWindows\b|\bisLinux\b)' src/ App.tsx
+platform_os_out=$(
+  grep -rnE '\bplatform\.os\b' src/ App.tsx 2>/dev/null \
+    | grep -v '^src/ui/glass\.ts:' || true
+)
+check_filtered_absent "Views must not read platform.os outside src/ui/glass.ts" "$platform_os_out"
 
-# 6. No prototype identifiers left in shipped code, packaging, or scripts.
+# 7. Extensions import only @bip/api (or relative ./ or ../ modules) and use no raw hex colors.
+check_absent "Extensions must not use raw hex colors or dark: variants" \
+  --include='*.ts' --include='*.tsx' '(#[0-9a-fA-F]{3,8}\b|\bdark:)' extensions/
+check_absent "Extensions must not use dynamic import() or require()" \
+  --include='*.ts' --include='*.tsx' '(\bimport[[:space:]]*\(|\brequire[[:space:]]*\()' extensions/
+ext_import_out=$(
+  grep -rnE --include='*.ts' --include='*.tsx' \
+    '(^[[:space:]]*(import|export)\b[^"'\'']*\bfrom[[:space:]]+["'\'']|^[[:space:]]*\}[[:space:]]*from[[:space:]]+["'\'']|^[[:space:]]*import[[:space:]]+["'\''])' \
+    extensions/ 2>/dev/null \
+    | grep -vE '(\bfrom|:[0-9]+:[[:space:]]*import)[[:space:]]+["'\''](@bip/api|\.\.?/[^"'\'']*)["'\'']' || true
+)
+check_filtered_absent "Extensions may import only @bip/api or relative ./ / ../ modules" "$ext_import_out"
+
+# 8. No prototype identifiers left in shipped code, packaging, or scripts.
 check_absent "No prototype identifiers in production code" \
   --exclude=check-boundaries '(com\.frixaco\.bip\.prototype|Bip Prototype|BipPrototype|bip-prototype)' \
   App.tsx nsh.json crates/ ext/ src/ scripts/ packaging/

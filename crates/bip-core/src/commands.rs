@@ -5,14 +5,14 @@ use bip_platform::commands::{Commands, OpenWith, SYSTEM_ACTIONS, Script};
 use rusqlite::OptionalExtension;
 use serde_json::json;
 use std::{
-    env, fs,
+    fs,
     io::Read,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 const MAX_ICON_LEN: usize = 256;
@@ -198,38 +198,59 @@ pub fn system_rows() -> Vec<Row> {
         .collect()
 }
 
-pub fn rows(platform: &impl Commands, config_dir: &Path) -> Vec<Row> {
-    let mut rows = system_rows();
+struct LoadedScript {
+    slug: String,
+    path: PathBuf,
+    header: Header,
+    bytes: Vec<u8>,
+}
+
+fn load_scripts(platform: &impl Commands, config_dir: &Path) -> Vec<LoadedScript> {
     let Ok(directory) = std::path::absolute(config_dir.join("commands")) else {
-        return rows;
+        return vec![];
     };
     let Ok(entries) = fs::read_dir(&directory) else {
-        return rows;
+        return vec![];
     };
-    let mut scripts: Vec<_> = entries
+    entries
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            let name = path.file_name()?.to_str()?;
-            if name.starts_with('.') {
+            let slug = path.file_name()?.to_str()?.to_owned();
+            if slug.starts_with('.') {
                 return None;
             }
             let mut bytes = vec![];
             platform
                 .executable(&path)
                 .ok()?
-                .take(16384)
+                .take(65536)
                 .read_to_end(&mut bytes)
                 .ok()?;
             let parsed = header(&bytes, Some(&directory))?;
+            Some(LoadedScript {
+                slug,
+                path,
+                header: parsed,
+                bytes,
+            })
+        })
+        .collect()
+}
+
+pub fn rows(platform: &impl Commands, config_dir: &Path) -> Vec<Row> {
+    let mut rows = system_rows();
+    let mut scripts: Vec<_> = load_scripts(platform, config_dir)
+        .into_iter()
+        .filter_map(|s| {
             Some(Row {
-                id: format!("cmd:{name}"),
-                label: parsed.title,
+                id: format!("cmd:{}", s.slug),
+                label: s.header.title,
                 kind: "Script",
                 group: "Results",
                 actions: vec!["run", "reveal", "edit", "path"],
-                target: path.to_str()?.into(),
-                icon: parsed.icon,
+                target: s.path.to_str()?.into(),
+                icon: s.header.icon,
             })
         })
         .collect();
@@ -281,7 +302,10 @@ pub struct Confirmations(Mutex<Option<Pending>>);
 
 impl Confirmations {
     pub fn cancel(&self, token: &str) {
-        self.0.lock().unwrap().take_if(|p| p.token == token);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_if(|p| p.token == token);
     }
 
     pub(crate) fn clear(&self) {
@@ -587,10 +611,8 @@ fn default_show_in_search() -> bool {
 fn resolve_cwd(raw: Option<&str>) -> Option<PathBuf> {
     let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
     let candidate = match trimmed {
-        None => env::home_dir()?,
-        Some("~") => env::home_dir()?,
-        Some(rest) if rest.starts_with("~/") => env::home_dir()?.join(&rest[2..]),
-        Some(path) => PathBuf::from(path),
+        None => std::env::home_dir()?,
+        Some(path) => bip_platform::util::expand_tilde(path).ok()?,
     };
     candidate.is_dir().then_some(candidate)
 }
@@ -632,14 +654,23 @@ fn extract_body(bytes: &[u8]) -> String {
         return String::new();
     };
     let mut lines = text.lines().peekable();
-    // Skip leading shebang, blank lines, and `# bip.*` metadata lines.
+    // Skip leading shebang, `@echo off`, blank lines, and `#` / `::` / `rem` `bip.*` metadata lines.
     while let Some(&raw) = lines.peek() {
         let trimmed = raw.trim_start();
+        let is_bip_meta = trimmed
+            .strip_prefix('#')
+            .or_else(|| trimmed.strip_prefix("::"))
+            .or_else(|| {
+                (trimmed.len() >= 4
+                    && trimmed[..3].eq_ignore_ascii_case("rem")
+                    && trimmed.as_bytes()[3].is_ascii_whitespace())
+                .then(|| &trimmed[4..])
+            })
+            .is_some_and(|c| c.trim_start().starts_with("bip."));
         if trimmed.is_empty()
             || trimmed.starts_with("#!")
-            || trimmed
-                .strip_prefix('#')
-                .is_some_and(|c| c.trim_start().starts_with("bip."))
+            || trimmed.eq_ignore_ascii_case("@echo off")
+            || is_bip_meta
         {
             lines.next();
         } else {
@@ -654,44 +685,25 @@ pub fn list_scripts(
     config_dir: &Path,
     settings: &Settings,
 ) -> Vec<ScriptRecord> {
-    let Ok(directory) = std::path::absolute(config_dir.join("commands")) else {
-        return vec![];
-    };
-    let Ok(entries) = fs::read_dir(&directory) else {
-        return vec![];
-    };
-    let mut out: Vec<ScriptRecord> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let slug = path.file_name()?.to_str()?.to_owned();
-            if slug.starts_with('.') {
-                return None;
-            }
-            let mut bytes = vec![];
-            platform
-                .executable(&path)
-                .ok()?
-                .take(65536)
-                .read_to_end(&mut bytes)
-                .ok()?;
-            let parsed = header(&bytes, Some(&directory))?;
-            let id = format!("cmd:{slug}");
+    let mut out: Vec<ScriptRecord> = load_scripts(platform, config_dir)
+        .into_iter()
+        .map(|s| {
+            let id = format!("cmd:{}", s.slug);
             let show_in_search = !settings.hidden.get(&id).copied().unwrap_or(false);
-            Some(ScriptRecord {
+            ScriptRecord {
                 id,
-                slug,
-                title: parsed.title,
-                icon: parsed.icon,
-                command: extract_body(&bytes),
-                mode: parsed.mode.to_owned(),
-                cwd: parsed.cwd,
-                arguments: parsed.arguments,
+                slug: s.slug,
+                title: s.header.title,
+                icon: s.header.icon,
+                command: extract_body(&s.bytes),
+                mode: s.header.mode.to_owned(),
+                cwd: s.header.cwd,
+                arguments: s.header.arguments,
                 show_in_search,
-            })
+            }
         })
         .collect();
-    out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    out.sort_by_key(|a| a.title.to_lowercase());
     out
 }
 

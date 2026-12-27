@@ -80,7 +80,8 @@ pub fn warm() {
             .name("bip-login-env".into())
             .spawn(move || {
                 let shell = login_shell();
-                let captured = capture(&shell, &["-ilc"], CAPTURE_TIMEOUT);
+                let captured = shell_invocation(Path::new(&shell))
+                    .and_then(|(flags, script)| capture_with_script(&shell, flags, script, CAPTURE_TIMEOUT));
                 let (lock, cvar) = login_env_cell();
                 let mut guard = lock.lock().unwrap();
                 guard.vars = captured;
@@ -155,12 +156,44 @@ fn parse_env_block(bytes: &[u8]) -> Option<BTreeMap<OsString, OsString>> {
 }
 
 #[cfg(unix)]
+const POSIX_ENV_SCRIPT: &str =
+    r#"printf '\0BIP_ENV_START\0'; /usr/bin/env -0; printf '\0BIP_ENV_END\0'"#;
+
+#[cfg(unix)]
+const TCSH_ENV_SCRIPT: &str =
+    r#"/usr/bin/printf '\0BIP_ENV_START\0'; /usr/bin/env -0; /usr/bin/printf '\0BIP_ENV_END\0'"#;
+
+/// Choose compatible flags and script for the user's configured login shell.
+/// Non-POSIX shells with incompatible flag/script syntax (such as Nushell) return `None`
+/// so startup falls back cleanly to inherited env + cached Unix fallback paths.
+#[cfg(unix)]
+fn shell_invocation(shell: &Path) -> Option<(&'static [&'static str], &'static str)> {
+    let name = shell.file_name()?.to_str()?;
+    match name {
+        "zsh" | "bash" | "ksh" | "mksh" => Some((&["-ilc"], POSIX_ENV_SCRIPT)),
+        "sh" | "dash" | "ash" => Some((&["-lc"], POSIX_ENV_SCRIPT)),
+        "fish" => Some((&["-l", "-c"], POSIX_ENV_SCRIPT)),
+        "tcsh" | "csh" => Some((&["-c"], TCSH_ENV_SCRIPT)),
+        _ => None,
+    }
+}
+
+#[cfg(all(unix, test))]
 fn capture(
     shell: &OsStr,
     flags: &[&str],
     timeout: Duration,
 ) -> Option<BTreeMap<OsString, OsString>> {
-    let script = r#"printf '\0BIP_ENV_START\0'; /usr/bin/env -0; printf '\0BIP_ENV_END\0'"#;
+    capture_with_script(shell, flags, POSIX_ENV_SCRIPT, timeout)
+}
+
+#[cfg(unix)]
+fn capture_with_script(
+    shell: &OsStr,
+    flags: &[&str],
+    script: &str,
+    timeout: Duration,
+) -> Option<BTreeMap<OsString, OsString>> {
     let mut cmd = Command::new(shell);
     cmd.args(flags)
         .arg(script)
@@ -238,54 +271,57 @@ fn capture(
 }
 
 #[cfg(unix)]
-fn unix_fallback_paths() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let mut push_file_lines = |path: &Path| {
-        if let Ok(text) = fs::read_to_string(path) {
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() && !trimmed.starts_with('#') {
-                    let p = PathBuf::from(trimmed);
-                    if p.is_dir() {
-                        dirs.push(p);
+fn unix_fallback_paths() -> &'static [PathBuf] {
+    static PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    PATHS.get_or_init(|| {
+        let mut dirs = Vec::new();
+        let mut push_file_lines = |path: &Path| {
+            if let Ok(text) = fs::read_to_string(path) {
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                        let p = PathBuf::from(trimmed);
+                        if p.is_dir() {
+                            dirs.push(p);
+                        }
                     }
                 }
             }
+        };
+        push_file_lines(Path::new("/etc/paths"));
+        if let Ok(entries) = fs::read_dir("/etc/paths.d") {
+            let mut files: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect();
+            files.sort();
+            for file in files {
+                push_file_lines(&file);
+            }
         }
-    };
-    push_file_lines(Path::new("/etc/paths"));
-    if let Ok(entries) = fs::read_dir("/etc/paths.d") {
-        let mut files: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file())
-            .collect();
-        files.sort();
-        for file in files {
-            push_file_lines(&file);
-        }
-    }
-    for sys in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
-        let p = PathBuf::from(sys);
-        if p.is_dir() {
-            dirs.push(p);
-        }
-    }
-    if let Some(home) = env::home_dir() {
-        for rel in [
-            ".local/bin",
-            ".bun/bin",
-            ".cargo/bin",
-            ".local/share/mise/shims",
-            ".volta/bin",
-        ] {
-            let p = home.join(rel);
+        for sys in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
+            let p = PathBuf::from(sys);
             if p.is_dir() {
                 dirs.push(p);
             }
         }
-    }
-    dirs
+        if let Some(home) = env::home_dir() {
+            for rel in [
+                ".local/bin",
+                ".bun/bin",
+                ".cargo/bin",
+                ".local/share/mise/shims",
+                ".volta/bin",
+            ] {
+                let p = home.join(rel);
+                if p.is_dir() {
+                    dirs.push(p);
+                }
+            }
+        }
+        dirs
+    })
 }
 
 /// Append `fallbacks` to `existing` `PATH` without duplicating or overriding existing order.
@@ -315,6 +351,10 @@ pub(crate) fn merge_fallback_paths(
     env::join_paths(result).map_err(io::Error::other)
 }
 
+fn strip_bip_internal_vars(vars: &mut BTreeMap<OsString, OsString>) {
+    vars.retain(|k, _| !k.to_string_lossy().starts_with("BIP_"));
+}
+
 /// Merge inherited env, captured login-shell env (waiting for in-flight `warm()` if needed),
 /// config `[env]` overrides, standard Unix fallback paths, and `Contents/Helpers` on `PATH`
 /// when running inside a packaged `.app`.
@@ -326,12 +366,18 @@ pub fn merged(overrides: &serde_json::Value) -> io::Result<BTreeMap<OsString, Os
             vars.insert(k, v);
         }
     }
+    // Never leak Bip's own internal runtime env vars (BIP_DATA_DIR, BIP_CONFIG_DIR,
+    // BIP_LAUNCH_AGENT, etc.) into child commands unless explicitly set in `[env]`.
+    strip_bip_internal_vars(&mut vars);
     apply_overrides(&mut vars, overrides)?;
     #[cfg(unix)]
     {
         let fallbacks = unix_fallback_paths();
         if !fallbacks.is_empty() {
-            let merged_path = merge_fallback_paths(vars.get(OsStr::new("PATH")).map(OsString::as_os_str), &fallbacks)?;
+            let merged_path = merge_fallback_paths(
+                vars.get(OsStr::new("PATH")).map(OsString::as_os_str),
+                fallbacks,
+            )?;
             vars.insert("PATH".into(), merged_path);
         }
     }
@@ -389,11 +435,40 @@ mod tests {
         let start = Instant::now();
         let hanging = capture(
             OsStr::new("/bin/sh"),
-            &["-c", "sleep 30;"],
-            Duration::from_millis(120),
+            &["-c", "sleep 2;"],
+            Duration::from_millis(80),
         );
         assert!(hanging.is_none());
-        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_invocation_handles_posix_fish_tcsh_and_rejects_incompatible_shells() {
+        assert_eq!(shell_invocation(Path::new("/bin/zsh")).unwrap().0, &["-ilc"]);
+        assert_eq!(shell_invocation(Path::new("/bin/bash")).unwrap().0, &["-ilc"]);
+        assert_eq!(shell_invocation(Path::new("/bin/sh")).unwrap().0, &["-lc"]);
+        assert_eq!(
+            shell_invocation(Path::new("/opt/homebrew/bin/fish")).unwrap().0,
+            &["-l", "-c"]
+        );
+        assert_eq!(shell_invocation(Path::new("/bin/tcsh")).unwrap().0, &["-c"]);
+        assert!(shell_invocation(Path::new("/opt/homebrew/bin/nu")).is_none());
+    }
+
+    #[test]
+    fn strip_bip_internal_vars_removes_bip_prefixed_keys() {
+        let mut vars = BTreeMap::from([
+            (OsString::from("PATH"), OsString::from("/usr/bin")),
+            (OsString::from("BIP_DATA_DIR"), OsString::from("/tmp/data")),
+            (OsString::from("BIP_LAUNCH_AGENT"), OsString::from("1")),
+            (OsString::from("MY_BIP_VAR"), OsString::from("keep")),
+        ]);
+        strip_bip_internal_vars(&mut vars);
+        assert!(vars.contains_key(OsStr::new("PATH")));
+        assert!(vars.contains_key(OsStr::new("MY_BIP_VAR")));
+        assert!(!vars.contains_key(OsStr::new("BIP_DATA_DIR")));
+        assert!(!vars.contains_key(OsStr::new("BIP_LAUNCH_AGENT")));
     }
 
     #[test]

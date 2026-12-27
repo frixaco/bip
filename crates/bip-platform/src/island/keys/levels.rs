@@ -96,14 +96,19 @@ struct Output {
     id: u32,
     volume: Property,
     level: f32,
-    muted: bool,
+    muted: Option<bool>,
 }
 
 impl Output {
     fn current() -> Option<Self> {
         let id = DEFAULT.read(1).filter(|id| *id != 0)?;
-        let muted = MUTE.read(id).filter(|n| *n <= 1)? != 0;
-        if muted && !MUTE.writable(id) {
+        // DACs and HDMI outputs often expose volume without a mute property.
+        let muted = match MUTE.read(id) {
+            Some(n) if n <= 1 => Some(n != 0),
+            Some(_) => return None,
+            None => None,
+        };
+        if muted == Some(true) && !MUTE.writable(id) {
             return None;
         }
         // VirtualMainVolume preserves balance on channel-only outputs.
@@ -121,8 +126,9 @@ impl Output {
     }
 
     fn toggle(&self) -> Option<(f32, bool)> {
-        MUTE.write(self.id, u32::from(!self.muted))?;
-        Some((self.level, !self.muted))
+        let muted = self.muted?;
+        MUTE.write(self.id, u32::from(!muted))?;
+        Some((self.level, !muted))
     }
 
     fn step(&self, delta: f32) -> Option<(f32, bool)> {
@@ -130,7 +136,7 @@ impl Output {
         self.volume.write(self.id, next.to_bits())?;
         // Set the new level *before* unmuting. On failure only roll back our
         // own write if the same output is still selected, unchanged and muted.
-        if self.muted && self.toggle().is_none() {
+        if self.muted == Some(true) && self.toggle().is_none() {
             if MUTE.read(self.id) == Some(1) && self.volume.read(self.id) == Some(next.to_bits()) {
                 self.volume.write(self.id, self.level.to_bits())?;
             }
@@ -167,36 +173,20 @@ fn brightness(delta: Option<f32>) -> Option<f32> {
         }
         id
     };
-    // SAFETY: DisplayServices uses CGDirectDisplayID, Float32 and integer
-    // status codes. Keep the library open through both calls. A missing SPI
-    // only gives brightness back to macOS, not the unrelated volume keys.
+    let ds = crate::macos::display_services()?;
+    // SAFETY: DisplayServices uses CGDirectDisplayID, Float32 and integer status codes.
+    // The framework handle is cached in a OnceLock for the process lifetime.
     unsafe {
-        let path = c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
-        let lib = libc::dlopen(path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
-        if lib.is_null() {
+        let mut n = f32::NAN;
+        if (ds.get)(id, &mut n) != 0 {
             return None;
         }
-        let result = (|| {
-            let read = libc::dlsym(lib, c"DisplayServicesGetBrightness".as_ptr());
-            let write = libc::dlsym(lib, c"DisplayServicesSetBrightness".as_ptr());
-            if read.is_null() || write.is_null() {
-                return None;
-            }
-            let get: unsafe extern "C" fn(u32, *mut f32) -> i32 = std::mem::transmute(read);
-            let set: unsafe extern "C" fn(u32, f32) -> i32 = std::mem::transmute(write);
-            let mut n = f32::NAN;
-            if get(id, &mut n) != 0 {
-                return None;
-            }
-            let current = level(n)?;
-            let Some(delta) = delta else {
-                return Some(current);
-            };
-            let next = step(current, delta);
-            (set(id, next) == 0).then_some(next)
-        })();
-        libc::dlclose(lib);
-        result
+        let current = level(n)?;
+        let Some(delta) = delta else {
+            return Some(current);
+        };
+        let next = step(current, delta);
+        ((ds.set)(id, next) == 0).then_some(next)
     }
 }
 

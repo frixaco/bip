@@ -13,52 +13,47 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
-/// Permission-free worker calls available to every enabled extension.
-pub const BASE_METHODS: &[&str] = &[
-    "bip.storage.get",
-    "bip.storage.set",
-    "bip.storage.remove",
-    "bip.settings.get",
-    "bip.settings.list",
-    "bip.open_url",
-    "bip.apps.list",
-    "bip.apps.frontmost",
-    "bip.apps.launch",
-    "bip.windows.list",
-    "bip.windows.focus",
-    "bip.power.hold",
-    "bip.power.release",
-    "bip.island.push",
-    "bip.island.end",
-];
+macro_rules! define_methods {
+    (base: [$($base:literal),* $(,)?], privileged: [$($priv:literal),* $(,)?]) => {
+        /// Permission-free worker calls available to every enabled extension.
+        pub const BASE_METHODS: &[&str] = &[$($base),*];
 
-/// Every worker method recognized by the extension host. Privileged methods
-/// (`bip.exec`, `bip.secrets.*`) are only granted in NSH capabilities AND
-/// accepted in the kernel when the manifest's `[access]` table is approved.
-pub const METHODS: &[&str] = &[
-    "bip.storage.get",
-    "bip.storage.set",
-    "bip.storage.remove",
-    "bip.settings.get",
-    "bip.settings.list",
-    "bip.open_url",
-    "bip.apps.list",
-    "bip.apps.frontmost",
-    "bip.apps.launch",
-    "bip.windows.list",
-    "bip.windows.focus",
-    "bip.power.hold",
-    "bip.power.release",
-    "bip.island.push",
-    "bip.island.end",
-    "bip.exec",
-    "bip.secrets.get",
-    "bip.secrets.set",
-    "bip.secrets.remove",
-];
+        /// Every worker method recognized by the extension host. Privileged methods
+        /// (`bip.exec`, `bip.secrets.*`) are only granted in NSH capabilities AND
+        /// accepted in the kernel when the manifest's `[access]` table is approved.
+        pub const METHODS: &[&str] = &[$($base,)* $($priv),*];
+    };
+}
+
+define_methods! {
+    base: [
+        "bip.storage.get",
+        "bip.storage.set",
+        "bip.storage.remove",
+        "bip.settings.get",
+        "bip.settings.list",
+        "bip.open_url",
+        "bip.apps.list",
+        "bip.apps.frontmost",
+        "bip.apps.launch",
+        "bip.windows.list",
+        "bip.windows.focus",
+        "bip.power.hold",
+        "bip.power.release",
+        "bip.island.push",
+        "bip.island.end",
+    ],
+    privileged: [
+        "bip.exec",
+        "bip.secrets.get",
+        "bip.secrets.set",
+        "bip.secrets.remove",
+    ]
+}
 
 /// Declared `[access]` permissions in an extension manifest.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +95,11 @@ impl Access {
                 return Err(format!("Invalid [access].exec program `{cmd}`"));
             }
         }
+        for host in &self.net {
+            if !valid_net_pattern(host) {
+                return Err(format!("Invalid [access].net host `{host}`"));
+            }
+        }
         if self.inherit_permissions && self.exec.is_empty() {
             return Err("[access].inherit_permissions requires [access].exec".into());
         }
@@ -109,6 +109,7 @@ impl Access {
     pub fn allows_exec(&self, program: &str) -> bool {
         !program.is_empty()
             && !program.contains('/')
+            && !program.contains('\\')
             && !program.contains('\0')
             && self.exec.iter().any(|entry| entry == "*" || entry == program)
     }
@@ -349,17 +350,89 @@ struct SecretWrite {
     value: String,
 }
 
-fn secret_service(owner: &str) -> String {
-    format!("com.frixaco.bip.ext.{owner}")
+fn valid_net_pattern(entry: &str) -> bool {
+    if entry.is_empty()
+        || entry.len() > 256
+        || entry.chars().any(|c| c.is_whitespace() || c.is_control())
+        || entry.contains(['@', '/', '\\', '?', '#'])
+    {
+        return false;
+    }
+    if let Some(rest) = entry.strip_prefix('[') {
+        let Some((v6, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if v6.is_empty() || !v6.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            return false;
+        }
+        return tail.is_empty()
+            || tail
+                .strip_prefix(':')
+                .is_some_and(|p| p.parse::<u16>().is_ok_and(|n| n > 0));
+    }
+    let (host_part, port) = match entry.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (entry, None),
+    };
+    if let Some(port) = port
+        && !port.parse::<u16>().is_ok_and(|n| n > 0)
+    {
+        return false;
+    }
+    let host = host_part.strip_prefix("*.").unwrap_or(host_part);
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn production_data_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(local).join("bip"));
+        }
+        std::env::home_dir().map(|home| home.join("AppData").join("Local").join("bip"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::home_dir().map(|home| home.join("Library/Application Support/com.frixaco.bip"))
+    }
+}
+
+/// Canonical Keychain / credential service name for an extension.
+/// Production profiles use `com.frixaco.bip.ext.<owner>`, while dev/test/overridden
+/// data directories are isolated under `com.frixaco.bip.dev.<hash8>.ext.<owner>`.
+pub fn secret_service_for(data: &Path, owner: &str) -> String {
+    let canonical = data.canonicalize().unwrap_or_else(|_| data.to_path_buf());
+    let env_overridden = std::env::var_os("BIP_DATA_DIR").is_some_and(|v| !v.is_empty());
+    if !env_overridden
+        && let Some(prod) = production_data_dir()
+    {
+        let prod_canon = prod.canonicalize().unwrap_or(prod);
+        if canonical == prod_canon {
+            return format!("com.frixaco.bip.ext.{owner}");
+        }
+    }
+    let hash = bip_platform::crypto::sha256_hex(canonical.to_string_lossy().as_bytes());
+    format!("com.frixaco.bip.dev.{}.ext.{owner}", &hash[..8])
 }
 
 fn secret_call(
     platform: &impl Secrets,
+    data: &Path,
     owner: &str,
     method: &str,
     args: Value,
 ) -> Result<Value, String> {
-    let service = secret_service(owner);
+    let service = secret_service_for(data, owner);
     match method {
         "bip.secrets.get" => {
             let Key { key } = serde_json::from_value(args).map_err(|e| e.to_string())?;
@@ -472,7 +545,7 @@ pub fn call<P: Platform>(
             if !access.secrets {
                 return Err("Extension is not permitted to access Keychain secrets".into());
             }
-            secret_call(&k.platform, owner, method, args)
+            secret_call(&k.platform, &k.data, owner, method, args)
         }
         "bip.apps.list" if args.is_null() => Ok(apps(k.platform.bundles(), k.platform.running())),
         "bip.apps.frontmost" if args.is_null() => Ok(json!(k.platform.frontmost_bundle_id())),
@@ -1180,5 +1253,52 @@ mod tests {
             json!({"id": "t1", "title": "Done", "sound": "done"}),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn access_validates_net_patterns_and_exec_rejects_backslashes() {
+        let valid = Access {
+            exec: vec!["codex".into()],
+            net: vec![
+                "api.anthropic.com".into(),
+                "*.example.com".into(),
+                "localhost:4199".into(),
+                "[::1]:8080".into(),
+            ],
+            ..Access::default()
+        };
+        assert!(valid.validate().is_ok());
+        assert!(valid.allows_exec("codex"));
+        assert!(!valid.allows_exec(r"C:\Windows\codex.exe"));
+        assert!(!valid.allows_exec(r"..\codex"));
+
+        for bad_net in [
+            "",
+            "bad host",
+            "user:pass@api.example.com",
+            "https://api.example.com",
+            "api.example.com/path",
+            "api.example.com:0",
+            "api.example.com:99999",
+            "*.bad..host",
+            "*",
+            "host\nname",
+        ] {
+            let a = Access {
+                net: vec![bad_net.into()],
+                ..Access::default()
+            };
+            assert!(a.validate().is_err(), "expected invalid net: {bad_net:?}");
+        }
+
+        // Dev/test data dirs are isolated from the production Keychain service namespace.
+        let tmp_a = tempfile::tempdir().unwrap();
+        let tmp_b = tempfile::tempdir().unwrap();
+        let svc_a = secret_service_for(tmp_a.path(), "amp");
+        let svc_b = secret_service_for(tmp_b.path(), "amp");
+        assert!(svc_a.starts_with("com.frixaco.bip.dev."));
+        assert!(svc_a.ends_with(".ext.amp"));
+        assert_ne!(svc_a, svc_b);
+        assert_eq!(svc_a, secret_service_for(tmp_a.path(), "amp"));
     }
 }

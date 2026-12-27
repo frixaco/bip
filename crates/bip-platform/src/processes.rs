@@ -84,29 +84,40 @@ impl LocalStream {
     pub fn peer_closed(&mut self) -> bool {
         #[cfg(unix)]
         {
-            if self.inner.set_nonblocking(true).is_err() {
-                return true;
-            }
-            let mut buf = [0u8; 256];
-            let mut closed = false;
-            for _ in 0..64 {
-                match self.inner.read(&mut buf) {
-                    Ok(0) => {
-                        closed = true;
-                        break;
-                    }
-                    Ok(_) => continue,
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                    Err(_) => {
-                        closed = true;
-                        break;
-                    }
+            let fd = self.inner.as_raw_fd();
+            let mut byte = 0u8;
+            loop {
+                // SAFETY: `fd` is owned by `self.inner`; `byte` is a 1-byte writable buffer.
+                // MSG_PEEK never removes queued bytes from the receive buffer.
+                let rc = unsafe {
+                    libc::recv(
+                        fd,
+                        (&raw mut byte).cast(),
+                        1,
+                        libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                    )
+                };
+                if rc == 0 {
+                    return true;
                 }
+                if rc > 0 {
+                    // Unread data is buffered; check for peer hangup/error non-destructively.
+                    let mut pfd = libc::pollfd {
+                        fd,
+                        events: 0,
+                        revents: 0,
+                    };
+                    // SAFETY: single valid fd polled with 0ms timeout.
+                    let prc = unsafe { libc::poll(&mut pfd, 1, 0) };
+                    return prc > 0
+                        && (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0;
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                return err.kind() != ErrorKind::WouldBlock;
             }
-            if self.inner.set_nonblocking(false).is_err() {
-                return true;
-            }
-            closed
         }
         #[cfg(target_os = "windows")]
         {
@@ -200,10 +211,13 @@ impl Drop for SocketServer {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
         // Wake the blocking accept without a timer when the kernel is idle.
-        if UnixStream::connect(&self.path).is_ok() {
-            let _ = self.worker.take().unwrap().join();
-            let _ = fs::remove_file(&self.path);
+        let woke = UnixStream::connect(&self.path).is_ok();
+        if let Some(worker) = self.worker.take()
+            && (woke || worker.is_finished())
+        {
+            let _ = worker.join();
         }
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -260,7 +274,7 @@ fn private_stream(stream: UnixStream, timeout: u64) -> io::Result<LocalStream> {
 #[cfg(target_os = "macos")]
 impl LocalSocket for Mac {
     fn data_dir(&self) -> Result<PathBuf, String> {
-        if let Some(data) = std::env::var_os("BIP_DATA_DIR") {
+        if let Some(data) = std::env::var_os("BIP_DATA_DIR").filter(|v| !v.is_empty()) {
             return Ok(data.into());
         }
         Ok(std::env::home_dir()
@@ -506,7 +520,9 @@ fn confirm(row: &Process, force: bool) -> bool {
             &mut response,
         )
     };
-    status == 0 && response == 1
+    // CFUserNotificationDisplayAlert encodes the button in the low 2 bits
+    // (kCFUserNotificationAlternateResponse == 1).
+    status == 0 && (response & 0x3) == 1
 }
 
 fn confirmed_pid(
@@ -642,5 +658,88 @@ mod tests {
             .is_err()
         );
         assert_eq!(confirmed_pid(|| Ok(row(1)), |_| true), Ok(42));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn local_socket_enforces_private_permissions_rejects_symlinks_and_recovers_stale() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = Mac
+            .listen(dir.path(), move |mut stream| {
+                let mut buf = [0u8; 4];
+                if stream.read_exact(&mut buf).is_ok() {
+                    let _ = stream.write_all(&buf);
+                    let _ = tx.send(buf);
+                }
+            })
+            .unwrap();
+
+        let run_dir = dir.path().join("run");
+        let sock_path = run_dir.join("bip.sock");
+        assert_eq!(run_dir.symlink_metadata().unwrap().mode() & 0o777, 0o700);
+        assert_eq!(sock_path.symlink_metadata().unwrap().mode() & 0o777, 0o600);
+
+        let mut client = Mac.connect(dir.path()).unwrap();
+        client.write_all(b"ping").unwrap();
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"ping");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), *b"ping");
+
+        // Second listener on the same active socket fails with AddrInUse.
+        assert_eq!(
+            Mac.listen(dir.path(), |_| {}).err().unwrap().kind(),
+            ErrorKind::AddrInUse
+        );
+        drop(server);
+        assert!(!sock_path.exists());
+
+        // Stale socket left on disk with 0600 mode is cleaned up and replaced.
+        {
+            let stale = UnixListener::bind(&sock_path).unwrap();
+            fs::set_permissions(&sock_path, Permissions::from_mode(0o600)).unwrap();
+            drop(stale);
+        }
+        assert!(sock_path.exists());
+        let recovered = Mac.listen(dir.path(), |_| {}).unwrap();
+        drop(recovered);
+
+        // Symlink in place of socket must be rejected without unlinking.
+        let decoy = dir.path().join("decoy");
+        fs::write(&decoy, b"keep").unwrap();
+        symlink(&decoy, &sock_path).unwrap();
+        assert_eq!(
+            Mac.listen(dir.path(), |_| {}).err().unwrap().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            Mac.connect(dir.path()).err().unwrap().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read(&decoy).unwrap(), b"keep");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn peer_closed_is_non_destructive_and_detects_eof() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let mut local = LocalStream::from_unix(a);
+
+        // Open peer with no bytes queued.
+        assert!(!local.peer_closed());
+
+        // Unread bytes must not be discarded by peer_closed().
+        b.write_all(b"hello world").unwrap();
+        assert!(!local.peer_closed());
+        let mut buf = [0u8; 11];
+        local.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"hello world");
+
+        // Closing peer is detected.
+        drop(b);
+        assert!(local.peer_closed());
     }
 }

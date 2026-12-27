@@ -5,6 +5,9 @@ set -eu
 # serve it on loopback http://127.0.0.1:<port>/latest.json, and nudge a running Bip.app
 # to pick it up immediately (or the next time Bip opens).
 
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repo_root"
+
 usage() {
   cat <<'EOF'
 Usage: scripts/local-patch [OPTIONS]
@@ -24,6 +27,21 @@ To point your installed Bip.app at the local feed, add to ~/.config/bip/config.t
   mode = "ask" # or "install" for automatic quiet restart
   feed_url = "http://127.0.0.1:4199/latest.json"
 EOF
+}
+
+is_patch_server_pid() {
+  pid="$1"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  cmd=$(ps -p "$pid" -o args= 2>/dev/null || true)
+  case "$cmd" in
+    *http.server*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 port=4199
@@ -75,9 +93,13 @@ pidfile="$out/.server.pid"
 if [ "$stop_only" -eq 1 ]; then
   if [ -f "$pidfile" ]; then
     pid=$(cat "$pidfile" 2>/dev/null || true)
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    if is_patch_server_pid "$pid"; then
       kill -TERM "$pid" 2>/dev/null || true
       echo "Stopped local patch server (PID $pid)."
+    elif [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "PID $pid in $pidfile is not http.server; refusing to kill (removing stale pidfile)." >&2
+    else
+      echo "No local patch server running (removed stale pidfile)."
     fi
     rm -f "$pidfile"
   else
@@ -93,13 +115,12 @@ if [ -z "$build" ]; then
     prev_build=$(cat "$out/.build")
     build=$((prev_build + 1))
   else
-    base_build=$(plutil -extract build raw -o - nsh.json 2>/dev/null || echo 1)
+    base_build=$(python3 -c 'import json; print(json.load(open("nsh.json")).get("build", 1))' 2>/dev/null || echo 1)
     build=$((base_build + 1))
   fi
 fi
 
 # Collect existing .nshpkg files as --previous-package inputs for zstd delta patches.
-prev_args=""
 set --
 for pkg in "$out"/*.nshpkg; do
   [ -f "$pkg" ] || continue
@@ -107,7 +128,7 @@ for pkg in "$out"/*.nshpkg; do
 done
 
 base_url="http://127.0.0.1:$port"
-./scripts/release-patch \
+"$repo_root/scripts/release-patch" \
   --build "$build" \
   --base-url "$base_url" \
   --key-dir "$key_dir" \
@@ -120,7 +141,7 @@ printf '%s\n' "$build" > "$out/.build"
 need_server=1
 if [ -f "$pidfile" ]; then
   pid=$(cat "$pidfile" 2>/dev/null || true)
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+  if is_patch_server_pid "$pid"; then
     need_server=0
   else
     rm -f "$pidfile"
@@ -128,34 +149,53 @@ if [ -f "$pidfile" ]; then
 fi
 
 if [ "$need_server" -eq 1 ]; then
-  python3 -m http.server "$port" --bind 127.0.0.1 --directory "$out" >/dev/null 2>&1 &
+  srv_log="$out/.server.log"
+  python3 -m http.server "$port" --bind 127.0.0.1 --directory "$out" >"$srv_log" 2>&1 &
   srv_pid=$!
-  printf '%s\n' "$srv_pid" > "$pidfile"
   sleep 0.3
+  if ! kill -0 "$srv_pid" 2>/dev/null; then
+    echo "Failed to start local patch server on 127.0.0.1:$port:" >&2
+    cat "$srv_log" >&2 || true
+    rm -f "$pidfile"
+    exit 1
+  fi
+  printf '%s\n' "$srv_pid" > "$pidfile"
   echo "Started local patch server (PID $srv_pid) at $base_url/latest.json"
 else
   echo "Local patch server running at $base_url/latest.json"
 fi
 
 # Nudge a running Bip.app over its private Unix socket so it checks immediately.
-python3 - <<'PY' 2>/dev/null || true
-import json, os, socket
+python3 - <<'PY'
+import os, socket, sys
+
 sock_path = os.path.join(
     os.environ.get("BIP_DATA_DIR", os.path.expanduser("~/Library/Application Support/com.frixaco.bip")),
     "run", "bip.sock",
 )
-if os.path.exists(sock_path):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(2.0)
-    s.connect(sock_path)
-    f = s.makefile("rwb", buffering=0)
-    f.write(b'{"version":1}\n')
-    f.readline()
-    f.write(b'{"method":"updates.check","force":true}\n')
-    reply = f.readline().decode().strip()
-    print("Nudged running Bip:", reply)
+if not os.path.exists(sock_path):
+    print(f"No running Bip socket at {sock_path}; patch will be picked up on next open.")
+    sys.exit(0)
+try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2.0)
+        s.connect(sock_path)
+        f = s.makefile("rwb", buffering=0)
+        f.write(b'{"version":1}\n')
+        f.readline()
+        f.write(b'{"method":"updates.check","force":true}\n')
+        reply = f.readline().decode("utf-8", errors="replace").strip()
+        print("Nudged running Bip:", reply)
+except OSError as exc:
+    print(f"Warning: failed to nudge running Bip via {sock_path}: {exc}", file=sys.stderr)
 PY
 
 echo ""
 echo "Published local patch build #$build in $out:"
-ls -lh "$out"/*.nshpkg "$out"/*.patch "$out"/latest.json "$out"/latest.json.sig 2>/dev/null || true
+set --
+for artifact in "$out"/*.nshpkg "$out"/*.nshpatch "$out"/*.patch "$out"/latest.json "$out"/latest.json.sig; do
+  [ -f "$artifact" ] && set -- "$@" "$artifact"
+done
+if [ "$#" -gt 0 ]; then
+  ls -lh "$@"
+fi

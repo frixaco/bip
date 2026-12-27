@@ -10,11 +10,90 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
+
+/// Maximum compiled task programs kept in memory across revisions.
+const MAX_COMPILE_CACHE: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct CompileCacheKey {
+    pub(super) owner: String,
+    pub(super) id: String,
+    pub(super) kind: String,
+    pub(super) revision: u64,
+}
+
+static COMPILE_CACHE: Mutex<BTreeMap<CompileCacheKey, JsonValue>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn clear_compile_cache() {
+    crate::lock_mutex(&COMPILE_CACHE).clear();
+}
+
+pub(super) fn invalidate_cache_for(owner: &str) {
+    crate::lock_mutex(&COMPILE_CACHE).retain(|key, _| key.owner != owner);
+}
+
+pub(super) fn compile_cached_with(
+    owner: &str,
+    id: &str,
+    kind: &str,
+    revision: u64,
+    compile: impl FnOnce() -> Result<JsonValue, String>,
+) -> Result<JsonValue, String> {
+    let key = CompileCacheKey {
+        owner: owner.to_owned(),
+        id: id.to_owned(),
+        kind: kind.to_owned(),
+        revision,
+    };
+    if let Some(cached) = crate::lock_mutex(&COMPILE_CACHE).get(&key).cloned() {
+        return Ok(cached);
+    }
+    let compiled = compile()?;
+    let mut cache = crate::lock_mutex(&COMPILE_CACHE);
+    // Drop stale revisions for this route before inserting the new revision.
+    cache.retain(|existing, _| {
+        !(existing.owner == key.owner
+            && existing.id == key.id
+            && existing.kind == key.kind
+            && existing.revision != key.revision)
+    });
+    if cache.len() >= MAX_COMPILE_CACHE {
+        cache.clear();
+    }
+    cache.insert(key, compiled.clone());
+    Ok(compiled)
+}
+
+/// RAII guard ensuring an in-flight task slot is ALWAYS cleaned up if the
+/// invoking future is dropped or cancelled mid-flight.
+pub(super) struct InFlightGuard<F: FnOnce()> {
+    cleanup: Option<F>,
+}
+
+impl<F: FnOnce()> InFlightGuard<F> {
+    pub(super) fn new(cleanup: F) -> Self {
+        Self {
+            cleanup: Some(cleanup),
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.cleanup = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for InFlightGuard<F> {
+    fn drop(&mut self) {
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup();
+        }
+    }
+}
 
 /// Idle duration after which an inactive task/search engine is shut down (30s).
 pub(super) const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -185,7 +264,7 @@ static REAPER_ACTIVE: AtomicBool = AtomicBool::new(false);
 static REAPER_WAKE: Mutex<Option<async_channel::Sender<()>>> = Mutex::new(None);
 
 pub(super) fn wake_reaper() {
-    if let Some(tx) = REAPER_WAKE.lock().unwrap().as_ref() {
+    if let Some(tx) = crate::lock_mutex(&REAPER_WAKE).as_ref() {
         let _ = tx.try_send(());
     }
 }
@@ -256,7 +335,7 @@ fn ensure_reaper() {
         return;
     }
     let (tx, rx) = async_channel::bounded(1);
-    *REAPER_WAKE.lock().unwrap() = Some(tx);
+    *crate::lock_mutex(&REAPER_WAKE) = Some(tx);
     spawn(async move {
         struct ReaperGuard {
             released: bool,
@@ -264,7 +343,7 @@ fn ensure_reaper() {
         impl Drop for ReaperGuard {
             fn drop(&mut self) {
                 if !self.released {
-                    *REAPER_WAKE.lock().unwrap() = None;
+                    *crate::lock_mutex(&REAPER_WAKE) = None;
                     REAPER_ACTIVE.store(false, Ordering::Release);
                 }
             }
@@ -289,7 +368,7 @@ fn ensure_reaper() {
                 let _ = reap_idle_with(IDLE_TIMEOUT);
                 let empty = SLOTS.with_borrow(|slots| slots.is_empty());
                 if empty {
-                    *REAPER_WAKE.lock().unwrap() = None;
+                    *crate::lock_mutex(&REAPER_WAKE) = None;
                     REAPER_ACTIVE.store(false, Ordering::Release);
                 }
                 empty
@@ -310,24 +389,36 @@ fn ensure_reaper() {
     });
 }
 
+pub(super) fn classify_reply(
+    response: Result<Result<JsonValue, String>, async_channel::RecvError>,
+    timed_out: bool,
+    timeout: Duration,
+) -> Result<JsonValue, String> {
+    match response {
+        Ok(answer) => answer,
+        Err(_) if timed_out => Err(format!(
+            "Extension timed out after {}s",
+            timeout.as_secs().max(1)
+        )),
+        Err(_) => Err("Task superseded".into()),
+    }
+}
+
 pub(super) async fn await_reply(
     rx: async_channel::Receiver<Result<JsonValue, String>>,
     timeout: Duration,
 ) -> Result<JsonValue, String> {
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let deadline_flag = timed_out.clone();
     let deadline = rx.clone();
     let guard = spawn(async move {
         timer(timeout).await;
+        deadline_flag.store(true, Ordering::Release);
         deadline.close();
     });
     let response = rx.recv().await;
     guard.cancel();
-    match response {
-        Ok(answer) => answer,
-        Err(_) => Err(format!(
-            "Extension timed out after {}s",
-            timeout.as_secs().max(1)
-        )),
-    }
+    classify_reply(response, timed_out.load(Ordering::Acquire), timeout)
 }
 
 fn validate(search: bool, result: JsonValue) -> Result<JsonValue, String> {
@@ -358,6 +449,35 @@ fn validate(search: bool, result: JsonValue) -> Result<JsonValue, String> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+fn cleanup_abandoned_slot(route: String, owner: String, seq: u64) {
+    let cleaned_here = SLOTS
+        .try_with(|cell| {
+            if let Ok(mut slots) = cell.try_borrow_mut()
+                && slots.finish(&route, seq, true, Instant::now())
+            {
+                sync_owner_tasks(&slots, &owner);
+                return true;
+            }
+            false
+        })
+        .unwrap_or(false);
+    if !cleaned_here {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            spawn(async move {
+                let _ = run_on_main_thread(move || {
+                    SLOTS.with_borrow_mut(|slots| {
+                        if slots.finish(&route, seq, true, Instant::now()) {
+                            sync_owner_tasks(slots, &owner);
+                        }
+                    });
+                })
+                .await;
+            });
+        }));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) async fn invoke(route: String, query: String) -> Result<JsonValue, String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let (kind, path) = route.split_once(':').ok_or("Invalid task")?;
@@ -379,6 +499,14 @@ pub(super) async fn invoke(route: String, query: String) -> Result<JsonValue, St
     })
     .await
     .map_err(|e| e.to_string())??;
+
+    // Guarantee slot.in_flight is always released if this future is cancelled/dropped.
+    let guard_route = route.clone();
+    let guard_owner = owner.to_owned();
+    let mut in_flight_guard = InFlightGuard::new(move || {
+        cleanup_abandoned_slot(guard_route, guard_owner, seq);
+    });
+
     ensure_reaper();
     let result = run(&route, owner, id, kind, seq, query)
         .await
@@ -390,7 +518,7 @@ pub(super) async fn invoke(route: String, query: String) -> Result<JsonValue, St
         SLOTS.with_borrow_mut(|slots| {
             if slots.finish(&route, seq, failed, Instant::now()) {
                 sync_owner_tasks(slots, &owner_name);
-                let mut map = STATUS.lock().unwrap();
+                let mut map = crate::lock_mutex(&STATUS);
                 let entry = map.entry(owner_name).or_default();
                 entry.error = message.clone();
                 if let Some(ref msg) = message {
@@ -401,6 +529,7 @@ pub(super) async fn invoke(route: String, query: String) -> Result<JsonValue, St
     })
     .await
     .map_err(|e| e.to_string())?;
+    in_flight_guard.disarm();
     result
 }
 
@@ -419,15 +548,21 @@ async fn run(
     query: String,
 ) -> Result<JsonValue, String> {
     let timeout = timeout_for_kind(kind);
-    let (name, id, kind_owned) = (owner.to_owned(), id.to_owned(), kind.to_owned());
+    if is_session_disabled(owner) {
+        return Err("Extension unavailable".into());
+    }
+    let revision = status(owner).revision;
+    let (name, id_owned, kind_owned) = (owner.to_owned(), id.to_owned(), kind.to_owned());
     let program = crate::worker(move || {
-        let (sources, access, bundled_trusted, surface_meta) =
-            manifest::source(&manifest::root()?, &name, &id, &kind_owned)?;
-        let mut program = runtime::compile_surface(&sources, &access, &surface_meta)?;
-        program["task"] = true.into();
-        program["bundled"] = bundled_trusted.into();
-        program["revision"] = status(&name).revision.into();
-        Ok(program)
+        compile_cached_with(&name, &id_owned, &kind_owned, revision, || {
+            let (sources, access, bundled_trusted, surface_meta) =
+                manifest::source(&manifest::root()?, &name, &id_owned, &kind_owned)?;
+            let mut program = runtime::compile_surface(&sources, &access, &surface_meta)?;
+            program["task"] = true.into();
+            program["bundled"] = bundled_trusted.into();
+            program["revision"] = revision.into();
+            Ok(program)
+        })
     })
     .await?;
     let (tx, rx) = async_channel::bounded(1);
@@ -439,7 +574,7 @@ async fn run(
                 .filter(|s| s.seq == seq && !is_session_disabled(&name))
                 .ok_or("Task superseded")?;
             if slot.engine.as_ref().is_none_or(|(old, _)| old != &program) {
-                let mut surface = Surface::new_task();
+                let mut surface = Surface::new_task()?;
                 let bundled_trusted = program["bundled"].as_bool().unwrap_or(false);
                 surface.load(
                     &name,
@@ -451,7 +586,11 @@ async fn run(
                 );
                 slot.engine = Some((program, surface));
             }
-            let host = slot.engine.as_ref().unwrap().1.host();
+            let host = slot
+                .engine
+                .as_ref()
+                .and_then(|(_, s)| s.host())
+                .ok_or("Task surface unavailable")?;
             sync_owner_tasks(slots, &name);
             host.handle("bip.answer", move |mut call| {
                 let mut data = call.take_data();

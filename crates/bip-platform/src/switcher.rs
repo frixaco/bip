@@ -143,6 +143,14 @@ fn filter(pictures: bool, hide: &str) -> Option<u8> {
     }
 }
 
+fn parse_windows_json(bytes: &[u8]) -> Result<Value, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if !value.is_array() {
+        return Err("Expected JSON array of windows".into());
+    }
+    Ok(value)
+}
+
 #[cfg(target_os = "macos")]
 impl Switcher for Mac {
     fn configure_switcher(&self, enabled: bool, pictures: bool, hide: &str) -> Result<(), String> {
@@ -176,9 +184,9 @@ impl Switcher for Mac {
             if ptr.is_null() {
                 return Err("Couldn’t list windows.".into());
             }
-            let result = serde_json::from_slice(CStr::from_ptr(ptr).to_bytes());
+            let result = parse_windows_json(CStr::from_ptr(ptr).to_bytes());
             libc::free(ptr.cast());
-            result.map_err(|e| e.to_string())
+            result
         }
     }
 
@@ -219,23 +227,40 @@ mod tests {
     }
 
     #[test]
-    fn h_and_q_never_trigger_hide_or_quit_actions() {
+    fn non_switcher_keys_and_unknown_filter_modes_are_safe() {
+        const KEY_W: i32 = 13;
+        const KEY_M: i32 = 46;
         for active in [false, true] {
             for shift in [false, true] {
                 for repeating in [false, true] {
-                    assert_eq!(
-                        decide_key(active, KEY_H, shift, repeating),
-                        KeyAction::PassThrough,
-                        "H must not trigger any switcher action"
-                    );
-                    assert_eq!(
-                        decide_key(active, KEY_Q, shift, repeating),
-                        KeyAction::PassThrough,
-                        "Q must not trigger any switcher action"
-                    );
+                    for key in [KEY_H, KEY_Q, KEY_W, KEY_M] {
+                        assert_eq!(
+                            decide_key(active, key, shift, repeating),
+                            KeyAction::PassThrough,
+                            "key {key} must not trigger any switcher action"
+                        );
+                    }
                 }
             }
         }
+        assert_eq!(filter(false, "unknown"), Some(2));
+        assert_eq!(filter(true, ""), Some(2));
+    }
+
+    #[test]
+    fn windows_json_parsing_validates_payload_shape() {
+        let parsed = parse_windows_json(
+            br#"[{"id":42,"pid":100,"title":"Notes","minimized":false,"hidden":false,"app":"Notes","bundle":"com.apple.Notes"}]"#,
+        )
+        .unwrap();
+        let rows = parsed.as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], 42);
+        assert_eq!(rows[0]["bundle"], "com.apple.Notes");
+
+        assert_eq!(parse_windows_json(b"[]").unwrap(), serde_json::json!([]));
+        assert!(parse_windows_json(b"{\"id\":1}").is_err());
+        assert!(parse_windows_json(b"not-json").is_err());
     }
 
     #[test]
@@ -508,17 +533,5 @@ mod tests {
         assert_eq!(sel, 0);
         sel = next_selection(count, sel, true, true);
         assert_eq!(sel, 0);
-    }
-
-    #[test]
-    fn non_switcher_chords_and_unknown_filter_modes_are_safe() {
-        const KEY_W: i32 = 13;
-        const KEY_M: i32 = 46;
-        for key in [KEY_H, KEY_Q, KEY_W, KEY_M] {
-            assert_eq!(decide_key(false, key, false, false), KeyAction::PassThrough);
-            assert_eq!(decide_key(true, key, false, false), KeyAction::PassThrough);
-        }
-        assert_eq!(filter(false, "unknown"), Some(2));
-        assert_eq!(filter(true, ""), Some(2));
     }
 }

@@ -16,6 +16,17 @@ private typealias InitialSelector = @convention(c) (Int32, Int32, Bool) -> Int32
 private typealias SelectionStepper = @convention(c) (Int32, Int32, Bool, Bool) -> Int32
 private var current: AppSwitcher?
 
+/// Matches `switcher::KeyAction` in Rust (`crates/bip-platform/src/switcher.rs`).
+private enum KeyAction: UInt8 {
+    case passThrough = 0
+    case beginForward = 1
+    case beginBackward = 2
+    case selectNext = 3
+    case selectPrev = 4
+    case commit = 5
+    case cancel = 6
+}
+
 @_cdecl("bip_switcher")
 func configureSwitcher(_ enabled: Bool, _ pictures: Bool, _ filter: UInt8,
                        _ trusted: @escaping @convention(c) () -> Bool,
@@ -122,10 +133,9 @@ private final class AppSwitcher {
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
             let secureInput = IsSecureEventInputEnabled()
+            // Never forcibly re-enable a tap disabled by user input; only
+            // .tapDisabledByTimeout is re-enabled directly in handle().
             if !self.apps.isEmpty && (secureInput || !self.available) { self.cancel() }
-            if !self.listening && !secureInput && self.available, let port = self.port {
-                CGEvent.tapEnable(tap: port, enable: true)
-            }
         }
         RunLoop.main.add(timer, forMode: .common)
         monitor = timer
@@ -298,38 +308,40 @@ private final class AppSwitcher {
             : [.maskAlternate, .maskControl, .maskSecondaryFn]
         guard flags.contains(.maskCommand), flags.intersection(forbidden).isEmpty else { return false }
 
-        switch decide(!apps.isEmpty, Int32(key), flags.contains(.maskShift), repeating) {
-        case 1:
+        let action = KeyAction(rawValue: decide(!apps.isEmpty, Int32(key), flags.contains(.maskShift), repeating))
+            ?? .passThrough
+        switch action {
+        case .beginForward:
             guard begin(backwards: false) else { return false }
             swallowed.insert(key)
             scheduleDraw()
             return true
-        case 2:
+        case .beginBackward:
             guard begin(backwards: true) else { return false }
             swallowed.insert(key)
             scheduleDraw()
             return true
-        case 3:
+        case .selectNext:
             guard !apps.isEmpty else { return false }
             selection = Int(step(Int32(apps.count), Int32(selection), false, repeating))
             swallowed.insert(key)
             scheduleDraw()
             return true
-        case 4:
+        case .selectPrev:
             guard !apps.isEmpty else { return false }
             selection = Int(step(Int32(apps.count), Int32(selection), true, repeating))
             swallowed.insert(key)
             scheduleDraw()
             return true
-        case 5:
+        case .commit:
             commit(selection)
             swallowed.insert(key)
             return true
-        case 6:
+        case .cancel:
             cancel()
             swallowed.insert(key)
             return true
-        default:
+        case .passThrough:
             // While the switcher overlay is open, swallow unrecognized ⌘+<key> chords
             // (including H/Q from muscle memory) so they never leak to and quit/hide the frontmost app.
             if !apps.isEmpty {

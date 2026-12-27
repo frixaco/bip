@@ -64,7 +64,11 @@ mod mac {
         ffi::c_void,
         path::{Path, PathBuf},
         ptr::NonNull,
-        sync::{Arc, OnceLock, RwLock, mpsc},
+        sync::{
+            Arc, OnceLock, RwLock,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
         time::{Duration, Instant},
     };
 
@@ -403,9 +407,9 @@ fn chord(text: &str) -> Result<HotKey, &'static str> {
     Ok(key)
 }
 
-fn parse_bindings(
-    bindings: BTreeMap<String, String>,
-) -> (BTreeMap<u32, (HotKey, String, String)>, Vec<String>) {
+type ParsedBindings = BTreeMap<u32, (HotKey, String, String)>;
+
+fn parse_bindings(bindings: BTreeMap<String, String>) -> (ParsedBindings, Vec<String>) {
     let mut wanted = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut errors = Vec::new();
@@ -471,6 +475,7 @@ fn apply_bindings(
 // Text Input Sources is main-thread-only. Publish a character map so that searching on
 // the engine thread never calls Carbon or reads a keyboard event.
 static LAYOUTS: RwLock<Option<HashMap<char, char>>> = RwLock::new(None);
+static LAYOUT_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn translate(text: &str, map: &HashMap<char, char>) -> Option<String> {
     if map.is_empty() {
@@ -503,14 +508,25 @@ fn add_layout(
 
 fn refresh_layouts() {
     if let Some(main) = MainThreadMarker::new() {
-        let map = layout_map(main);
-        *LAYOUTS.write().unwrap() = map;
-    } else {
+        LAYOUT_REFRESH_PENDING.store(false, Ordering::Release);
+        let map = layout_map(main).unwrap_or_default();
+        *LAYOUTS.write().unwrap() = Some(map);
+    } else if LAYOUT_REFRESH_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
         // SAFETY: the block captures nothing, and mainQueue runs it on the main thread.
         unsafe {
             NSOperationQueue::mainQueue().addOperationWithBlock(&RcBlock::new(refresh_layouts))
         };
     }
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFGetTypeID(cf: *const c_void) -> usize;
+    fn CFDataGetTypeID() -> usize;
+    fn CFDataGetLength(data: *const c_void) -> isize;
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -554,9 +570,10 @@ fn layout_map(_main: MainThreadMarker) -> Option<HashMap<char, char>> {
         let us = Retained::from_raw(TISCreateInputSourceList(&*filter, 1))?;
         let enabled = Retained::from_raw(TISCreateInputSourceList(std::ptr::null(), 0))?;
         let keyboard = u32::from(LMGetKbdType());
+        let data_type = CFDataGetTypeID();
         let layout = |source| {
             let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
-            (!data.is_null())
+            (!data.is_null() && CFGetTypeID(data) == data_type && CFDataGetLength(data) > 0)
                 .then(|| CFDataGetBytePtr(data))
                 .filter(|p| !p.is_null())
         };

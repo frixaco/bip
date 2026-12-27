@@ -35,7 +35,6 @@ unsafe extern "C" {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    fn CGGetOnlineDisplayList(max: u32, ids: *mut u32, count: &mut u32) -> i32;
     fn CGDisplayIsBuiltin(id: u32) -> u32;
     fn CGSessionCopyCurrentDictionary() -> Ref;
 }
@@ -143,19 +142,12 @@ fn lid_closed() -> Result<bool, String> {
 }
 
 fn external() -> Result<bool, String> {
-    let mut ids = [0; 32];
-    let mut count = 0;
-    // SAFETY: bounded array; online includes displays mirroring another one.
-    unsafe {
-        if CGGetOnlineDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) != 0
-            || count as usize > ids.len()
-        {
-            return Err("Could not read online displays".into());
-        }
-        Ok(ids[..count as usize]
-            .iter()
-            .any(|&id| id != 0 && CGDisplayIsBuiltin(id) == 0))
-    }
+    let ids = crate::macos::online_displays()
+        .map_err(|_| "Could not read online displays".to_owned())?;
+    // SAFETY: `ids` contains valid online CGDirectDisplayIDs.
+    Ok(ids
+        .into_iter()
+        .any(|id| id != 0 && unsafe { CGDisplayIsBuiltin(id) } == 0))
 }
 
 fn locked() -> Result<bool, String> {
@@ -173,11 +165,16 @@ fn locked() -> Result<bool, String> {
         || flag(ns_string!("kCGSSessionOnConsoleKey")) == Some(false))
 }
 
-#[test]
-fn battery_capacity_handles_percent_and_charge_units() {
-    assert_eq!(percentage(Some(20), Some(100)), Some(20));
-    assert_eq!(percentage(Some(1050), Some(5000)), Some(21));
-    assert_eq!(percentage(Some(0), Some(5000)), Some(0));
-    assert_eq!(percentage(Some(50), Some(0)), None);
-    assert_eq!(percentage(None, Some(100)), None);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn battery_capacity_handles_percent_and_charge_units() {
+        assert_eq!(percentage(Some(20), Some(100)), Some(20));
+        assert_eq!(percentage(Some(1050), Some(5000)), Some(21));
+        assert_eq!(percentage(Some(0), Some(5000)), Some(0));
+        assert_eq!(percentage(Some(50), Some(0)), None);
+        assert_eq!(percentage(None, Some(100)), None);
+    }
 }

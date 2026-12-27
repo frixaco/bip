@@ -34,7 +34,7 @@ mod mac {
     use crate::{Mac, island::IslandDisplay, processes::LocalSocket};
     use block2::{Block, RcBlock};
     use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-    use objc2_foundation::{NSBundle, NSError, NSString, ns_string};
+    use objc2_foundation::{NSBundle, NSError, NSOperationQueue, NSString, ns_string};
     use std::{
         env,
         ffi::{CString, c_char, c_void},
@@ -90,8 +90,11 @@ fn service() -> Option<Retained<AnyObject>> {
                 .bundleIdentifier()
                 .is_some_and(|id| id.to_string() == ID)
             && bundle.executablePath().is_some_and(|exe| {
+                let expected = PathBuf::from(exe.to_string());
+                let expected = fs::canonicalize(&expected).unwrap_or(expected);
                 env::current_exe()
-                    .is_ok_and(|current| current == std::path::Path::new(&exe.to_string()))
+                    .map(|p| fs::canonicalize(&p).unwrap_or(p))
+                    .is_ok_and(|current| current == expected)
             })
             && path
                 .join("Contents/Library/LaunchAgents")
@@ -211,6 +214,21 @@ fn watch(waiting: &mut Option<i32>, enabled: bool) -> Result<(), String> {
                 || Mac.login_status(),
                 || kickstart().is_ok_and(same_package),
             ) {
+                drop(waiting);
+                Mac.expect_exit(true);
+                // Request orderly AppKit teardown on the main thread first; fall back
+                // to process::exit(0) after a brief grace window if no run loop is active.
+                unsafe {
+                    NSOperationQueue::mainQueue().addOperationWithBlock(&RcBlock::new(|| {
+                        let app: Option<Retained<AnyObject>> =
+                            msg_send![class!(NSApplication), sharedApplication];
+                        if let Some(app) = app {
+                            let _: () = msg_send![&*app, terminate: ptr::null::<AnyObject>()];
+                        }
+                        process::exit(0);
+                    }));
+                }
+                thread::sleep(Duration::from_millis(500));
                 process::exit(0);
             }
         });
@@ -476,15 +494,14 @@ mod tests {
             assert!(reserve(Path::new(&dir), || false).unwrap().is_none());
             return;
         }
-        let dir = env::temp_dir().join(format!("bip-login-{}", process::id()));
-        fs::create_dir(&dir).unwrap();
-        let mut owner = reserve(&dir, || panic!()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = reserve(dir.path(), || panic!()).unwrap();
         let child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "login::tests::exclusive_until_owner_exits"])
-            .env(CHILD, &dir)
+            .args(["--exact", "login::mac::tests::exclusive_until_owner_exits"])
+            .env(CHILD, dir.path())
             .output()
             .unwrap();
-        let next = reserve(&dir, || {
+        let next = reserve(dir.path(), || {
             assert!(owner.take().is_some());
             true
         })
@@ -492,9 +509,13 @@ mod tests {
         assert!(next.is_some());
         assert!(owner.is_none());
         drop(next);
-        fs::remove_file(dir.join("launch.lock")).unwrap();
-        fs::remove_dir(dir).unwrap();
         assert!(child.status.success(), "{child:?}");
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            stdout.contains("1 passed"),
+            "expected child test to execute: stdout={stdout:?}, stderr={:?}",
+            String::from_utf8_lossy(&child.stderr)
+        );
     }
 }
 }

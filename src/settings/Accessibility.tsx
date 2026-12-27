@@ -1,12 +1,12 @@
 import { Text, View, cleanup, signal } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
-import { message } from "../state/profile";
+import { capabilities, message } from "../state/profile";
 import { Chip, Control } from "../ui/Controls";
 import { Icon } from "../ui/Icons";
 import { cardSurface } from "../ui/tokens";
 
-export function Accessibility(p: { id: string; onGrant?: () => Promise<void> }) {
+export function Accessibility(p: { id: string; onGrant?: () => Promise<unknown> }) {
   const win = currentWindow();
   const granted = signal(false);
   let deadline = 0;
@@ -51,7 +51,7 @@ export function Accessibility(p: { id: string; onGrant?: () => Promise<void> }) 
           <Text class="text-[11px] text-muted-foreground">
             {granted()
               ? "Bip can control the entire Mac."
-              : "In System Settings, click + and search This Mac for Bip. Double-click the app icon, then choose Override System Protections."}
+              : `In ${capabilities().settingsAppName}, click + and search This Mac for Bip. Double-click the app icon, then choose Override System Protections.`}
           </Text>
         </View>
         <If
@@ -63,7 +63,7 @@ export function Accessibility(p: { id: string; onGrant?: () => Promise<void> }) 
       </View>
       <If when={!granted()}>
         <View class="flex-row justify-end">
-          <Control id="reveal-bip" label="Show Bip in Finder" press={() => Bip.provider("reveal-bip").catch(fail)} />
+          <Control id="reveal-bip" label={`Show Bip in ${capabilities().fileManagerName}`} press={() => Bip.provider("reveal-bip").catch(fail)} />
         </View>
       </If>
     </View>

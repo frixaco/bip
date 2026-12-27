@@ -17,13 +17,13 @@ pub struct HeadphoneStatus {
 }
 
 pub struct Headphones {
+    audio: Arc<dyn HeadphoneAudio>,
+    path: PathBuf,
     state: Arc<Mutex<State>>,
     notify: Arc<dyn Fn() + Send + Sync>,
 }
 
 struct State {
-    audio: Box<dyn HeadphoneAudio>,
-    path: PathBuf,
     listener: Option<Box<dyn Send>>,
     generation: u64,
     warning: Option<String>,
@@ -36,9 +36,9 @@ impl Headphones {
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         Self {
+            audio: Arc::new(audio),
+            path: data.join("speaker-restore.json"),
             state: Arc::new(Mutex::new(State {
-                audio: Box::new(audio),
-                path: data.join("speaker-restore.json"),
                 listener: None,
                 generation: 0,
                 warning: None,
@@ -48,17 +48,35 @@ impl Headphones {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>, String> {
-        self.state
-            .lock()
-            .map_err(|_| "Headphone protection unavailable".into())
+        Ok(self.state.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn status(&self) -> Result<HeadphoneStatus, String> {
-        let state = self.lock()?;
+        let (enabled, warning) = {
+            let state = self.lock()?;
+            (state.listener.is_some(), state.warning.clone())
+        };
+        let pending = match self.path.try_exists() {
+            Ok(true) => {
+                // Quarantine corrupt restore records instead of permanently wedging pending=true.
+                match fs::read(&self.path) {
+                    Ok(bytes) if serde_json::from_slice::<(String, u32, bool)>(&bytes).is_ok() => {
+                        true
+                    }
+                    Ok(_) => {
+                        let _ = fs::remove_file(&self.path);
+                        false
+                    }
+                    Err(_) => true,
+                }
+            }
+            Ok(false) => false,
+            Err(e) => return Err(e.to_string()),
+        };
         Ok(HeadphoneStatus {
-            enabled: state.listener.is_some(),
-            pending: state.path.try_exists().map_err(|e| e.to_string())?,
-            warning: state.warning.clone(),
+            enabled,
+            pending,
+            warning,
         })
     }
 
@@ -74,30 +92,42 @@ impl Headphones {
             return Ok(());
         }
         let (tx, rx) = mpsc::sync_channel(1);
-        let listener = state.audio.listen(tx)?;
-        let mut headphones = state.audio.endpoint()? == Endpoint::Headphones;
+        let listener = self.audio.listen(tx)?;
+        let mut headphones = self.audio.endpoint()? == Endpoint::Headphones;
         let weak = Arc::downgrade(&self.state);
+        let audio = self.audio.clone();
+        let path = self.path.clone();
         let notify = self.notify.clone();
         thread::Builder::new()
             .name("headphones".into())
             .spawn(move || {
                 while rx.recv().is_ok() {
                     let Some(shared) = weak.upgrade() else { break };
-                    let Ok(mut state) = shared.lock() else { break };
-                    if state.generation != generation {
-                        break;
-                    }
-                    // An unreadable or ambiguous route breaks the transition chain.
-                    let previous = std::mem::take(&mut headphones);
-                    match state.audio.endpoint() {
-                        Ok(Endpoint::Headphones) => headphones = true,
-                        Ok(Endpoint::Speakers(s)) if previous => {
-                            state.warning = state.disconnect(s).err()
+                    {
+                        let state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.generation != generation {
+                            break;
                         }
-                        Err(e) => state.warning = Some(e),
-                        _ => {}
                     }
-                    drop(state);
+                    // Perform slow endpoint/mute/pause/confirm_quiet I/O without holding `state`.
+                    let previous = std::mem::take(&mut headphones);
+                    let warning = match audio.endpoint() {
+                        Ok(Endpoint::Headphones) => {
+                            headphones = true;
+                            None
+                        }
+                        Ok(Endpoint::Speakers(s)) if previous => {
+                            disconnect(&*audio, &path, s).err()
+                        }
+                        Err(e) => Some(e),
+                        _ => None,
+                    };
+                    if let Some(warning) = warning {
+                        let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.generation == generation {
+                            state.warning = Some(warning);
+                        }
+                    }
                     notify();
                 }
             })
@@ -108,13 +138,19 @@ impl Headphones {
 
     /// Only call from the owner's Unmute/Restore action, never on startup.
     pub fn restore(&self) -> Result<(), String> {
-        let mut state = self.lock()?;
-        let file = File::open(&state.path).map_err(|e| e.to_string())?;
+        let file = File::open(&self.path).map_err(|e| e.to_string())?;
         file.try_lock().map_err(|e| e.to_string())?;
-        let (uid, bits, muted): (String, u32, bool) =
-            serde_json::from_reader(&file).map_err(|e| e.to_string())?;
+        let (uid, bits, muted): (String, u32, bool) = match serde_json::from_reader(&file) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                drop(file);
+                let _ = fs::remove_file(&self.path);
+                self.lock()?.warning = None;
+                return Ok(());
+            }
+        };
         let volume = f32::from_bits(bits);
-        let Endpoint::Speakers(now) = state.audio.endpoint()? else {
+        let Endpoint::Speakers(now) = self.audio.endpoint()? else {
             return Err("Select the original speakers to restore them".into());
         };
         if uid != now.uid || muted || !(0.0..=1.0).contains(&volume) {
@@ -122,7 +158,7 @@ impl Headphones {
         }
         // Do not overwrite a manual unmute or a new volume chosen by the owner.
         if now.muted {
-            state.audio.set_speaker_mute(
+            self.audio.set_speaker_mute(
                 &Speakers {
                     uid,
                     volume,
@@ -131,36 +167,45 @@ impl Headphones {
                 false,
             )?;
         }
-        fs::remove_file(&state.path).map_err(|e| e.to_string())?;
-        state.warning = None;
+        drop(file);
+        fs::remove_file(&self.path).map_err(|e| e.to_string())?;
+        self.lock()?.warning = None;
         Ok(())
     }
 }
 
-impl State {
-    fn disconnect(&self, mut speakers: Speakers) -> Result<(), String> {
-        if speakers.muted {
-            return self.audio.pause();
-        }
-        // Exclusive creation makes a previous crash a hard stop. Keep the lock
-        // across pause and readback so a second process cannot recover mid-mute.
-        let file = crate::store::create_private_new(&self.path)
-            .map_err(|e| format!("Cannot save speaker state: {e}"))?;
-        file.try_lock().map_err(|e| e.to_string())?;
-        serde_json::to_writer(
-            &file,
-            &(&speakers.uid, speakers.volume.to_bits(), speakers.muted),
-        )
-        .map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-
-        self.audio.set_speaker_mute(&speakers, true)?;
-        speakers.muted = true;
-        self.audio.pause()?;
-        self.audio.confirm_quiet()?;
-        self.audio.set_speaker_mute(&speakers, false)?;
-        fs::remove_file(&self.path).map_err(|e| e.to_string())
+fn disconnect(audio: &dyn HeadphoneAudio, path: &Path, mut speakers: Speakers) -> Result<(), String> {
+    if speakers.muted {
+        return audio.pause();
     }
+    // Exclusive creation makes a previous crash a hard stop. Keep the lock
+    // across pause and readback so a second process cannot recover mid-mute.
+    let file = crate::store::create_private_new(path)
+        .map_err(|e| format!("Cannot save speaker state: {e}"))?;
+    file.try_lock().map_err(|e| e.to_string())?;
+    let write_res = serde_json::to_writer(
+        &file,
+        &(&speakers.uid, speakers.volume.to_bits(), speakers.muted),
+    )
+    .and_then(|()| file.sync_all().map_err(serde_json::Error::io));
+    if let Err(e) = write_res {
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e.to_string());
+    }
+
+    if let Err(e) = audio.set_speaker_mute(&speakers, true) {
+        // Never orphan `speaker-restore.json` if the mute call itself failed.
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    speakers.muted = true;
+    audio.pause()?;
+    audio.confirm_quiet()?;
+    audio.set_speaker_mute(&speakers, false)?;
+    drop(file);
+    fs::remove_file(path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -306,5 +351,16 @@ mod tests {
         fake.switch(speakers(false), &rx);
         assert!(guard.status().unwrap().warning.is_some());
         assert!(fake.0.lock().unwrap().log.is_empty());
+    }
+
+    #[test]
+    fn corrupt_restore_file_recovers_cleanly_without_wedging() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("speaker-restore.json");
+        fs::write(&path, b"{not valid json").unwrap();
+        let fake = Fake::new(true);
+        let guard = Headphones::new(fake, dir.path(), || {});
+        assert!(!guard.status().unwrap().pending);
+        assert!(!path.exists());
     }
 }

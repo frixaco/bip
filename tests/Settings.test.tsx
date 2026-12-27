@@ -1,5 +1,7 @@
 import { expect, open, test } from "nsh/test";
-import { formatChordParts, keyEventToChord, normalizeChord } from "../src/settings/Bindings";
+import { encodeFileQuicklink, formatChordParts, keyEventToChord, normalizeChord } from "../src/settings/Bindings";
+import { parseUnplugDelaySeconds } from "../src/settings/KeepAwake";
+import { formatShortcutHint } from "../src/ui/Controls";
 import { suppressConflictingActions } from "../src/state/hotkeys";
 import { actions } from "../src/state/commands";
 import { profile, type GuestExtension } from "../src/state/profile";
@@ -107,7 +109,7 @@ test("chord helpers normalize, format keycaps, and convert hardware key events c
   expect(keyEventToChord({ ...baseEvent, key: "F13", code: "F13" })).toEqual({ chord: "f13" });
 });
 
-test("V5 Settings shell shows monochrome sidebar, gear tooltips without inline TOML pills, and clean Keep Awake session header", async () => {
+test("Settings shell shows monochrome sidebar, gear tooltips without inline TOML pills, and clean Keep Awake session header", async () => {
   let powerState: {
     active: boolean;
     paused: boolean;
@@ -221,6 +223,7 @@ test("interactive chord recorder captures shortcuts, cancels on Escape without c
 
   const app = await open("../App.tsx", {
     platform: "macos",
+    host: {},
     modules: {
       "bip-native": {
         "Bip.start": state(),
@@ -294,7 +297,7 @@ test("interactive chord recorder captures shortcuts, cancels on Escape without c
   // Clear button resets an unsaved recorded chord cleanly.
   await app.press("id:record-shortcut");
   await app.waitFor("id:record-shortcut-capture");
-  await app.keyboard.press("alt+1");
+  await app.host.send("hotkey-captured", "alt+1");
   await app.waitFor("id:record-shortcut-clear");
   await app.press("id:record-shortcut-clear");
   await app.waitUntil(() => !app.shows("id:record-shortcut-clear"));
@@ -307,7 +310,7 @@ test("interactive chord recorder captures shortcuts, cancels on Escape without c
   await app.type("id:command-body", 'open -a "Helium" --args --remote-debugging-port=9222');
   await app.press("id:command-hotkey");
   await app.waitFor("id:command-hotkey-capture");
-  await app.keyboard.press("alt+2");
+  await app.host.send("hotkey-captured", "alt+2");
   await app.type("id:command-alias", "hmcp");
   await app.press("id:command-save");
 
@@ -335,6 +338,7 @@ test("first-run toggle-hotkey onboarding opens Keyboard Shortcuts and binds ⌘S
 
   const app = await open("../App.tsx", {
     platform: "macos",
+    host: {},
     modules: {
       "bip-native": {
         "Bip.start": state(),
@@ -498,6 +502,7 @@ test("Surfaces unified island tiles/indicators, Widgets extension list, and Mixe
 
   const app = await open("../App.tsx", {
     platform: "macos",
+    host: {},
     modules: {
       "bip-native": {
         "Bip.start": state(),
@@ -637,6 +642,7 @@ test("Settings Extensions tab shows version, running/idle status, update, delete
 
   const app = await open("../App.tsx", {
     platform: "macos",
+    host: {},
     modules: {
       "bip-native": {
         "Bip.start": { values: { hotkeys: { "cmd+space": "bip.toggle" } }, sources: {}, bindings: [] },
@@ -736,6 +742,7 @@ test("Settings search filters and navigates panes, persists updates.mode, resets
 
   const app = await open("../App.tsx", {
     platform: "macos",
+    host: {},
     modules: {
       "bip-native": {
         "Bip.start": state(),
@@ -923,4 +930,54 @@ test("Windows capabilities hide macOS-only panes and adapt shortcuts, labels, an
   await app.waitFor("id:power-session-heading");
   expect(app.shows("id:power-setup")).toBe(false);
   expect(app.shows("id:power-stop_when_hot")).toBe(false);
+});
+
+test("KeepAwake unplug_delay parser, Windows shortcut hints, and Windows file:// Quicklink encoding handle edge cases", () => {
+  // KeepAwake duration parsing: "2m" -> 120s (not 2s), "" / invalid -> 0s (not NaN)
+  expect(parseUnplugDelaySeconds("2m")).toBe(120);
+  expect(parseUnplugDelaySeconds("15s")).toBe(15);
+  expect(parseUnplugDelaySeconds("1h")).toBe(3600);
+  expect(parseUnplugDelaySeconds("")).toBe(0);
+  expect(parseUnplugDelaySeconds(undefined)).toBe(0);
+  expect(parseUnplugDelaySeconds("bogus")).toBe(0);
+
+  // Quicklinks RFC 8089 file:// URI encoding for POSIX, Windows drive, and Windows UNC paths
+  expect(encodeFileQuicklink("/Users/me/My Notes.md")).toBe("file:///Users/me/My%20Notes.md");
+  expect(encodeFileQuicklink("C:\\Users\\My Docs\\note #1.txt")).toBe("file:///C:/Users/My%20Docs/note%20%231.txt");
+  expect(encodeFileQuicklink("D:/Work/Specs")).toBe("file:///D:/Work/Specs");
+  expect(encodeFileQuicklink("\\\\fileserver\\shared\\my doc.pdf")).toBe("file://fileserver/shared/my%20doc.pdf");
+
+  // Windows shortcut hint formatting never produces "Ctrl+Ctrl+↵" and maps Return -> Enter
+  const prev = profile();
+  try {
+    profile.set({
+      files: false,
+      sites: {},
+      currency: "USD",
+      bindings: [],
+      sources: {},
+      values: {},
+      capabilities: { modifierStyle: "windows" },
+    });
+    expect(formatShortcutHint("⌃⌘↵")).toBe("Ctrl+Alt+↵");
+    expect(formatShortcutHint("⌘Return")).toBe("Ctrl+Enter");
+    expect(formatShortcutHint("⌘↵")).toBe("Ctrl+↵");
+    expect(formatShortcutHint("⇧⌘C")).toBe("Shift+Ctrl+C");
+    expect(formatShortcutHint("⌥↵")).toBe("Alt+↵");
+    expect(formatShortcutHint("⌃X")).toBe("Ctrl+X");
+
+    profile.set({
+      files: false,
+      sites: {},
+      currency: "USD",
+      bindings: [],
+      sources: {},
+      values: {},
+      capabilities: { modifierStyle: "mac" },
+    });
+    expect(formatShortcutHint("⌃⌘↵")).toBe("⌃⌘↵");
+    expect(formatShortcutHint("⌘Return")).toBe("⌘Return");
+  } finally {
+    profile.set(prev);
+  }
 });

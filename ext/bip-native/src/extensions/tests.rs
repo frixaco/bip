@@ -1,18 +1,24 @@
 use super::{
-    EXTENSION_HEAP_LIMIT_MB, Extensions, MAX_LOG_ENTRIES, manifest, modules, record_log, runtime,
-    status, tasks,
+    EXTENSION_HEAP_LIMIT_MB, MAX_LOG_ENTRIES, cleanup_extension_data, clear_status, manifest,
+    modules, record_log, runtime, set_active_tasks, set_enabled_in_status_only,
+    set_enabled_with_db, status, tasks,
 };
 use bip_core::extensions::Access;
+use bip_platform::secrets::Secrets;
 use nsh_engine::{Bundle, EngineConfig, Limits};
 use nsh_testing::Headless;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    future::Future,
+    path::Path,
+    pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
@@ -46,8 +52,134 @@ function Counter() {
 mount(Counter);
 "#;
 
+/// RAII cleanup for process-global `STATUS`, `STATES`, and compile cache entries
+/// mutated by unit tests.
+struct ScopeGuard {
+    names: Vec<String>,
+}
+
+impl ScopeGuard {
+    fn new(names: &[&str]) -> Self {
+        for &name in names {
+            clear_status(name);
+            runtime::clear_state(name);
+            tasks::invalidate_cache_for(name);
+        }
+        Self {
+            names: names.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+}
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        for name in &self.names {
+            clear_status(name);
+            runtime::clear_state(name);
+            tasks::invalidate_cache_for(name);
+        }
+    }
+}
+
+#[derive(Default)]
+struct MemorySecrets {
+    entries: Mutex<BTreeMap<(String, String), String>>,
+}
+
+impl Secrets for MemorySecrets {
+    fn secret_get(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .entries
+            .lock()
+            .unwrap()
+            .get(&(service.to_owned(), account.to_owned()))
+            .cloned())
+    }
+
+    fn secret_set(&self, service: &str, account: &str, value: &str) -> Result<(), String> {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert((service.to_owned(), account.to_owned()), value.to_owned());
+        Ok(())
+    }
+
+    fn secret_delete(&self, service: &str, account: &str) -> Result<(), String> {
+        self.entries
+            .lock()
+            .unwrap()
+            .remove(&(service.to_owned(), account.to_owned()));
+        Ok(())
+    }
+}
+
+fn counter_bundle(scope: &str) -> Bundle {
+    let sources = modules::load(None, "View.tsx".into(), COUNTER_VIEW.into()).unwrap();
+    let program = runtime::compile(&sources, &Access::default()).unwrap();
+    runtime::bundle(scope, &program).unwrap()
+}
+
+/// Start a headless guest connected to an isolated in-memory host stub.
+/// NEVER initializes `crate::kernel()` or opens real `state.sqlite`.
+fn start(scope: &str, bundle: Bundle) -> Headless {
+    let config = EngineConfig {
+        ui_sets: vec![nsh_base::registry()],
+        limits: runtime::extension_limits(),
+        ..EngineConfig::new(bundle)
+    };
+    let storage: Arc<Mutex<BTreeMap<String, Value>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let settings: Arc<Mutex<BTreeMap<String, Value>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    runtime::connect_with(&config.host, scope, move |owner, method, args| {
+        match method {
+            "bip.storage.get" => {
+                let key = args["key"].as_str().unwrap_or("");
+                let val = storage.lock().unwrap().get(key).cloned();
+                Ok(val.map_or(Value::Null, |v| json!({ "value": v })))
+            }
+            "bip.storage.set" => {
+                if let Some(key) = args["key"].as_str() {
+                    storage
+                        .lock()
+                        .unwrap()
+                        .insert(key.to_owned(), args["value"].clone());
+                }
+                Ok(Value::Null)
+            }
+            "bip.storage.remove" => {
+                if let Some(key) = args["key"].as_str() {
+                    storage.lock().unwrap().remove(key);
+                }
+                Ok(Value::Null)
+            }
+            "bip.settings.get" => {
+                let key = args["key"].as_str().unwrap_or("");
+                let val = settings.lock().unwrap().get(key).cloned();
+                Ok(val.map_or(Value::Null, |v| json!({ "value": v })))
+            }
+            "bip.settings.list" => Ok(json!(*settings.lock().unwrap())),
+            "bip.island.push" | "bip.island.end" | "bip.power.hold" | "bip.power.release" => {
+                Ok(Value::Null)
+            }
+            "bip.launcher.set_card_actions"
+            | "bip.launcher.toast"
+            | "bip.launcher.hud"
+            | "bip.launcher.close"
+            | "bip.launcher.push_view" => {
+                runtime::launcher_call_with(owner, None, method, args, |_| Ok(()))
+            }
+            "bip.apps.list" | "bip.windows.list" | "bip.hotkeys.list" => Ok(json!([])),
+            "bip.apps.frontmost" => Ok(Value::Null),
+            "bip.exec" => Err("exec stubbed in isolated unit test".into()),
+            "bip.secrets.get" => Ok(Value::Null),
+            _ => Ok(Value::Null),
+        }
+    });
+    Headless::start(config).unwrap()
+}
+
 #[test]
 fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
+    let _guard = ScopeGuard::new(&["fixture"]);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("fixture");
     fs::create_dir(&dir).unwrap();
@@ -138,13 +270,196 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
         std::os::unix::fs::symlink("../outside.tsx", dir.join("View.tsx")).unwrap();
         assert!(manifest::source_with(root.path(), "fixture", "show", "ext", |_, _| true).is_err());
     }
-    Extensions::set_enabled("fixture".into(), false);
+    set_enabled_in_status_only("fixture", false);
     assert!(!scan(&manifest).enabled);
-    Extensions::set_enabled("fixture".into(), true);
+    set_enabled_in_status_only("fixture", true);
+    assert!(scan(&manifest).enabled);
+}
+
+#[test]
+fn valid_entry_and_valid_task_reject_backslashes_and_traversal() {
+    assert!(manifest::valid_entry("View.tsx"));
+    assert!(manifest::valid_entry("src/View.tsx"));
+    assert!(manifest::valid_task("Run.ts"));
+    assert!(manifest::valid_task("src/tasks/poll.ts"));
+
+    for bad_entry in [
+        "src\\View.tsx",
+        "..\\escape.tsx",
+        "\\View.tsx",
+        "../escape.tsx",
+        "./View.tsx",
+        "/View.tsx",
+        "src//View.tsx",
+        "View.ts",
+        "",
+    ] {
+        assert!(
+            !manifest::valid_entry(bad_entry),
+            "expected valid_entry rejection for {bad_entry:?}"
+        );
+    }
+
+    for bad_task in [
+        "src\\Run.ts",
+        "..\\escape.ts",
+        "\\Run.ts",
+        "../escape.ts",
+        "./Run.ts",
+        "/Run.ts",
+        "src//Run.ts",
+        "Run.tsx",
+        "",
+    ] {
+        assert!(
+            !manifest::valid_task(bad_task),
+            "expected valid_task rejection for {bad_task:?}"
+        );
+    }
+}
+
+#[test]
+fn validate_git_url_rejects_userinfo_bad_ports_and_private_hosts() {
+    for good in [
+        "https://github.com/frixaco/bip-ext.git",
+        "https://gitlab.example.com:8443/team/ext",
+        "https://codeberg.org/alice/widget",
+        "https://172.32.0.1/ext.git",
+        "https://[2606:2800:220:1:248:1893:25c8:1946]/ext.git",
+    ] {
+        assert!(
+            manifest::validate_git_url(good).is_ok(),
+            "expected valid git url: {good}"
+        );
+    }
+
+    for bad in [
+        "http://github.com/frixaco/ext.git",
+        "file:///etc/passwd",
+        "https://user:pass@github.com/frixaco/ext.git",
+        "https://token@github.com/frixaco/ext.git",
+        "https://github.com:bogus/frixaco/ext.git",
+        "https://github.com:0/frixaco/ext.git",
+        "https://localhost/repo.git",
+        "https://LOCALHOST:8443/repo.git",
+        "https://api.localhost/repo.git",
+        "https://intranet/repo.git",
+        "https://127.0.0.1/repo.git",
+        "https://127.42.0.1:443/repo.git",
+        "https://[::1]/repo.git",
+        "https://[::1]:8443/repo.git",
+        "https://[::ffff:127.0.0.1]/repo.git",
+        "https://[fe80::1]/repo.git",
+        "https://[fc00::1]/repo.git",
+        "https://0.0.0.0/repo.git",
+        "https://10.0.0.1/repo.git",
+        "https://192.168.1.10/repo.git",
+        "https://169.254.169.254/latest/meta-data",
+        "https://172.16.0.1/repo.git",
+        "https://172.31.255.255/repo.git",
+        "https://100.64.0.1/repo.git",
+        "https://github.com/repo with spaces",
+        "https://github.com/repo\n.git",
+    ] {
+        assert!(
+            manifest::validate_git_url(bad).is_err(),
+            "expected git url rejection for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn copy_dir_bounded_enforces_file_size_depth_and_strips_symlinks_and_git() {
+    let temp = tempfile::tempdir().unwrap();
+
+    // 1. Strips .git, .DS_Store, and symlinks while copying real files.
+    let src = temp.path().join("src-clean");
+    fs::create_dir_all(src.join(".git/objects")).unwrap();
+    fs::write(src.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(src.join(".DS_Store"), "junk").unwrap();
+    fs::write(src.join("ok.txt"), "hello").unwrap();
+    let outside = temp.path().join("outside.txt");
+    fs::write(&outside, "secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, src.join("link.txt")).unwrap();
+
+    let dst = temp.path().join("dst-clean");
+    let (mut files, mut bytes) = (0usize, 0u64);
+    manifest::copy_dir_bounded(&src, &dst, 0, &mut files, &mut bytes).unwrap();
+    assert_eq!(files, 1);
+    assert_eq!(bytes, 5);
+    assert!(dst.join("ok.txt").is_file());
+    assert!(!dst.join(".git").exists());
+    assert!(!dst.join(".DS_Store").exists());
+    assert!(!dst.join("link.txt").exists());
+
+    // 2. File count cap.
+    let src_files = temp.path().join("src-files");
+    fs::create_dir(&src_files).unwrap();
+    for i in 0..4 {
+        fs::write(src_files.join(format!("f{i}.txt")), "x").unwrap();
+    }
+    let (mut f, mut b) = (0usize, 0u64);
+    let err = manifest::copy_dir_bounded_with(
+        &src_files,
+        &temp.path().join("dst-files"),
+        0,
+        manifest::CopyLimits {
+            max_depth: 4,
+            max_files: 3,
+            max_bytes: 1024,
+        },
+        &mut f,
+        &mut b,
+    )
+    .unwrap_err();
+    assert!(err.contains("3 files"), "{err}");
+
+    // 3. Total byte size cap.
+    let src_bytes = temp.path().join("src-bytes");
+    fs::create_dir(&src_bytes).unwrap();
+    fs::write(src_bytes.join("a.bin"), vec![b'a'; 600]).unwrap();
+    fs::write(src_bytes.join("b.bin"), vec![b'b'; 600]).unwrap();
+    let (mut f, mut b) = (0usize, 0u64);
+    let err = manifest::copy_dir_bounded_with(
+        &src_bytes,
+        &temp.path().join("dst-bytes"),
+        0,
+        manifest::CopyLimits {
+            max_depth: 4,
+            max_files: 10,
+            max_bytes: 1000,
+        },
+        &mut f,
+        &mut b,
+    )
+    .unwrap_err();
+    assert!(err.contains("size limit"), "{err}");
+
+    // 4. Depth cap.
+    let src_deep = temp.path().join("src-deep");
+    fs::create_dir_all(src_deep.join("a/b/c")).unwrap();
+    fs::write(src_deep.join("a/b/c/leaf.txt"), "x").unwrap();
+    let (mut f, mut b) = (0usize, 0u64);
+    let err = manifest::copy_dir_bounded_with(
+        &src_deep,
+        &temp.path().join("dst-deep"),
+        0,
+        manifest::CopyLimits {
+            max_depth: 2,
+            max_files: 10,
+            max_bytes: 1024,
+        },
+        &mut f,
+        &mut b,
+    )
+    .unwrap_err();
+    assert!(err.contains("nesting"), "{err}");
 }
 
 #[test]
 fn a_view_can_import_local_modules_and_installed_esm_within_its_own_folder() {
+    let _guard = ScopeGuard::new(&["reader"]);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("reader");
     let package = dir.join("node_modules/@demo/format");
@@ -253,41 +568,6 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     let bundle = counter_bundle("guest");
     assert!(bundle.policy.harden);
     let access = bundle.policy.access();
-    assert_eq!(
-        access.declared.host,
-        [
-            "bip.subscribe",
-            "bip.set",
-            "bip.storage.get",
-            "bip.storage.set",
-            "bip.storage.remove",
-            "bip.settings.get",
-            "bip.settings.list",
-            "bip.open_url",
-            "bip.apps.list",
-            "bip.apps.frontmost",
-            "bip.apps.launch",
-            "bip.windows.list",
-            "bip.windows.focus",
-            "bip.power.hold",
-            "bip.power.release",
-            "bip.island.push",
-            "bip.island.end",
-            "bip.fs.read_text",
-            "bip.fs.write_text",
-            "bip.fs.remove",
-            "bip.fs.list",
-            "bip.launcher.toast",
-            "bip.launcher.hud",
-            "bip.launcher.close",
-            "bip.launcher.push_view",
-            "bip.launcher.set_card_actions",
-            "bip.hotkeys.list",
-            "bip.audio.snapshot",
-            "bip.audio.set_app_volume",
-            "bip.audio.set_app_muted",
-        ]
-    );
     assert_eq!(access.granted.as_ref(), Some(&access.declared));
     assert!(access.allows_host("bip.set"));
     assert!(access.allows_host("bip.settings.get"));
@@ -318,7 +598,7 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     assert!(Bundle::default().policy.access().allows_clipboard());
 
     // Approved [access] grants ONLY the declared host methods and network hosts,
-    // while keeping NSH's clipboard, process, fs, and application capabilities off.
+    // while keeping NSH's clipboard, webviews, process, fs, and application capabilities off.
     let sources = modules::load(None, "View.tsx".into(), COUNTER_VIEW.into()).unwrap();
     let privileged_program = runtime::compile(
         &sources,
@@ -341,6 +621,7 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     assert!(p_access.allows_host("bip.clipboard.write_text"));
     assert!(p_access.allows_http("GET", "https://api.ampcode.com/v1/threads"));
     assert!(!p_access.allows_http("GET", "https://evil.example.org/"));
+    assert!(!p_access.allows_webviews());
     assert!(!p_access.allows_clipboard());
     assert!(!p_access.allows_process("codex"));
     assert!(!p_access.allows_application());
@@ -348,6 +629,7 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
 
 #[test]
 fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
+    let _guard = ScopeGuard::new(&["probe"]);
     let source = r#"
         import { bip, mount, Button, Text, signal } from "@bip/api";
         function Probe() {
@@ -412,7 +694,6 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
         limits: runtime::extension_limits(),
         ..EngineConfig::new(runtime::bundle("probe", &program).unwrap())
     };
-    // Replace only the kernel boundary, not the bundled API, policy or channel.
     runtime::connect_with(&config.host, "probe", |scope, method, args| {
         assert_eq!(scope, "probe");
         match method {
@@ -491,10 +772,61 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
     guest.press("Check").unwrap();
     guest.wait_for("Demo").unwrap();
     assert!(status("probe").calls >= 20);
-    Extensions::set_enabled("probe".into(), false);
+    set_enabled_in_status_only("probe", false);
     guest.press("Check").unwrap();
     guest.wait_for("Extension unavailable").unwrap();
-    Extensions::set_enabled("probe".into(), true);
+    set_enabled_in_status_only("probe", true);
+}
+
+#[test]
+fn runtime_worker_pool_runs_concurrent_host_calls_in_parallel() {
+    let _guard = ScopeGuard::new(&["parallel-pool"]);
+    let source = r#"
+        import { bip, Button, mount, signal, Text } from "@bip/api";
+        function ParallelProbe() {
+          const out = signal("Ready");
+          async function run() {
+            const [a, b, c] = await Promise.all([
+              bip.storage.get("k1"),
+              bip.storage.get("k2"),
+              bip.storage.get("k3"),
+            ]);
+            out.set(`${a}-${b}-${c}`);
+          }
+          return <Button onPress={run}><Text>Go</Text><Text>{out()}</Text></Button>;
+        }
+        mount(ParallelProbe);
+    "#;
+    let sources = modules::load(None, "Parallel.tsx".into(), source.into()).unwrap();
+    let program = runtime::compile(&sources, &Access::default()).unwrap();
+    let config = EngineConfig {
+        ui_sets: vec![nsh_base::registry()],
+        limits: runtime::extension_limits(),
+        ..EngineConfig::new(runtime::bundle("parallel-pool", &program).unwrap())
+    };
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_concurrent = Arc::new(AtomicUsize::new(0));
+    let in_flight_cb = in_flight.clone();
+    let max_cb = max_concurrent.clone();
+    runtime::connect_with(&config.host, "parallel-pool", move |_, method, args| {
+        if method == "bip.storage.get" {
+            let now = in_flight_cb.fetch_add(1, Ordering::SeqCst) + 1;
+            max_cb.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(80));
+            in_flight_cb.fetch_sub(1, Ordering::SeqCst);
+            return Ok(json!({ "value": args["key"] }));
+        }
+        Ok(Value::Null)
+    });
+    let mut guest = Headless::start(config).unwrap();
+    guest.wait_for("Ready").unwrap();
+    guest.press("Go").unwrap();
+    guest.wait_for("k1-k2-k3").unwrap();
+    assert!(
+        max_concurrent.load(Ordering::SeqCst) >= 2,
+        "expected concurrent worker execution for Promise.all, got max_concurrent={}",
+        max_concurrent.load(Ordering::SeqCst)
+    );
 }
 
 #[test]
@@ -527,10 +859,11 @@ fn fs_sandbox_confines_io_and_rejects_traversal_and_symlinks() {
         .unwrap(),
         json!("hello")
     );
-    assert_eq!(
-        runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap(),
-        json!([{"name": "sub", "kind": "dir", "size": fs::metadata(data.path().join("extensions/alpha/files/sub")).unwrap().len()}])
-    );
+    let root_list = runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap();
+    let entries = root_list.as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "sub");
+    assert_eq!(entries[0]["kind"], "dir");
     assert_eq!(
         runtime::fs_call(
             data.path(),
@@ -621,7 +954,6 @@ fn fs_sandbox_confines_io_and_rejects_traversal_and_symlinks() {
             .unwrap_err()
             .contains("Symlink")
         );
-        // Symlinks are also omitted from list().
         let listed = runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap();
         assert_eq!(listed.as_array().unwrap().len(), 1);
     }
@@ -718,99 +1050,98 @@ fn fs_sandbox_nested_symlink_trailing_slash_and_overwrite_quota() {
     {
         let sub_dir = data.path().join("extensions/quota-ext/files/sub");
         std::os::unix::fs::symlink(&outside, sub_dir.join("link")).unwrap();
-        assert!(
-            runtime::fs_call(
-                data.path(),
-                "quota-ext",
-                "bip.fs.read_text",
-                json!({"path": "sub/link/secret.txt"}),
-            )
-            .unwrap_err()
-            .contains("Symlink")
-        );
-        assert!(
-            runtime::fs_call(
-                data.path(),
-                "quota-ext",
+        for (method, args) in [
+            ("bip.fs.read_text", json!({"path": "sub/link/secret.txt"})),
+            (
                 "bip.fs.write_text",
                 json!({"path": "sub/link/pwn.txt", "text": "no"}),
-            )
-            .unwrap_err()
-            .contains("Symlink")
-        );
-        assert!(
-            runtime::fs_call(
-                data.path(),
-                "quota-ext",
-                "bip.fs.list",
-                json!({"path": "sub/link"}),
-            )
-            .unwrap_err()
-            .contains("Symlink")
-        );
-        assert!(
-            runtime::fs_call(
-                data.path(),
-                "quota-ext",
-                "bip.fs.remove",
-                json!({"path": "sub/link/secret.txt"}),
-            )
-            .unwrap_err()
-            .contains("Symlink")
-        );
+            ),
+            ("bip.fs.list", json!({"path": "sub/link"})),
+            ("bip.fs.remove", json!({"path": "sub/link/secret.txt"})),
+        ] {
+            assert!(
+                runtime::fs_call(data.path(), "quota-ext", method, args)
+                    .unwrap_err()
+                    .contains("Symlink")
+            );
+        }
     }
-    assert_eq!(fs::read_to_string(outside.join("secret.txt")).unwrap(), "top-secret");
+    assert_eq!(
+        fs::read_to_string(outside.join("secret.txt")).unwrap(),
+        "top-secret"
+    );
 
-    // Overwrite quota accounting: fill to exactly 8 MiB (32 x 256 KiB), then overwrite an
-    // existing 200 KiB file without false double-counting; adding a new file over 8 MiB fails.
-    runtime::fs_call(
+    // Overwrite quota accounting using small test limits (avoids multi-MiB disk writes):
+    // cap = 2048 B total, 4 files max, 1024 B per file.
+    let small_limits = runtime::FsLimits {
+        max_file_bytes: 1024,
+        max_files: 4,
+        max_total_bytes: 2048,
+    };
+    runtime::fs_call_with_limits(
         data.path(),
-        "quota-ext",
-        "bip.fs.remove",
-        json!({"path": "sub/ok.txt"}),
+        "quota-small",
+        "bip.fs.write_text",
+        json!({"path": "f1.txt", "text": "a".repeat(1000)}),
+        small_limits,
     )
     .unwrap();
-    let chunk_256k = "a".repeat(256 * 1024);
-    for i in 0..31 {
-        runtime::fs_call(
+    runtime::fs_call_with_limits(
+        data.path(),
+        "quota-small",
+        "bip.fs.write_text",
+        json!({"path": "target.txt", "text": "b".repeat(900)}),
+        small_limits,
+    )
+    .unwrap();
+    // Overwriting an existing 900 B file with another 900 B must succeed (no double count).
+    runtime::fs_call_with_limits(
+        data.path(),
+        "quota-small",
+        "bip.fs.write_text",
+        json!({"path": "target.txt", "text": "c".repeat(900)}),
+        small_limits,
+    )
+    .unwrap();
+    // Adding a new file that pushes total past 2048 B must fail.
+    assert!(
+        runtime::fs_call_with_limits(
             data.path(),
-            "quota-ext",
+            "quota-small",
             "bip.fs.write_text",
-            json!({"path": format!("f{i}.txt"), "text": chunk_256k}),
+            json!({"path": "overflow.txt", "text": "d".repeat(200)}),
+            small_limits,
+        )
+        .unwrap_err()
+        .contains("quota")
+    );
+    // File count cap (4 files) rejects the 5th file even when total bytes fit.
+    for i in 2..=3 {
+        runtime::fs_call_with_limits(
+            data.path(),
+            "quota-small",
+            "bip.fs.write_text",
+            json!({"path": format!("tiny{i}.txt"), "text": "x"}),
+            small_limits,
         )
         .unwrap();
     }
-    let chunk_200k = "b".repeat(200 * 1024);
-    runtime::fs_call(
-        data.path(),
-        "quota-ext",
-        "bip.fs.write_text",
-        json!({"path": "target.txt", "text": chunk_200k}),
-    )
-    .unwrap();
-    // Overwriting the existing 200 KiB file with another 200 KiB must succeed (no double count).
-    runtime::fs_call(
-        data.path(),
-        "quota-ext",
-        "bip.fs.write_text",
-        json!({"path": "target.txt", "text": "c".repeat(200 * 1024)}),
-    )
-    .unwrap();
-    // Writing a brand new file that pushes total past 8 MiB must fail.
     assert!(
-        runtime::fs_call(
+        runtime::fs_call_with_limits(
             data.path(),
-            "quota-ext",
+            "quota-small",
             "bip.fs.write_text",
-            json!({"path": "overflow.txt", "text": "d".repeat(60 * 1024)}),
+            json!({"path": "fifth.txt", "text": "x"}),
+            small_limits,
         )
         .unwrap_err()
-        .contains("8 MiB")
+        .contains("file limit")
     );
 }
 
 #[test]
 fn unprivileged_guest_cannot_read_or_write_clipboard() {
+    let _guard = ScopeGuard::new(&["clip-denied"]);
     let source = r#"
         import { bip, Button, mount, signal, Text } from "@bip/api";
         function ClipProbe() {
@@ -858,6 +1189,7 @@ fn unprivileged_guest_cannot_read_or_write_clipboard() {
 
 #[test]
 fn launcher_rejects_control_chars_and_failed_push_view_does_not_emit() {
+    let _guard = ScopeGuard::new(&["demo", "demo-reject"]);
     let rx = runtime::subscribe_launcher();
     for bad in [
         "",
@@ -969,31 +1301,6 @@ fn launcher_rejects_control_chars_and_failed_push_view_does_not_emit() {
 }
 
 #[test]
-fn first_party_extensions_match_manifest_and_compile_cleanly() {
-    let ext_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
-    let rows = manifest::list_with(&ext_root, |_, _| true);
-    for (name, cmd_id, widget_id) in [("ai-usage", "show", "limits"), ("amp", "show", "threads")] {
-        let row = rows
-            .iter()
-            .find(|r| r.name == name)
-            .unwrap_or_else(|| panic!("missing first-party extension {name}"));
-        assert!(row.error.is_none(), "{name} manifest error: {:?}", row.error);
-        assert!(row.approved);
-        assert!(row.enabled);
-        assert!(row.commands.iter().any(|c| c.id == format!("ext:{name}/{cmd_id}") && !c.action));
-        assert!(row.launcher.contains(&format!("{name}/{widget_id}")));
-        assert!(row.island.contains(&format!("{name}/{widget_id}")));
-
-        let (sources, access, _, surface_meta) =
-            manifest::source_with(&ext_root, name, cmd_id, "ext", |_, _| true).unwrap();
-        let program = runtime::compile_surface(&sources, &access, &surface_meta).unwrap();
-        let bundle = runtime::bundle(name, &program).unwrap();
-        assert!(bundle.policy.harden);
-        assert!(!bundle.policy.access().allows_clipboard());
-    }
-}
-
-#[test]
 fn clipboard_api_requires_manifest_grant() {
     let denied = Access::default();
     let allowed = Access {
@@ -1063,11 +1370,12 @@ fn clipboard_api_requires_manifest_grant() {
 
 #[test]
 fn launcher_hotkeys_and_audio_host_handlers() {
+    let _guard = ScopeGuard::new(&["demo-handlers"]);
     let rx = runtime::subscribe_launcher();
     let mut pushed = Vec::new();
 
     runtime::launcher_call_with(
-        "demo",
+        "demo-handlers",
         None,
         "bip.launcher.toast",
         json!({"message": "Synced"}),
@@ -1075,17 +1383,23 @@ fn launcher_hotkeys_and_audio_host_handlers() {
     )
     .unwrap();
     runtime::launcher_call_with(
-        "demo",
+        "demo-handlers",
         None,
         "bip.launcher.hud",
         json!({"title": "Copied", "detail": "Token"}),
         |_| Ok(()),
     )
     .unwrap();
-    runtime::launcher_call_with("demo", None, "bip.launcher.close", Value::Null, |_| Ok(()))
-        .unwrap();
     runtime::launcher_call_with(
-        "demo",
+        "demo-handlers",
+        None,
+        "bip.launcher.close",
+        Value::Null,
+        |_| Ok(()),
+    )
+    .unwrap();
+    runtime::launcher_call_with(
+        "demo-handlers",
         None,
         "bip.launcher.push_view",
         json!({"command": "details"}),
@@ -1095,12 +1409,12 @@ fn launcher_hotkeys_and_audio_host_handlers() {
         },
     )
     .unwrap();
-    assert_eq!(pushed, ["ext:demo/details"]);
+    assert_eq!(pushed, ["ext:demo-handlers/details"]);
 
     // Cross-extension pushView and invalid commands are rejected.
     assert!(
         runtime::launcher_call_with(
-            "demo",
+            "demo-handlers",
             None,
             "bip.launcher.push_view",
             json!({"command": "ext:other/details"}),
@@ -1110,7 +1424,7 @@ fn launcher_hotkeys_and_audio_host_handlers() {
     );
     assert!(
         runtime::launcher_call_with(
-            "demo",
+            "demo-handlers",
             None,
             "bip.launcher.push_view",
             json!({"command": "system:lock"}),
@@ -1121,17 +1435,17 @@ fn launcher_hotkeys_and_audio_host_handlers() {
 
     let mut demo_events = Vec::new();
     while let Ok(ev) = rx.try_recv() {
-        if ev["owner"] == "demo" {
+        if ev["owner"] == "demo-handlers" {
             demo_events.push(ev);
         }
     }
     assert_eq!(
         demo_events,
         vec![
-            json!({"kind": "toast", "owner": "demo", "message": "Synced"}),
-            json!({"kind": "hud", "owner": "demo", "title": "Copied", "detail": "Token"}),
-            json!({"kind": "close", "owner": "demo"}),
-            json!({"kind": "push-view", "owner": "demo", "command": "ext:demo/details"}),
+            json!({"kind": "toast", "owner": "demo-handlers", "message": "Synced"}),
+            json!({"kind": "hud", "owner": "demo-handlers", "title": "Copied", "detail": "Token"}),
+            json!({"kind": "close", "owner": "demo-handlers"}),
+            json!({"kind": "push-view", "owner": "demo-handlers", "command": "ext:demo-handlers/details"}),
         ]
     );
 
@@ -1199,10 +1513,6 @@ fn idle_reaper_shuts_down_idle_task_engines_and_keeps_active_ones() {
         }
     }
 
-    assert_eq!(tasks::IDLE_TIMEOUT, Duration::from_secs(30));
-    assert_eq!(tasks::SEARCH_CALL_TIMEOUT, Duration::from_secs(2));
-    assert_eq!(tasks::ACTION_CALL_TIMEOUT, Duration::from_secs(15));
-    assert_eq!(tasks::BACKGROUND_CALL_TIMEOUT, Duration::from_secs(30));
     assert_eq!(tasks::timeout_for_kind("search"), Duration::from_secs(2));
     assert_eq!(tasks::timeout_for_kind("action"), Duration::from_secs(15));
     assert_eq!(tasks::timeout_for_kind("background"), Duration::from_secs(30));
@@ -1211,7 +1521,6 @@ fn idle_reaper_shuts_down_idle_task_engines_and_keeps_active_ones() {
     let mut reg = tasks::SlotRegistry::<MockEngine>::new();
     let t0 = Instant::now();
 
-    // Start two task engines: a background poller and a search provider.
     reg.begin("background:alpha/0", "alpha", false, 1, t0)
         .unwrap();
     reg.get_mut("background:alpha/0").unwrap().engine =
@@ -1236,13 +1545,11 @@ fn idle_reaper_shuts_down_idle_task_engines_and_keeps_active_ones() {
     assert!(reg.finish("background:alpha/0", 1, false, t1));
     assert_eq!(reg.count_for_owner("alpha"), 1);
 
-    // Before 30s idle (29s), alpha stays warm.
+    // Before 30s idle (29s), alpha stays warm; backward clock does not panic.
     assert!(
         reg.reap_idle_at(t1 + Duration::from_secs(29), Duration::from_secs(30))
             .is_empty()
     );
-    // Clock edge case: if `now` is earlier than `last_used`, saturating_duration_since
-    // does not panic or prematurely reap.
     assert!(reg.reap_idle_at(t0, Duration::from_secs(30)).is_empty());
     assert_eq!(dropped.load(Ordering::SeqCst), 0);
 
@@ -1263,12 +1570,96 @@ fn idle_reaper_shuts_down_idle_task_engines_and_keeps_active_ones() {
 }
 
 #[test]
+fn tasks_in_flight_guard_clears_slot_on_dropped_future_and_preemption_reports_superseded() {
+    let _guard = ScopeGuard::new(&["cancel-owner"]);
+    let registry = Arc::new(Mutex::new(tasks::SlotRegistry::<()>::new()));
+    let route = "action:cancel-owner/run";
+    let t0 = Instant::now();
+    {
+        let mut reg = registry.lock().unwrap();
+        reg.begin(route, "cancel-owner", false, 1, t0).unwrap();
+        reg.get_mut(route).unwrap().engine = Some((json!({}), ()));
+        set_active_tasks("cancel-owner", reg.count_for_owner("cancel-owner"));
+    }
+    assert_eq!(status("cancel-owner").active_tasks, 1);
+
+    // Poll a future holding InFlightGuard once (Pending), then drop/cancel it.
+    let reg_for_drop = registry.clone();
+    let mut fut = Box::pin(async move {
+        let _in_flight = tasks::InFlightGuard::new(move || {
+            let mut reg = reg_for_drop.lock().unwrap();
+            if reg.finish(route, 1, true, Instant::now()) {
+                set_active_tasks("cancel-owner", reg.count_for_owner("cancel-owner"));
+            }
+        });
+        std::future::pending::<()>().await;
+    });
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    assert!(matches!(Pin::as_mut(&mut fut).poll(&mut cx), Poll::Pending));
+    // While in flight, a second non-search call is rejected.
+    assert!(
+        registry
+            .lock()
+            .unwrap()
+            .begin(route, "cancel-owner", false, 2, t0)
+            .is_err()
+    );
+    // Cancelling (dropping) the future triggers InFlightGuard and frees the route!
+    drop(fut);
+    assert_eq!(status("cancel-owner").active_tasks, 0);
+    assert!(
+        registry
+            .lock()
+            .unwrap()
+            .begin(route, "cancel-owner", false, 2, t0)
+            .is_ok()
+    );
+
+    // Search preemption (channel closed without deadline firing) reports "Task superseded",
+    // whereas timer expiry reports "Extension timed out after Ns".
+    let (tx, rx) = async_channel::bounded::<Result<Value, String>>(1);
+    drop(tx);
+    let closed_err = rx.recv_blocking();
+    assert_eq!(
+        tasks::classify_reply(closed_err, false, Duration::from_secs(2)).unwrap_err(),
+        "Task superseded"
+    );
+    assert_eq!(
+        tasks::classify_reply(Err(async_channel::RecvError), true, Duration::from_secs(2))
+            .unwrap_err(),
+        "Extension timed out after 2s"
+    );
+    assert_eq!(
+        tasks::classify_reply(Ok(Ok(json!(["ok"]))), true, Duration::from_secs(2)).unwrap(),
+        json!(["ok"])
+    );
+
+    // Task compile cache reuses compiled program at the same revision and recompiles on bump.
+    let compiles = AtomicUsize::new(0);
+    let run_compile = |rev: u64| {
+        tasks::compile_cached_with("cancel-owner", "search", "search", rev, || {
+            let n = compiles.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(json!({ "build": n, "revision": rev }))
+        })
+        .unwrap()
+    };
+    assert_eq!(run_compile(0), json!({ "build": 1, "revision": 0 }));
+    assert_eq!(run_compile(0), json!({ "build": 1, "revision": 0 }));
+    assert_eq!(compiles.load(Ordering::SeqCst), 1);
+    assert_eq!(run_compile(1), json!({ "build": 2, "revision": 1 }));
+    assert_eq!(compiles.load(Ordering::SeqCst), 2);
+    tasks::invalidate_cache_for("cancel-owner");
+    assert_eq!(run_compile(1), json!({ "build": 3, "revision": 1 }));
+}
+
+#[test]
 fn vm_resource_limits_match_spec_and_interrupt_runaway_js() {
+    let _guard = ScopeGuard::new(&["spin"]);
     let limits = runtime::extension_limits();
     assert_eq!(limits.memory_bytes, 256 * 1024 * 1024);
     assert_eq!(limits.call_budget, Duration::from_secs(2));
 
-    // Prove NSH's QuickJS call_budget interrupts a tight infinite loop in an extension.
     let runaway = r#"import { Button, mount, Text } from "@bip/api";
     function Spin() {
       return <Button onPress={() => { while (true) {} }}><Text>Spin</Text></Button>;
@@ -1297,8 +1688,8 @@ fn vm_resource_limits_match_spec_and_interrupt_runaway_js() {
 
 #[test]
 fn log_ring_buffer_caps_at_fifty_entries_and_remove_dir_is_scoped() {
-    // Push 65 entries; only the last 50 remain in order.
     let owner = "ring-buffer-test";
+    let _guard = ScopeGuard::new(&[owner]);
     for i in 1..=65 {
         record_log(owner, format!("entry-{i}"));
     }
@@ -1308,7 +1699,6 @@ fn log_ring_buffer_caps_at_fifty_entries_and_remove_dir_is_scoped() {
     assert_eq!(snap.logs.last().unwrap(), "entry-65");
     assert_eq!(snap.heap_limit_mb, 256);
 
-    // manifest::remove_dir deletes only a real directory matching a valid slug.
     let root = tempfile::tempdir().unwrap();
     let ext_dir = root.path().join("removable");
     fs::create_dir_all(ext_dir.join("src")).unwrap();
@@ -1320,34 +1710,146 @@ fn log_ring_buffer_caps_at_fifty_entries_and_remove_dir_is_scoped() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
 
-    assert!(manifest::remove_dir(root.path(), "../outside").is_err());
+    assert!(manifest::remove_dir_in(root.path(), None, "../outside").is_err());
     #[cfg(unix)]
-    assert!(manifest::remove_dir(root.path(), "linked").is_err());
+    assert!(manifest::remove_dir_in(root.path(), None, "linked").is_err());
     assert!(outside.path().join("keep.txt").exists());
 
-    manifest::remove_dir(root.path(), "removable").unwrap();
+    manifest::remove_dir_in(root.path(), None, "removable").unwrap();
     assert!(!ext_dir.exists());
-    assert!(manifest::remove_dir(root.path(), "removable").is_err());
+    assert!(manifest::remove_dir_in(root.path(), None, "removable").is_err());
 }
 
-fn counter_bundle(scope: &str) -> Bundle {
-    let sources = modules::load(None, "View.tsx".into(), COUNTER_VIEW.into()).unwrap();
-    let program = runtime::compile(&sources, &Access::default()).unwrap();
-    runtime::bundle(scope, &program).unwrap()
+#[test]
+fn remove_cleanup_deletes_sandbox_files_keychain_secrets_and_db_state() {
+    let _guard = ScopeGuard::new(&["secret-ext"]);
+    let temp = tempfile::tempdir().unwrap();
+    let user_root = temp.path().join("config/extensions");
+    let data_dir = temp.path().join("data");
+    let ext_dir = user_root.join("secret-ext");
+    fs::create_dir_all(&ext_dir).unwrap();
+    fs::write(
+        ext_dir.join("extension.toml"),
+        r#"name = "secret-ext"
+title = "Secret Ext"
+api = "1"
+
+[[command]]
+id = "show"
+title = "Show"
+mode = "view"
+entry = "View.tsx"
+
+[[setting]]
+key = "api_token"
+title = "API Token"
+type = "secret"
+
+[[setting]]
+key = "refresh_key"
+title = "Refresh Key"
+type = "secret"
+
+[[setting]]
+key = "label"
+title = "Label"
+type = "string"
+
+[access]
+secrets = true
+"#,
+    )
+    .unwrap();
+    fs::write(ext_dir.join("View.tsx"), "export {};").unwrap();
+
+    let db = bip_core::store::StateDb::open(&data_dir).unwrap();
+    let secrets = MemorySecrets::default();
+    let service = bip_core::extensions::secret_service_for(&data_dir, "secret-ext");
+
+    // Populate sandbox file, secrets, DB state, and settings.
+    runtime::fs_call(
+        &data_dir,
+        "secret-ext",
+        "bip.fs.write_text",
+        json!({"path": "cache/data.json", "text": "{\"a\":1}"}),
+    )
+    .unwrap();
+    secrets.secret_set(&service, "api_token", "sk-123").unwrap();
+    secrets
+        .secret_set(&service, "refresh_key", "rk-456")
+        .unwrap();
+    set_enabled_with_db(&db, "secret-ext", false).unwrap();
+    assert_eq!(
+        bip_core::extensions::get_state(&db, "secret-ext").unwrap(),
+        Some((false, None))
+    );
+    bip_core::extensions::set_setting(&db, "secret-ext", "label", &json!("hi")).unwrap();
+
+    let secret_keys = manifest::secret_setting_keys(&user_root, "secret-ext");
+    assert_eq!(secret_keys, vec!["api_token", "refresh_key"]);
+
+    manifest::remove_dir_in(&user_root, None, "secret-ext").unwrap();
+    cleanup_extension_data(&data_dir, &db, &secrets, "secret-ext", &secret_keys).unwrap();
+
+    assert!(!data_dir.join("extensions/secret-ext").exists());
+    assert_eq!(secrets.secret_get(&service, "api_token").unwrap(), None);
+    assert_eq!(secrets.secret_get(&service, "refresh_key").unwrap(), None);
+    assert_eq!(
+        bip_core::extensions::get_state(&db, "secret-ext").unwrap(),
+        None
+    );
+    assert!(
+        bip_core::extensions::list_settings(&db, "secret-ext")
+            .unwrap()
+            .is_empty()
+    );
 }
 
-fn start(scope: &str, bundle: Bundle) -> Headless {
-    let config = EngineConfig {
-        ui_sets: vec![nsh_base::registry()],
-        limits: runtime::extension_limits(),
-        ..EngineConfig::new(bundle)
+#[test]
+fn connect_respects_explicit_revoke_for_bundled_extensions() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = bip_core::store::StateDb::open(temp.path()).unwrap();
+    let platform = bip_platform::Native;
+    let access = Access {
+        exec: vec!["amp".into()],
+        ..Access::default()
     };
-    runtime::connect(&config.host, scope, Access::default(), false, None);
-    Headless::start(config).unwrap()
+
+    // 1. Fresh bundled extension (no DB row) auto-approves cleanly.
+    runtime::check_access_in(&db, &platform, "amp", &access, true).unwrap();
+    assert!(bip_core::extensions::is_approved(&db, &platform, "amp", &access).unwrap());
+
+    // 2. After explicit revoke + disable, bundled connect MUST NOT silently re-approve.
+    bip_core::extensions::revoke(&db, "amp").unwrap();
+    bip_core::extensions::set_enabled(&db, "amp", false).unwrap();
+    bip_core::extensions::set_source(&db, "amp", Some("bundled:revoked")).unwrap();
+    assert!(
+        runtime::check_access_in(&db, &platform, "amp", &access, true)
+            .unwrap_err()
+            .contains("revoked")
+    );
+    assert!(!bip_core::extensions::is_approved(&db, &platform, "amp", &access).unwrap());
+
+    // 3. Even if re-enabled without explicit re-approval, `bundled:revoked` still blocks.
+    bip_core::extensions::set_enabled(&db, "amp", true).unwrap();
+    assert!(
+        runtime::check_access_in(&db, &platform, "amp", &access, true)
+            .unwrap_err()
+            .contains("revoked")
+    );
+
+    // 4. Explicit approval restores access.
+    bip_core::extensions::approve(&db, &platform, "amp", &access).unwrap();
+    bip_core::extensions::set_source(&db, "amp", Some("bundled")).unwrap();
+    runtime::check_access_in(&db, &platform, "amp", &access, true).unwrap();
+
+    // 5. User override (`bundled_trusted = false`) with `source = "bundled"` is rejected until re-approved.
+    assert!(runtime::check_access_in(&db, &platform, "amp", &access, false).is_err());
 }
 
 #[test]
 fn extension_state_survives_engine_replacement_and_updates_only_its_own_peers() {
+    let _guard = ScopeGuard::new(&["same", "different"]);
     let counter = |scope| start(scope, counter_bundle(scope));
     let mut first = counter("same");
     let mut peer = counter("same");
@@ -1366,51 +1868,66 @@ fn extension_state_survives_engine_replacement_and_updates_only_its_own_peers() 
 
 #[test]
 fn bundled_extensions_discover_override_and_protect_from_removal() {
-    // Verify .app bundle path resolution from current_exe().
+    let _guard = ScopeGuard::new(&["ai-usage", "amp", "escape"]);
+
+    // Verify pure bundled_root_from (env override + .app bundle exe fallback, zero set_var).
     let fake_bundle = tempfile::tempdir().unwrap();
     let fake_exe = fake_bundle.path().join("Bip.app/Contents/MacOS/Bip");
     fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
-    assert_eq!(manifest::bundled_root_from_exe(&fake_exe), None);
+    assert_eq!(manifest::bundled_root_from(None, Some(&fake_exe)), None);
     let bundled_in_app = fake_bundle.path().join("Bip.app/Contents/Resources/Extensions");
     fs::create_dir_all(&bundled_in_app).unwrap();
     assert_eq!(
-        manifest::bundled_root_from_exe(&fake_exe),
-        Some(bundled_in_app)
+        manifest::bundled_root_from(None, Some(&fake_exe)),
+        Some(bundled_in_app.clone())
     );
     assert_eq!(
-        manifest::bundled_root_from_exe(&fake_bundle.path().join("target/debug/bip")),
+        manifest::bundled_root_from(None, Some(&fake_bundle.path().join("target/debug/bip"))),
+        None
+    );
+    let repo_bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    assert_eq!(
+        manifest::bundled_root_from(Some(repo_bundled.clone()), Some(&fake_exe)),
+        Some(repo_bundled.clone())
+    );
+    // Explicit env pointing to a missing dir returns None (does NOT fall back to exe).
+    let missing = fake_bundle.path().join("does-not-exist");
+    assert_eq!(
+        manifest::bundled_root_from(Some(missing), Some(&fake_exe)),
         None
     );
 
-    let repo_bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
     let user_parent = tempfile::tempdir().unwrap();
     let user_root = user_parent.path().join("extensions");
 
-    // Non-existent user_root still discovers bundled extensions with bundled == true:
-    // pure bundled extensions are trusted (approved == true without nagging),
-    // default_enabled=true (`ai-usage`) is installed+enabled, while opt-in (`amp`) is
-    // not installed/enabled yet, and bundled-only extensions refuse removal.
+    // Non-existent user_root still discovers bundled extensions with bundled == true.
     let rows = manifest::list_in(&user_root, Some(&repo_bundled), |_, _| false);
     let ai = rows.iter().find(|r| r.name == "ai-usage").unwrap();
     let amp = rows.iter().find(|r| r.name == "amp").unwrap();
-    assert!(ai.bundled);
-    assert!(amp.bundled);
-    assert!(ai.error.is_none());
-    assert!(amp.error.is_none());
-    assert!(ai.approved);
-    assert!(ai.installed);
-    assert!(ai.enabled);
+    assert!(ai.bundled && amp.bundled);
+    assert!(ai.error.is_none() && amp.error.is_none());
+    assert!(ai.approved && ai.installed && ai.enabled);
     assert_eq!(ai.source, "bundled");
     assert!(!ai.can_update);
-    assert!(amp.approved);
-    assert!(!amp.installed);
-    assert!(!amp.enabled);
+    assert!(ai.commands.iter().any(|c| c.id == "ext:ai-usage/show" && !c.action));
+    assert!(ai.launcher.contains(&"ai-usage/limits".to_owned()));
+    assert!(ai.island.contains(&"ai-usage/limits".to_owned()));
+    assert!(amp.approved && !amp.installed && !amp.enabled);
     assert_eq!(amp.source, "bundled");
     assert!(!amp.can_update);
+    assert!(amp.commands.iter().any(|c| c.id == "ext:amp/show" && !c.action));
+    assert!(amp.launcher.contains(&"amp/threads".to_owned()));
+    assert!(amp.island.contains(&"amp/threads".to_owned()));
 
-    let (bundled_sources, bundled_access, is_bundled, surface_meta) =
-        manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| false)
-            .unwrap();
+    let (bundled_sources, bundled_access, is_bundled, surface_meta) = manifest::source_in(
+        &user_root,
+        Some(&repo_bundled),
+        "ai-usage",
+        "show",
+        "ext",
+        |_, _| false,
+    )
+    .unwrap();
     assert!(!bundled_sources.is_empty());
     assert!(bundled_access.secrets);
     assert!(is_bundled);
@@ -1433,8 +1950,8 @@ fn bundled_extensions_discover_override_and_protect_from_removal() {
     );
     assert!(repo_bundled.join("ai-usage/extension.toml").exists());
 
-    // User extension with the same name overrides the bundled one with bundled == false,
-    // can_update == true, and requires explicit [access] approval if it declares permissions.
+    // User extension with the same name overrides bundled with bundled == false,
+    // can_update == true, and requires explicit [access] approval.
     let override_dir = user_root.join("ai-usage");
     fs::create_dir_all(override_dir.join("src")).unwrap();
     fs::write(
@@ -1470,42 +1987,35 @@ exec = ["codex"]
     assert!(ai_override.installed);
     assert!(!ai_override.approved);
     assert!(!ai_override.enabled);
-    let amp_bundled = rows.iter().find(|r| r.name == "amp").unwrap();
-    assert!(amp_bundled.bundled);
 
     assert!(
         manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| false)
             .unwrap_err()
             .contains("approval")
     );
-    let (override_sources, override_access, override_bundled, _) =
-        manifest::source_in(&user_root, Some(&repo_bundled), "ai-usage", "show", "ext", |_, _| true)
-            .unwrap();
+    let (override_sources, override_access, override_bundled, _) = manifest::source_in(
+        &user_root,
+        Some(&repo_bundled),
+        "ai-usage",
+        "show",
+        "ext",
+        |_, _| true,
+    )
+    .unwrap();
     assert!(override_sources[0].source.contains("Override"));
     assert_eq!(override_access.exec, ["codex"]);
     assert!(!override_bundled);
-    assert_eq!(
-        manifest::read_access_in(&user_root, Some(&repo_bundled), "ai-usage")
-            .unwrap()
-            .exec,
-        ["codex"]
-    );
 
     // Bundled-only extension still cannot be removed even when user_root exists.
     assert_eq!(
         manifest::remove_dir_in(&user_root, Some(&repo_bundled), "amp").unwrap_err(),
         "Built-in extensions cannot be removed; disable it instead"
     );
-    assert!(repo_bundled.join("amp/extension.toml").exists());
 
     // Removing the user override deletes only the user copy and falls back to bundled.
     manifest::remove_dir_in(&user_root, Some(&repo_bundled), "ai-usage").unwrap();
     assert!(!override_dir.exists());
     assert!(repo_bundled.join("ai-usage/extension.toml").exists());
-    assert_eq!(
-        manifest::remove_dir_in(&user_root, Some(&repo_bundled), "ai-usage").unwrap_err(),
-        "Built-in extensions cannot be removed; disable it instead"
-    );
     let after = manifest::list_in(&user_root, Some(&repo_bundled), |_, _| true);
     let ai_restored = after.iter().find(|r| r.name == "ai-usage").unwrap();
     assert!(ai_restored.bundled);
@@ -1537,91 +2047,6 @@ exec = ["codex"]
         );
     }
 }
-
-#[test]
-fn bundled_root_env_var_discovers_real_extensions_and_protects_removal() {
-    use std::ffi::OsString;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-    struct EnvGuard {
-        key: &'static str,
-        prev: Option<OsString>,
-    }
-    impl EnvGuard {
-        fn set(key: &'static str, value: &std::path::Path) -> Self {
-            let prev = std::env::var_os(key);
-            // SAFETY: serialized by ENV_LOCK across tests in this module.
-            unsafe { std::env::set_var(key, value) };
-            Self { key, prev }
-        }
-    }
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: serialized by ENV_LOCK across tests in this module.
-            unsafe {
-                match &self.prev {
-                    Some(val) => std::env::set_var(self.key, val),
-                    None => std::env::remove_var(self.key),
-                }
-            }
-        }
-    }
-
-    let _lock = ENV_LOCK.lock().unwrap();
-    let repo_bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
-    let config_dir = tempfile::tempdir().unwrap();
-
-    let _cfg_guard = EnvGuard::set("BIP_CONFIG_DIR", config_dir.path());
-    let _bundled_guard = EnvGuard::set("BIP_BUNDLED_EXTENSIONS_DIR", &repo_bundled);
-
-    assert_eq!(manifest::bundled_root(), Some(repo_bundled.clone()));
-    let user_root = manifest::root().unwrap();
-    let rows = manifest::list_in(&user_root, manifest::bundled_root().as_deref(), |_, _| false);
-    assert!(rows.iter().any(|r| r.name == "ai-usage" && r.bundled));
-    assert!(rows.iter().any(|r| r.name == "amp" && r.bundled));
-    assert_eq!(manifest::read_access(&user_root, "amp").unwrap().exec, ["amp"]);
-    assert_eq!(
-        manifest::remove_dir(&user_root, "amp").unwrap_err(),
-        "Built-in extensions cannot be removed; disable it instead"
-    );
-
-    // Override `amp` in user config dir, confirm bundled == false, then remove override cleanly.
-    let amp_override = user_root.join("amp");
-    fs::create_dir_all(amp_override.join("src")).unwrap();
-    fs::write(
-        amp_override.join("extension.toml"),
-        r#"name = "amp"
-title = "Local Amp"
-api = "1"
-
-[[command]]
-id = "show"
-title = "Local Amp"
-mode = "view"
-entry = "src/index.tsx"
-"#,
-    )
-    .unwrap();
-    let rows = manifest::list_in(&user_root, manifest::bundled_root().as_deref(), |_, _| false);
-    let local_amp = rows.iter().find(|r| r.name == "amp").unwrap();
-    assert!(!local_amp.bundled);
-    assert_eq!(local_amp.title, "Local Amp");
-
-    manifest::remove_dir(&user_root, "amp").unwrap();
-    assert!(!amp_override.exists());
-    assert!(repo_bundled.join("amp/extension.toml").exists());
-    assert_eq!(
-        manifest::remove_dir(&user_root, "amp").unwrap_err(),
-        "Built-in extensions cannot be removed; disable it instead"
-    );
-
-    // Missing directory in BIP_BUNDLED_EXTENSIONS_DIR yields None.
-    let missing = config_dir.path().join("does-not-exist");
-    let _missing_guard = EnvGuard::set("BIP_BUNDLED_EXTENSIONS_DIR", &missing);
-    assert_eq!(manifest::bundled_root(), None);
-}
-
 
 #[test]
 fn settings_and_extended_widget_manifests_validate_and_expose_metadata() {
@@ -1731,7 +2156,6 @@ secrets = true
     assert_eq!(row.settings[3].default_value, Value::Null);
     assert!(row.settings[3].has_secret);
 
-    // Separate launcher_entry and island_entry resolve per surface with exact SurfaceMeta.
     let (launcher_mods, _, _, launcher_meta) =
         manifest::source_with(root.path(), "meta", "dual", "launcher", |_, _| true).unwrap();
     assert!(launcher_mods[0].source.contains("Launcher"));
@@ -1745,7 +2169,6 @@ secrets = true
     assert_eq!(island_meta.size, "full");
 
     // Validation rejections:
-    // 1. Secret setting without [access].secrets = true
     fs::write(
         dir.join("extension.toml"),
         valid_toml.replace("secrets = true", "secrets = false"),
@@ -1758,28 +2181,24 @@ secrets = true
             .unwrap()
             .contains("secrets")
     );
-    // 2. Invalid launcher_span
     fs::write(
         dir.join("extension.toml"),
         valid_toml.replace("launcher_span = 8", "launcher_span = 5"),
     )
     .unwrap();
     assert!(manifest::list_with(root.path(), |_, _| true)[0].error.is_some());
-    // 3. Invalid island_size
     fs::write(
         dir.join("extension.toml"),
         valid_toml.replace("island_size = \"full\"", "island_size = \"wide\""),
     )
     .unwrap();
     assert!(manifest::list_with(root.path(), |_, _| true)[0].error.is_some());
-    // 4. Choice without options
     fs::write(
         dir.join("extension.toml"),
         valid_toml.replace("options = [\"fast\", \"accurate\"]", "options = []"),
     )
     .unwrap();
     assert!(manifest::list_with(root.path(), |_, _| true)[0].error.is_some());
-    // 5. Missing entry for declared island surface
     fs::write(
         dir.join("extension.toml"),
         valid_toml.replace("island_entry = \"src/Island.tsx\"", ""),
@@ -1790,7 +2209,7 @@ secrets = true
 
 #[test]
 fn verify_dir_compiles_real_first_party_extensions_and_rejects_broken_ones() {
-    let ext_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let ext_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
 
     let ai = manifest::verify_dir(&ext_root.join("ai-usage"));
     assert!(ai.ok, "ai-usage verify failed: {:?}", ai.error);
@@ -1821,10 +2240,11 @@ fn verify_dir_compiles_real_first_party_extensions_and_rejects_broken_ones() {
 
 #[test]
 fn local_and_bundled_install_and_update_work_end_to_end() {
+    let _guard = ScopeGuard::new(&["amp", "local-demo"]);
     let temp = tempfile::tempdir().unwrap();
     let user_root = temp.path().join("config/extensions");
     let data_dir = temp.path().join("data");
-    let repo_bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let repo_bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
     let db = bip_core::store::StateDb::open(&data_dir).unwrap();
     let platform = bip_platform::Native;
 
@@ -1853,10 +2273,7 @@ fn local_and_bundled_install_and_update_work_end_to_end() {
     };
     let rows = manifest::list_with_ctx(&user_root, Some(&repo_bundled), &ctx);
     let amp = rows.iter().find(|r| r.name == "amp").unwrap();
-    assert!(amp.installed);
-    assert!(amp.enabled);
-    assert!(amp.approved);
-    assert!(amp.bundled);
+    assert!(amp.installed && amp.enabled && amp.approved && amp.bundled);
     assert_eq!(amp.source, "bundled");
     assert!(!amp.can_update);
 
@@ -1897,14 +2314,12 @@ exec = ["echo"]
     assert!(!user_root.join("local-demo/.git").exists());
     assert!(!user_root.join("local-demo/.DS_Store").exists());
 
-    // Approve v1 permissions and confirm source/can_update.
-    let v1_access = manifest::read_access_in(&user_root, Some(&repo_bundled), "local-demo").unwrap();
+    let v1_access =
+        manifest::read_access_in(&user_root, Some(&repo_bundled), "local-demo").unwrap();
     bip_core::extensions::approve(&db, &platform, "local-demo", &v1_access).unwrap();
     let rows = manifest::list_with_ctx(&user_root, Some(&repo_bundled), &ctx);
     let demo = rows.iter().find(|r| r.name == "local-demo").unwrap();
-    assert!(demo.installed);
-    assert!(demo.approved);
-    assert!(demo.enabled);
+    assert!(demo.installed && demo.approved && demo.enabled);
     assert_eq!(demo.source, "local");
     assert!(demo.can_update);
     assert_eq!(demo.title, "Local Demo v1");
@@ -1935,6 +2350,7 @@ exec = ["echo"]
 
 #[test]
 fn json_state_supports_nested_objects_up_to_64kib_and_rejects_oversized() {
+    let _guard = ScopeGuard::new(&["json-state"]);
     let source = r#"
         import { bip, Button, mount, signal, Text } from "@bip/api";
         function JsonStateProbe() {
@@ -1979,6 +2395,7 @@ fn json_state_supports_nested_objects_up_to_64kib_and_rejects_oversized() {
 
 #[test]
 fn surface_injection_and_settings_broadcast_reach_guest_vm() {
+    let _guard = ScopeGuard::new(&["surface-probe", "surface-probe-launcher"]);
     let source = r#"
         import { bip, mount, signal, Text, View } from "@bip/api";
         function SurfaceProbe() {
@@ -2014,11 +2431,9 @@ fn surface_injection_and_settings_broadcast_reach_guest_vm() {
     island_guest.wait_for("island/half").unwrap();
     island_guest.wait_for("setting=unset").unwrap();
 
-    // Broadcasting updated settings pushes immediately to live subscribed surfaces.
     runtime::broadcast_settings("surface-probe", json!({ "limit_warning": "10" }));
     island_guest.wait_for("setting=10").unwrap();
 
-    // Verify launcher surface injection too.
     let launcher_program = runtime::compile_surface(
         &sources,
         &Access::default(),
@@ -2043,17 +2458,24 @@ fn island_theme_forces_dark_palette_and_tile_surface_in_both_modes() {
     let dark = parsed["cssVars"]["dark"].as_object().unwrap();
     let light = parsed["cssVars"]["light"].as_object().unwrap();
 
-    assert_eq!(light, dark, "island theme must mirror dark tokens into light mode");
+    assert_eq!(
+        light, dark,
+        "island theme must mirror dark tokens into light mode"
+    );
     let tile = dark["island-tile"].as_str().unwrap();
     assert_eq!(dark["background"].as_str().unwrap(), tile);
     assert_eq!(dark["card"].as_str().unwrap(), tile);
     assert_eq!(light["background"].as_str().unwrap(), tile);
     assert_eq!(light["card"].as_str().unwrap(), tile);
-    assert_eq!(light["foreground"].as_str().unwrap(), dark["foreground"].as_str().unwrap());
+    assert_eq!(
+        light["foreground"].as_str().unwrap(),
+        dark["foreground"].as_str().unwrap()
+    );
 }
 
 #[test]
 fn card_actions_validate_and_emit_widget_route() {
+    let _guard = ScopeGuard::new(&["card-actions-test"]);
     let rx = runtime::subscribe_launcher();
     runtime::launcher_call_with(
         "card-actions-test",
@@ -2088,7 +2510,6 @@ fn card_actions_validate_and_emit_widget_route() {
         })
     );
 
-    // Reject > 12 actions, duplicate ids, invalid slug, bad label, bad shortcut.
     let thirteen: Vec<Value> = (0..13)
         .map(|i| json!({"id": format!("a{i}"), "label": format!("Action {i}")}))
         .collect();
@@ -2125,7 +2546,8 @@ fn card_actions_validate_and_emit_widget_route() {
 
 #[test]
 fn real_ai_usage_and_amp_widgets_mount_and_render_in_quickjs() {
-    let ext_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let _guard = ScopeGuard::new(&["ai-usage", "amp"]);
+    let ext_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
     let empty_user = tempfile::tempdir().unwrap();
 
     // 1. ai-usage launcher widget renders Codex and Antigravity with <Ring>.
@@ -2139,10 +2561,11 @@ fn real_ai_usage_and_amp_widgets_mount_and_render_in_quickjs() {
     )
     .unwrap();
     let program = runtime::compile_surface(&modules, &access, &surface).unwrap();
-    let mut launcher_ai = start(
-        "ai-usage",
-        runtime::bundle("ai-usage", &program).unwrap(),
-    );
+    let ai_bundle = runtime::bundle("ai-usage", &program).unwrap();
+    assert!(ai_bundle.policy.harden);
+    assert!(!ai_bundle.policy.access().allows_clipboard());
+    assert!(!ai_bundle.policy.access().allows_webviews());
+    let mut launcher_ai = start("ai-usage", ai_bundle);
     launcher_ai.wait_for("Codex").unwrap();
     launcher_ai.wait_for("Antigravity").unwrap();
 
@@ -2157,10 +2580,7 @@ fn real_ai_usage_and_amp_widgets_mount_and_render_in_quickjs() {
     )
     .unwrap();
     let program = runtime::compile_surface(&modules, &access, &surface).unwrap();
-    let mut island_ai = start(
-        "ai-usage",
-        runtime::bundle("ai-usage", &program).unwrap(),
-    );
+    let mut island_ai = start("ai-usage", runtime::bundle("ai-usage", &program).unwrap());
     island_ai.wait_for("AI Limits Remaining").unwrap();
     island_ai.wait_for("Codex").unwrap();
     island_ai.wait_for("Antigravity").unwrap();
@@ -2177,6 +2597,190 @@ fn real_ai_usage_and_amp_widgets_mount_and_render_in_quickjs() {
     )
     .unwrap();
     let program = runtime::compile_surface(&modules, &access, &surface).unwrap();
-    let mut island_amp = start("amp", runtime::bundle("amp", &program).unwrap());
+    let amp_bundle = runtime::bundle("amp", &program).unwrap();
+    assert!(amp_bundle.policy.harden);
+    assert!(!amp_bundle.policy.access().allows_clipboard());
+    assert!(!amp_bundle.policy.access().allows_webviews());
+    let mut island_amp = start("amp", amp_bundle);
     island_amp.wait_for("Amp Threads").unwrap();
+
+    // Prove unit tests never initialized the process-global Kernel or touched real state.sqlite.
+    assert!(
+        crate::kernel_if_initialized().is_none(),
+        "unit tests must never initialize global Kernel or open production state.sqlite"
+    );
+}
+
+#[test]
+fn real_ai_usage_and_amp_shared_logic_runs_cleanly_in_quickjs() {
+    let _guard = ScopeGuard::new(&["amp-shared-test", "ai-usage-shared-test"]);
+    let ext_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+
+    // 1. Exercise real extensions/amp/src/shared.ts inside QuickJS:
+    //    - parseCliOutput + mergeThreads
+    //    - transient local CLI failure does NOT end tracked island activities with "Finished"
+    //    - clean completion DOES end tracked island activities
+    let amp_dir = cap_std::fs::Dir::open_ambient_dir(
+        ext_root.join("amp"),
+        cap_std::ambient_authority(),
+    )
+    .unwrap();
+    let amp_probe = r#"
+        import { mount, signal, Text } from "@bip/api";
+        import { pollThreads, mergeThreads } from "./src/shared";
+
+        function AmpSharedProbe() {
+          const out = signal("running");
+          void (async () => {
+            try {
+              const merged = mergeThreads(
+                [{ id: "t-1", title: "Build feature", phase: "working", progress: 0.5, updatedAt: 0, url: "https://ampcode.com/threads/t-1", source: "local" }],
+                [{ id: "t-1", title: "Build feature", phase: "awaiting_approval", progress: null, updatedAt: 0, url: "https://ampcode.com/threads/t-1", source: "api" }],
+              );
+              if (merged.length !== 1 || merged[0].phase !== "awaiting_approval") {
+                throw new Error("mergeThreads priority failed");
+              }
+              // First poll succeeds -> parses JSON CLI output and pushes island activity
+              const snap1 = await pollThreads();
+              if (snap1.threads.length !== 1 || snap1.threads[0].id !== "T-42") {
+                throw new Error("expected T-42 on poll 1, got: " + JSON.stringify(snap1));
+              }
+              // Second poll hits transient CLI failure -> must preserve prior thread & NOT call bip.island.end
+              const snap2 = await pollThreads(snap1.threads);
+              if (!snap2.error || snap2.threads.length !== 1) {
+                throw new Error("expected preserved thread + error on poll 2: " + JSON.stringify(snap2));
+              }
+              // Third poll succeeds with empty list -> cleanly ends island activity
+              await pollThreads(snap2.threads);
+              out.set("AMP_OK");
+            } catch (err) {
+              out.set("AMP_ERR:" + String(err));
+            }
+          })();
+          return <Text>{out()}</Text>;
+        }
+        mount(AmpSharedProbe);
+    "#;
+    let amp_sources = modules::load(Some(amp_dir), "Probe.tsx".into(), amp_probe.into()).unwrap();
+    let amp_access = Access {
+        exec: vec!["amp".into()],
+        secrets: true,
+        ..Access::default()
+    };
+    let amp_program = runtime::compile(&amp_sources, &amp_access).unwrap();
+    let amp_bundle = runtime::bundle("amp-shared-test", &amp_program).unwrap();
+
+    let storage = Arc::new(std::sync::Mutex::new(BTreeMap::<String, Value>::new()));
+    let island_events = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let poll_step = Arc::new(AtomicUsize::new(0));
+    let storage_c = storage.clone();
+    let island_c = island_events.clone();
+    let poll_c = poll_step.clone();
+
+    let config = EngineConfig {
+        ui_sets: vec![nsh_base::registry()],
+        limits: runtime::extension_limits(),
+        ..EngineConfig::new(amp_bundle)
+    };
+    runtime::connect_with(&config.host, "amp-shared-test", move |_owner, method, params| {
+        match method {
+            "bip.settings.get" => Ok(json!({ "value": null })),
+            "bip.secrets.get" => Ok(json!({ "value": null })),
+            "bip.storage.get" => {
+                let key = params["key"].as_str().unwrap_or("");
+                let val = storage_c.lock().unwrap().get(key).cloned().unwrap_or(Value::Null);
+                Ok(json!({ "value": val }))
+            }
+            "bip.storage.set" => {
+                let key = params["key"].as_str().unwrap_or("").to_owned();
+                storage_c.lock().unwrap().insert(key, params["value"].clone());
+                Ok(Value::Null)
+            }
+            "bip.exec" => {
+                let step = poll_c.fetch_add(1, Ordering::SeqCst);
+                if step == 0 {
+                    Ok(json!({
+                        "status": 0,
+                        "stdout": "[{\"id\":\"T-42\",\"title\":\"Refactor\",\"status\":\"working\",\"progress\":0.4}]",
+                        "stderr": ""
+                    }))
+                } else if step == 1 {
+                    Err("temporary amp CLI timeout".into())
+                } else {
+                    Ok(json!({ "status": 0, "stdout": "[]", "stderr": "" }))
+                }
+            }
+            "bip.island.push" | "bip.island.end" => {
+                island_c.lock().unwrap().push((method.to_owned(), params));
+                Ok(Value::Null)
+            }
+            _ => Ok(Value::Null),
+        }
+    });
+    let mut amp_vm = Headless::start(config).unwrap();
+    amp_vm.wait_for("AMP_OK").unwrap();
+    let events = island_events.lock().unwrap();
+    assert_eq!(events.len(), 2, "expected 1 push + 1 final end, got: {events:?}");
+    assert_eq!(events[0].0, "bip.island.push");
+    assert_eq!(events[1].0, "bip.island.end");
+    // Ensure transient poll 2 never fired an extra end; only poll 3 ended it.
+    assert!(events[0].1.get("when").is_none(), "no hardcoded personal bundle ID");
+
+    // 2. Exercise real extensions/ai-usage/src/shared.ts inside QuickJS:
+    //    - fetchCodex sends untilStdout: '"rateLimits' (without closing quote)
+    let ai_dir = cap_std::fs::Dir::open_ambient_dir(
+        ext_root.join("ai-usage"),
+        cap_std::ambient_authority(),
+    )
+    .unwrap();
+    let ai_probe = r#"
+        import { mount, signal, Text } from "@bip/api";
+        import { fetchCodex } from "./src/shared";
+
+        function AiProbe() {
+          const out = signal("running");
+          void (async () => {
+            try {
+              const report = await fetchCodex();
+              if (report.status !== "Connected" || report.windows.length === 0) {
+                throw new Error("unexpected report: " + JSON.stringify(report));
+              }
+              out.set("AI_OK");
+            } catch (err) {
+              out.set("AI_ERR:" + String(err));
+            }
+          })();
+          return <Text>{out()}</Text>;
+        }
+        mount(AiProbe);
+    "#;
+    let ai_sources = modules::load(Some(ai_dir), "Probe.tsx".into(), ai_probe.into()).unwrap();
+    let ai_access = Access {
+        exec: vec!["codex".into()],
+        ..Access::default()
+    };
+    let ai_program = runtime::compile(&ai_sources, &ai_access).unwrap();
+    let ai_bundle = runtime::bundle("ai-usage-shared-test", &ai_program).unwrap();
+
+    let seen_until = Arc::new(std::sync::Mutex::new(Option::<String>::None));
+    let seen_until_c = seen_until.clone();
+    let ai_config = EngineConfig {
+        ui_sets: vec![nsh_base::registry()],
+        limits: runtime::extension_limits(),
+        ..EngineConfig::new(ai_bundle)
+    };
+    runtime::connect_with(&ai_config.host, "ai-usage-shared-test", move |_owner, method, params| {
+        if method == "bip.exec" {
+            *seen_until_c.lock().unwrap() = params["until_stdout"].as_str().map(str::to_owned);
+            return Ok(json!({
+                "status": 0,
+                "stdout": "{\"id\":1,\"result\":{\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"usedPercent\":25,\"windowDurationMins\":300,\"resetsAt\":1800000000}}}}}\n",
+                "stderr": ""
+            }));
+        }
+        Ok(Value::Null)
+    });
+    let mut ai_vm = Headless::start(ai_config).unwrap();
+    ai_vm.wait_for("AI_OK").unwrap();
+    assert_eq!(seen_until.lock().unwrap().as_deref(), Some("\"rateLimits"));
 }

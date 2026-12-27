@@ -1,30 +1,34 @@
 //! Windows application discovery (`Shell:AppsFolder`), Windows Settings (`ms-settings:`),
 //! icon extraction (`IShellItemImageFactory`), running-app matching, and app lifecycle actions.
 
-use super::focus::{self, wide};
-use crate::Bundle;
+use super::{
+    focus,
+    win_util::{OwnedHandle, pwstr_to_string_and_free, wide, with_sta},
+};
+use crate::{Bundle, util::base64_encode};
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::{
     collections::{HashMap, HashSet},
     env,
     ffi::c_void,
     path::{Path, PathBuf},
+    ptr,
     sync::{OnceLock, RwLock},
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, SIZE},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, LPARAM, PROPERTYKEY, SIZE},
         Graphics::Gdi::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
             GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
         },
+        Storage::Packaging::Appx::GetApplicationUserModelId,
         System::{
-            Com::{
-                COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-            },
+            LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
             Threading::{
-                GetCurrentProcessId, OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+                GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_TERMINATE, TerminateProcess,
             },
         },
         UI::{
@@ -42,7 +46,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, GUID, Interface, PCWSTR},
+    core::{BOOL, GUID, HRESULT, Interface, PCSTR, PCWSTR, PWSTR},
 };
 
 // Standard Win32 Shell Property Keys (propkey.h).
@@ -54,23 +58,6 @@ const PKEY_LINK_TARGET_PARSING_PATH: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25),
     pid: 2,
 };
-
-struct ComGuard(bool);
-
-impl ComGuard {
-    fn init() -> Self {
-        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        Self(hr.is_ok())
-    }
-}
-
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { CoUninitialize() };
-        }
-    }
-}
 
 #[derive(Clone)]
 struct CachedApp {
@@ -121,18 +108,14 @@ fn settings_bundles() -> Vec<Bundle> {
         .collect()
 }
 
-fn read_shell_str(item: &IShellItem2, key: &windows::Win32::Foundation::PROPERTYKEY) -> Option<String> {
+fn read_shell_str(item: &IShellItem2, key: &PROPERTYKEY) -> Option<String> {
     let raw = unsafe { item.GetString(key) }.ok()?;
-    let text = unsafe { raw.to_string() }.ok();
-    unsafe { CoTaskMemFree(Some(raw.0.cast::<c_void>())) };
-    text.filter(|s| !s.trim().is_empty())
+    pwstr_to_string_and_free(raw).filter(|s| !s.trim().is_empty())
 }
 
 fn read_display_name(item: &IShellItem, sigdn: windows::Win32::UI::Shell::SIGDN) -> Option<String> {
     let raw = unsafe { item.GetDisplayName(sigdn) }.ok()?;
-    let text = unsafe { raw.to_string() }.ok();
-    unsafe { CoTaskMemFree(Some(raw.0.cast::<c_void>())) };
-    text.filter(|s| !s.trim().is_empty())
+    pwstr_to_string_and_free(raw).filter(|s| !s.trim().is_empty())
 }
 
 fn is_non_app_entry(name: &str, id: &str, exe: Option<&str>) -> bool {
@@ -168,105 +151,187 @@ fn is_non_app_entry(name: &str, id: &str, exe: Option<&str>) -> bool {
 /// Enumerate all classic Win32 and packaged MSIX/Store apps from `Shell:AppsFolder`
 /// plus curated Windows Settings (`ms-settings:`) panes.
 pub(crate) fn bundles() -> Vec<Bundle> {
-    let _com = ComGuard::init();
-    let mut apps = Vec::new();
-    let mut seen_ids = HashSet::new();
-    let mut seen_names = HashSet::new();
+    let apps = with_sta(|| {
+        let mut apps = Vec::new();
+        let mut seen_ids = HashSet::new();
+        let mut seen_names = HashSet::new();
 
-    if let Ok(folder) =
-        unsafe { SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) }
-        && let Ok(enumerator) =
-            unsafe { folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }
-    {
-        loop {
-            let mut slot = [None; 1];
-            let mut fetched = 0u32;
-            let hr = unsafe { enumerator.Next(&mut slot, Some(&mut fetched)) };
-            if hr.is_err() || fetched == 0 {
-                break;
-            }
-            let Some(item) = slot[0].take() else {
-                break;
-            };
-            let Some(name) = read_display_name(&item, SIGDN_NORMALDISPLAY) else {
-                continue;
-            };
-            let item2 = item.cast::<IShellItem2>().ok();
-            let aumid = item2
-                .as_ref()
-                .and_then(|i| read_shell_str(i, &PKEY_APP_USER_MODEL_ID))
-                .or_else(|| read_display_name(&item, SIGDN_PARENTRELATIVEPARSING))
-                .or_else(|| read_display_name(&item, SIGDN_DESKTOPABSOLUTEPARSING));
-            let Some(id) = aumid else {
-                continue;
-            };
-            if id.is_empty() || !seen_ids.insert(id.to_ascii_lowercase()) {
-                continue;
-            }
-            let exe = item2
-                .as_ref()
-                .and_then(|i| read_shell_str(i, &PKEY_LINK_TARGET_PARSING_PATH))
-                .filter(|p| !p.trim().is_empty());
+        if let Ok(folder) =
+            unsafe { SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) }
+            && let Ok(enumerator) =
+                unsafe { folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) }
+        {
+            loop {
+                let mut slot = [None; 1];
+                let mut fetched = 0u32;
+                let hr = unsafe { enumerator.Next(&mut slot, Some(&mut fetched)) };
+                if hr.is_err() || fetched == 0 {
+                    break;
+                }
+                let Some(item) = slot[0].take() else {
+                    break;
+                };
+                let Some(name) = read_display_name(&item, SIGDN_NORMALDISPLAY) else {
+                    continue;
+                };
+                let item2 = item.cast::<IShellItem2>().ok();
+                let aumid = item2
+                    .as_ref()
+                    .and_then(|i| read_shell_str(i, &PKEY_APP_USER_MODEL_ID))
+                    .or_else(|| read_display_name(&item, SIGDN_PARENTRELATIVEPARSING))
+                    .or_else(|| read_display_name(&item, SIGDN_DESKTOPABSOLUTEPARSING));
+                let Some(id) = aumid else {
+                    continue;
+                };
+                if id.is_empty() || !seen_ids.insert(id.to_ascii_lowercase()) {
+                    continue;
+                }
+                let exe = item2
+                    .as_ref()
+                    .and_then(|i| read_shell_str(i, &PKEY_LINK_TARGET_PARSING_PATH))
+                    .filter(|p| !p.trim().is_empty());
 
-            // Filter non-application documentation, help files, web shortcuts, and uninstallers
-            // that installers drop into Start Menu / Shell:AppsFolder.
-            if is_non_app_entry(&name, &id, exe.as_deref()) {
-                continue;
-            }
+                if is_non_app_entry(&name, &id, exe.as_deref()) {
+                    continue;
+                }
 
-            let exe_lower = exe.as_ref().map(|p| p.to_ascii_lowercase());
-            let exe_stem_lower = exe
-                .as_ref()
-                .and_then(|p| Path::new(p).file_stem().and_then(|s| s.to_str()))
-                .map(|s| s.to_ascii_lowercase());
-            let mut alternates = Vec::new();
-            if let Some(ref stem) = exe_stem_lower
-                && !stem.eq_ignore_ascii_case(&name)
-            {
-                alternates.push(stem.clone());
-            }
+                let exe_lower = exe.as_ref().map(|p| p.to_ascii_lowercase());
+                let exe_stem_lower = exe
+                    .as_ref()
+                    .and_then(|p| Path::new(p).file_stem().and_then(|s| s.to_str()))
+                    .map(|s| s.to_ascii_lowercase());
+                let mut alternates = Vec::new();
+                if let Some(ref stem) = exe_stem_lower
+                    && !stem.eq_ignore_ascii_case(&name)
+                {
+                    alternates.push(stem.clone());
+                }
 
-            // Deduplicate identical display names across 32/64-bit or user/machine Start Menu folders.
-            let name_key = name.to_ascii_lowercase();
-            if !seen_names.insert(name_key) {
-                continue;
-            }
+                let name_key = name.to_ascii_lowercase();
+                if !seen_names.insert(name_key) {
+                    continue;
+                }
 
-            let target_path = PathBuf::from(format!(r"shell:AppsFolder\{id}"));
-            let bundle = Bundle {
-                id: id.clone(),
-                name,
-                alternates,
-                controls: Vec::new(),
-                path: target_path,
-                settings: false,
-            };
-            apps.push(CachedApp {
-                bundle,
-                exe_lower,
-                exe_stem_lower,
-            });
+                let target_path = PathBuf::from(format!(r"shell:AppsFolder\{id}"));
+                let bundle = Bundle {
+                    id: id.clone(),
+                    name,
+                    alternates,
+                    controls: Vec::new(),
+                    path: target_path,
+                    settings: false,
+                };
+                apps.push(CachedApp {
+                    bundle,
+                    exe_lower,
+                    exe_stem_lower,
+                });
+            }
         }
-    }
+        apps
+    });
 
-    *cache().write().unwrap() = apps.clone();
+    *cache().write().unwrap_or_else(|e| e.into_inner()) = apps.clone();
     let mut out: Vec<Bundle> = apps.into_iter().map(|a| a.bundle).collect();
     out.extend(settings_bundles());
     out
 }
 
-/// Launch a file, URL, `ms-settings:` URI, or `shell:AppsFolder\<AUMID>` target cleanly via ShellExecuteW.
-pub(crate) fn open_target(target: &str, reveal: bool) -> Result<(), String> {
-    if reveal {
-        let arg = format!("/select,\"{}\"", target.replace('"', ""));
-        let status = std::process::Command::new("explorer.exe")
-            .arg(arg)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let _ = status;
-        return Ok(());
+type IlCreateFromPathWFn = unsafe extern "system" fn(PCWSTR) -> *mut c_void;
+type IlFreeFn = unsafe extern "system" fn(*mut c_void);
+type ShOpenFolderAndSelectItemsFn =
+    unsafe extern "system" fn(*const c_void, u32, *const *const c_void, u32) -> HRESULT;
+
+struct ShellRevealFns {
+    il_create_from_path_w: IlCreateFromPathWFn,
+    il_free: IlFreeFn,
+    sh_open_folder_and_select_items: ShOpenFolderAndSelectItemsFn,
+}
+
+fn shell_reveal_fns() -> Option<&'static ShellRevealFns> {
+    static FNS: OnceLock<Option<ShellRevealFns>> = OnceLock::new();
+    FNS.get_or_init(|| {
+        let dll = wide("shell32.dll");
+        let hmod = unsafe { GetModuleHandleW(PCWSTR(dll.as_ptr())) }
+            .or_else(|_| unsafe { LoadLibraryW(PCWSTR(dll.as_ptr())) })
+            .ok()?;
+        let p_create =
+            unsafe { GetProcAddress(hmod, PCSTR(c"ILCreateFromPathW".as_ptr().cast())) }?;
+        let p_free = unsafe { GetProcAddress(hmod, PCSTR(c"ILFree".as_ptr().cast())) }?;
+        let p_open = unsafe {
+            GetProcAddress(
+                hmod,
+                PCSTR(c"SHOpenFolderAndSelectItems".as_ptr().cast()),
+            )
+        }?;
+        // SAFETY: all three exports from `shell32.dll` match their documented Win32 ABIs.
+        unsafe {
+            Some(ShellRevealFns {
+                il_create_from_path_w: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    IlCreateFromPathWFn,
+                >(p_create),
+                il_free: std::mem::transmute::<unsafe extern "system" fn() -> isize, IlFreeFn>(
+                    p_free,
+                ),
+                sh_open_folder_and_select_items: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    ShOpenFolderAndSelectItemsFn,
+                >(p_open),
+            })
+        }
+    })
+    .as_ref()
+}
+
+struct PidlGuard {
+    pidl: *mut c_void,
+    free: IlFreeFn,
+}
+
+impl Drop for PidlGuard {
+    fn drop(&mut self) {
+        if !self.pidl.is_null() {
+            // SAFETY: `self.pidl` was allocated by `ILCreateFromPathW`.
+            unsafe { (self.free)(self.pidl) };
+        }
     }
-    let _com = ComGuard::init();
+}
+
+/// Reveal `target` in File Explorer using `SHOpenFolderAndSelectItems` (avoiding `explorer.exe /select`
+/// quote mangling), falling back to opening the parent folder if PIDL creation fails.
+fn reveal_in_explorer(target: &str) -> Result<(), String> {
+    let target_owned = target.to_owned();
+    with_sta(move || {
+        if let Some(fns) = shell_reveal_fns() {
+            let wpath = wide(&target_owned);
+            let pidl = unsafe { (fns.il_create_from_path_w)(PCWSTR(wpath.as_ptr())) };
+            if !pidl.is_null() {
+                let _guard = PidlGuard {
+                    pidl,
+                    free: fns.il_free,
+                };
+                // Passing cidl = 0 and apidl = NULL with a full item PIDL opens the parent folder
+                // and selects the item directly.
+                let hr = unsafe {
+                    (fns.sh_open_folder_and_select_items)(pidl.cast_const(), 0, ptr::null(), 0)
+                };
+                if hr.is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        // Fallback: open parent directory via ShellExecuteW without shell command-line quoting.
+        let fallback = Path::new(&target_owned)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or(target_owned);
+        shell_execute_open(&fallback)
+    })
+}
+
+fn shell_execute_open(target: &str) -> Result<(), String> {
     let verb = wide("open");
     if target.starts_with("shell:AppsFolder\\") || target.starts_with("shell:AppsFolder/") {
         let explorer = wide("explorer.exe");
@@ -304,30 +369,75 @@ pub(crate) fn open_target(target: &str, reveal: bool) -> Result<(), String> {
     }
 }
 
+/// Launch a file, URL, `ms-settings:` URI, or `shell:AppsFolder\<AUMID>` target cleanly via Shell APIs.
+pub(crate) fn open_target(target: &str, reveal: bool) -> Result<(), String> {
+    if reveal {
+        return reveal_in_explorer(target);
+    }
+    let owned = target.to_owned();
+    with_sta(move || shell_execute_open(&owned))
+}
+
 /// Extract a 64x64 PNG data URI icon for any shell item (`shell:AppsFolder\...`, `.exe`, file, or folder).
 pub(crate) fn icon_data_uri(path: &Path) -> Option<String> {
-    let raw = path.to_str()?;
+    let raw = path.to_str()?.to_owned();
     if raw.starts_with("ms-settings:") {
         return None;
     }
-    let _com = ComGuard::init();
-    let wpath = wide(raw);
-    let item: IShellItem =
-        unsafe { SHCreateItemFromParsingName(PCWSTR(wpath.as_ptr()), None) }.ok()?;
-    let factory: IShellItemImageFactory = item.cast().ok()?;
-    let hbitmap: HBITMAP = unsafe {
-        factory.GetImage(
-            SIZE { cx: 64, cy: 64 },
-            SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
-        )
-    }
-    .ok()?;
-    let png_bytes = hbitmap_to_png(hbitmap);
-    unsafe {
-        let _ = DeleteObject(hbitmap.into());
-    }
-    let png = png_bytes?;
+    let png = with_sta(move || {
+        let wpath = wide(&raw);
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(PCWSTR(wpath.as_ptr()), None) }.ok()?;
+        let factory: IShellItemImageFactory = item.cast().ok()?;
+        let hbitmap: HBITMAP = unsafe {
+            factory.GetImage(
+                SIZE { cx: 64, cy: 64 },
+                SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+            )
+        }
+        .ok()?;
+        let png_bytes = hbitmap_to_png(hbitmap);
+        unsafe {
+            let _ = DeleteObject(hbitmap.into());
+        }
+        png_bytes
+    })?;
     Some(format!("data:image/png;base64,{}", base64_encode(&png)))
+}
+
+/// Convert 32-bit BGRA pixels from `IShellItemImageFactory` (premultiplied ARGB / PARGB or opaque XRGB)
+/// into straight-alpha RGBA for PNG encoding, eliminating dark alpha halos.
+pub(crate) fn bgra_to_straight_rgba(pixels: &mut [u8]) {
+    let mut has_alpha = false;
+    let mut is_premultiplied = true;
+    for px in pixels.chunks_exact_mut(4) {
+        px.swap(0, 2); // BGRA -> RGBA
+        let a = px[3];
+        if a != 0 {
+            has_alpha = true;
+        }
+        if px[0] > a || px[1] > a || px[2] > a {
+            is_premultiplied = false;
+        }
+    }
+    if !has_alpha {
+        for px in pixels.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    } else if is_premultiplied {
+        for px in pixels.chunks_exact_mut(4) {
+            let a = u32::from(px[3]);
+            if a == 0 {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+            } else if a < 255 {
+                px[0] = ((u32::from(px[0]) * 255 + a / 2) / a).min(255) as u8;
+                px[1] = ((u32::from(px[1]) * 255 + a / 2) / a).min(255) as u8;
+                px[2] = ((u32::from(px[2]) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
 }
 
 pub(crate) fn hbitmap_to_png(hbitmap: HBITMAP) -> Option<Vec<u8>> {
@@ -356,7 +466,10 @@ pub(crate) fn hbitmap_to_png(hbitmap: HBITMAP) -> Option<Vec<u8>> {
         },
         ..Default::default()
     };
-    let mut pixels = vec![0u8; (width as usize) * (height as usize) * 4];
+    let byte_len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    let mut pixels = vec![0u8; byte_len];
     let hdc = unsafe { GetDC(None) };
     if hdc.is_invalid() {
         return None;
@@ -378,19 +491,7 @@ pub(crate) fn hbitmap_to_png(hbitmap: HBITMAP) -> Option<Vec<u8>> {
     if lines == 0 {
         return None;
     }
-    // Convert BGRA -> RGBA.
-    let mut has_alpha = false;
-    for px in pixels.chunks_exact_mut(4) {
-        px.swap(0, 2);
-        if px[3] != 0 {
-            has_alpha = true;
-        }
-    }
-    if !has_alpha {
-        for px in pixels.chunks_exact_mut(4) {
-            px[3] = 255;
-        }
-    }
+    bgra_to_straight_rgba(&mut pixels);
     encode_rgba_png(width, height, &pixels)
 }
 
@@ -406,36 +507,34 @@ pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Option<Ve
     Some(out)
 }
 
-pub(crate) fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
-        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
 #[derive(Clone)]
 pub(crate) struct TopWindow {
     pub hwnd: HWND,
     pub pid: u32,
     pub exe_path: String,
     pub exe_stem: String,
+    pub aumid: Option<String>,
+}
+
+/// Query the real packaged Application User Model ID (AUMID) of a running process, if any.
+fn process_aumid(pid: u32) -> Option<String> {
+    let handle =
+        OwnedHandle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+    let mut len = 0u32;
+    let err = unsafe { GetApplicationUserModelId(handle.raw(), &mut len, None) };
+    if err != ERROR_INSUFFICIENT_BUFFER || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    let err = unsafe {
+        GetApplicationUserModelId(handle.raw(), &mut len, Some(PWSTR(buf.as_mut_ptr())))
+    };
+    if err != ERROR_SUCCESS {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16_lossy(&buf[..end]);
+    (!s.is_empty()).then_some(s)
 }
 
 /// Enumerate visible user top-level windows (excluding tool windows and Bip itself).
@@ -480,23 +579,25 @@ pub(crate) fn top_level_windows(exclude_self: bool) -> Vec<TopWindow> {
     unsafe {
         let _ = EnumWindows(Some(enum_proc), LPARAM((&mut state as *mut State) as isize));
     }
-    let mut exe_by_pid: HashMap<u32, Option<(String, String)>> = HashMap::new();
+    let mut info_by_pid: HashMap<u32, Option<(String, String, Option<String>)>> = HashMap::new();
     let mut out = Vec::new();
     for (hwnd, pid) in state.list {
-        let entry = exe_by_pid.entry(pid).or_insert_with(|| {
+        let entry = info_by_pid.entry(pid).or_insert_with(|| {
             let path = focus::process_image_path(pid)?;
             let stem = Path::new(&path)
                 .file_stem()
                 .and_then(|s| s.to_str())?
                 .to_ascii_lowercase();
-            Some((path, stem))
+            let aumid = process_aumid(pid);
+            Some((path, stem, aumid))
         });
-        if let Some((exe_path, exe_stem)) = entry {
+        if let Some((exe_path, exe_stem, aumid)) = entry {
             out.push(TopWindow {
                 hwnd,
                 pid,
                 exe_path: exe_path.clone(),
                 exe_stem: exe_stem.clone(),
+                aumid: aumid.clone(),
             });
         }
     }
@@ -504,6 +605,11 @@ pub(crate) fn top_level_windows(exclude_self: bool) -> Vec<TopWindow> {
 }
 
 fn matches_app_id(win: &TopWindow, id: &str, cached: &[CachedApp]) -> bool {
+    if let Some(ref aumid) = win.aumid
+        && aumid.eq_ignore_ascii_case(id)
+    {
+        return true;
+    }
     let id_lower = id.to_ascii_lowercase();
     let win_lower = win.exe_path.to_ascii_lowercase();
     if win_lower == id_lower || win.exe_stem == id_lower {
@@ -513,6 +619,11 @@ fn matches_app_id(win: &TopWindow, id: &str, cached: &[CachedApp]) -> bool {
         .iter()
         .find(|a| a.bundle.id.eq_ignore_ascii_case(id))
     {
+        if let Some(ref aumid) = win.aumid
+            && aumid.eq_ignore_ascii_case(&app.bundle.id)
+        {
+            return true;
+        }
         if app.exe_lower.as_deref() == Some(win_lower.as_str()) {
             return true;
         }
@@ -523,28 +634,32 @@ fn matches_app_id(win: &TopWindow, id: &str, cached: &[CachedApp]) -> bool {
             return true;
         }
     }
-    // Packaged AUMID often contains package name prefix or exe stem after '!'.
-    if let Some((_, app_part)) = id_lower.split_once('!')
-        && !app_part.is_empty()
-        && win.exe_stem.contains(app_part)
-    {
-        return true;
-    }
     false
 }
 
 /// Return currently running apps matching discovered bundles (or fallback exe bundles).
 pub(crate) fn running() -> Vec<Bundle> {
     let windows = top_level_windows(true);
-    let cached = cache().read().unwrap().clone();
+    let cached = cache().read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for win in &windows {
         let win_lower = win.exe_path.to_ascii_lowercase();
-        if let Some(app) = cached.iter().find(|a| {
-            a.exe_lower.as_deref() == Some(win_lower.as_str())
-                || a.exe_stem_lower.as_deref() == Some(win.exe_stem.as_str())
-        }) {
+        let matched = win
+            .aumid
+            .as_deref()
+            .and_then(|aumid| {
+                cached
+                    .iter()
+                    .find(|a| a.bundle.id.eq_ignore_ascii_case(aumid))
+            })
+            .or_else(|| {
+                cached.iter().find(|a| {
+                    a.exe_lower.as_deref() == Some(win_lower.as_str())
+                        || a.exe_stem_lower.as_deref() == Some(win.exe_stem.as_str())
+                })
+            });
+        if let Some(app) = matched {
             if seen.insert(app.bundle.id.to_ascii_lowercase()) {
                 out.push(app.bundle.clone());
             }
@@ -555,7 +670,7 @@ pub(crate) fn running() -> Vec<Bundle> {
                 .unwrap_or(&win.exe_stem)
                 .to_owned();
             out.push(Bundle {
-                id: win.exe_path.clone(),
+                id: win.aumid.clone().unwrap_or_else(|| win.exe_path.clone()),
                 name,
                 alternates: vec![],
                 controls: vec![],
@@ -569,7 +684,7 @@ pub(crate) fn running() -> Vec<Bundle> {
 
 /// Perform `toggle`, `hide`, `quit-app`, `force-quit`, or `restart-app` on a Windows application.
 pub(crate) fn app_action(id: &str, action: &str) -> Result<(), String> {
-    let cached = cache().read().unwrap().clone();
+    let cached = cache().read().unwrap_or_else(|e| e.into_inner()).clone();
     let matching: Vec<TopWindow> = top_level_windows(true)
         .into_iter()
         .filter(|w| matches_app_id(w, id, &cached))
@@ -622,7 +737,12 @@ pub(crate) fn app_action(id: &str, action: &str) -> Result<(), String> {
         "quit-app" => {
             for w in &matching {
                 unsafe {
-                    let _ = PostMessageW(Some(w.hwnd), WM_CLOSE, Default::default(), Default::default());
+                    let _ = PostMessageW(
+                        Some(w.hwnd),
+                        WM_CLOSE,
+                        Default::default(),
+                        Default::default(),
+                    );
                 }
             }
             Ok(())
@@ -631,8 +751,8 @@ pub(crate) fn app_action(id: &str, action: &str) -> Result<(), String> {
             let pids: HashSet<u32> = matching.iter().map(|w| w.pid).collect();
             for pid in pids {
                 if let Ok(handle) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
-                    let _ = unsafe { TerminateProcess(handle, 1) };
-                    let _ = unsafe { CloseHandle(handle) };
+                    let handle = OwnedHandle(handle);
+                    let _ = unsafe { TerminateProcess(handle.raw(), 1) };
                 }
             }
             Ok(())
@@ -640,7 +760,12 @@ pub(crate) fn app_action(id: &str, action: &str) -> Result<(), String> {
         "restart-app" => {
             for w in &matching {
                 unsafe {
-                    let _ = PostMessageW(Some(w.hwnd), WM_CLOSE, Default::default(), Default::default());
+                    let _ = PostMessageW(
+                        Some(w.hwnd),
+                        WM_CLOSE,
+                        Default::default(),
+                        Default::default(),
+                    );
                 }
             }
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -660,7 +785,9 @@ pub(crate) fn app_action(id: &str, action: &str) -> Result<(), String> {
 }
 
 /// Watch Windows Start Menu Programs folders so installed/removed apps refresh automatically.
-pub(crate) fn watch_apps(changed: impl Fn() + Send + Sync + 'static) -> Result<Box<dyn Send>, String> {
+pub(crate) fn watch_apps(
+    changed: impl Fn() + Send + Sync + 'static,
+) -> Result<Box<dyn Send>, String> {
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res
             && !matches!(ev.kind, EventKind::Access(_))
@@ -700,20 +827,44 @@ mod tests {
 
     #[test]
     fn extracts_png_icon_for_real_windows_executable() {
-        let notepad = Path::new(r"C:\Windows\System32\notepad.exe");
-        if notepad.exists() {
-            let uri = icon_data_uri(notepad).expect("expected PNG data URI for notepad.exe");
-            assert!(uri.starts_with("data:image/png;base64,"));
-            assert!(uri.len() > 100);
-        }
+        let exe = env::current_exe().expect("current_exe available");
+        assert!(exe.exists(), "expected current test executable to exist");
+        let uri = icon_data_uri(&exe).expect("expected PNG data URI for current executable");
+        assert!(uri.starts_with("data:image/png;base64,"));
+        assert!(uri.len() > 100);
     }
 
     #[test]
-    fn base64_matches_rfc4648_vectors() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    fn aumid_matching_never_false_matches_app_substring() {
+        let whatsapp = TopWindow {
+            hwnd: HWND::default(),
+            pid: 100,
+            exe_path: r"C:\Program Files\WindowsApps\WhatsApp\WhatsApp.exe".into(),
+            exe_stem: "whatsapp".into(),
+            aumid: Some("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".into()),
+        };
+        let calc = TopWindow {
+            hwnd: HWND::default(),
+            pid: 200,
+            exe_path: r"C:\Program Files\WindowsApps\Calc\CalculatorApp.exe".into(),
+            exe_stem: "calculatorapp".into(),
+            aumid: Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()),
+        };
+        let calc_id = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+        assert!(!matches_app_id(&whatsapp, calc_id, &[]));
+        assert!(matches_app_id(&calc, calc_id, &[]));
+    }
+
+    #[test]
+    fn unpremultiplies_pargb_alpha_and_handles_opaque_rgb() {
+        // 50% translucent white in premultiplied BGRA -> straight RGBA (255, 255, 255, 128).
+        let mut pargb = [128u8, 128, 128, 128, 0, 0, 0, 0];
+        bgra_to_straight_rgba(&mut pargb);
+        assert_eq!(pargb, [255, 255, 255, 128, 0, 0, 0, 0]);
+
+        // All-zero alpha XRGB bitmap -> promoted to opaque 255 alpha with B<->R swapped.
+        let mut xrgb = [10u8, 20, 30, 0];
+        bgra_to_straight_rgba(&mut xrgb);
+        assert_eq!(xrgb, [30, 20, 10, 255]);
     }
 }

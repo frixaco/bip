@@ -1,7 +1,8 @@
-import { UrlScheme, cleanup, computed, effect, mount, signal } from "nsh";
+import { UrlScheme, cleanup, computed, effect, host, mount, signal } from "nsh";
 import { Application, Tray, Window, displays } from "nsh/desktop";
 import { Bip, Extensions, type ResultRow } from "bip-native";
 import trayAwakeIcon from "./assets/icon/tray-awake.svg";
+import { invalidateClipboardCache } from "./src/features/clipboard";
 import { backgroundTasks } from "./src/features/extensions";
 import { OnboardingWindow, initOnboarding, onboardingOpen } from "./src/onboarding/Onboarding";
 import { openLink } from "./src/palette/Links";
@@ -23,7 +24,13 @@ import {
   section,
   type ExtensionCardAction,
 } from "./src/state/profile";
-import { checkForUpdates, installReadyUpdate, isLoopbackFeedUrl, readyUpdate } from "./src/state/updates";
+import {
+  checkForUpdates,
+  consumeSelfUpdateEvent,
+  installReadyUpdate,
+  isLoopbackFeedUrl,
+  readyUpdate,
+} from "./src/state/updates";
 import { SettingsWindow } from "./src/settings/Settings";
 import { deliverCapturedShortcut } from "./src/settings/Bindings";
 import { Cleaning } from "./src/features/cleaning";
@@ -65,11 +72,12 @@ function App(p: { interactive: boolean }) {
   const focused = signal(true);
   const cleaning = signal(false);
   const revision = signal(0);
-  let execute: (row: ResultRow, args: string[], background?: boolean) => void;
-  let search: (text: string) => void;
-  let currentPage: () => string;
+  let execute: ((row: ResultRow, args: string[], background?: boolean) => void) | undefined;
+  let search: ((text: string) => void) | undefined;
+  let currentPage: (() => string) | undefined;
   let resetPalette: (() => void) | undefined;
   let onPaletteHide: (() => void) | undefined;
+  let activeScriptCount: (() => number) | undefined;
   let hiddenAt = 0;
 
   function hide(clean = false) {
@@ -159,6 +167,7 @@ function App(p: { interactive: boolean }) {
     if (disposed) return;
     switch (ev.kind) {
       case "copied":
+        invalidateClipboardCache();
         return announce("Copied", "✓");
       case "level":
         return announce(ev.channel === "volume" ? "Volume" : "Brightness", ev.muted ? "Muted" : `${ev.percent}%`);
@@ -171,10 +180,15 @@ function App(p: { interactive: boolean }) {
       case "audio":
         return checkMixer();
       case "updates": {
+        if (consumeSelfUpdateEvent()) return;
         const mode = profile()?.values.updates?.mode ?? "ask";
         await checkForUpdates({ quiet: true, force: true, mode });
         if (!disposed && mode === "install" && readyUpdate()?.canInstall && !visible() && !cleaning()) {
-          await installReadyUpdate({ force: false, paletteVisible: visible(), activeScriptCount: 0 });
+          await installReadyUpdate({
+            force: false,
+            paletteVisible: visible(),
+            activeScriptCount: activeScriptCount?.() ?? 0,
+          });
         }
         return;
       }
@@ -207,10 +221,10 @@ function App(p: { interactive: boolean }) {
           if (!visible()) show(true);
           return message.set("Command unavailable");
         }
-        if (visible() && currentPage() === row.id && row.actions[0] === "view") {
+        if (visible() && currentPage?.() === row.id && row.actions[0] === "view") {
           return hide();
         }
-        execute(row, args, true);
+        execute?.(row, args, true);
       }
     }
   }
@@ -235,7 +249,7 @@ function App(p: { interactive: boolean }) {
     islandWasEnabled = enabled;
   });
 
-  const stopExt = Extensions.onLauncherEvent(raw => {
+  const handleLauncherEvent = (raw: unknown) => {
     if (disposed || !raw || typeof raw !== "object") return;
     const ev = raw as {
       kind?: string;
@@ -252,7 +266,12 @@ function App(p: { interactive: boolean }) {
       const next = Array.isArray(ev.actions) ? ev.actions : [];
       cardActions.update(prev => ({ ...prev, [ev.widget!]: next }));
     }
-  });
+  };
+  const stopExt = Extensions.onLauncherEvent(handleLauncherEvent);
+  cleanup(host.on("launcher-event", handleLauncherEvent));
+  cleanup(host.on("hotkey-captured", raw => {
+    if (!disposed && typeof raw === "string") deliverCapturedShortcut(raw);
+  }));
   cleanup(() => { void Promise.resolve(stopExt).then(unsubscribe => { if (typeof unsubscribe === "function") unsubscribe(); }).catch(() => {}); });
   const ready = refresh("start");
   ready.then(checkMixer).catch(fail);
@@ -264,7 +283,11 @@ function App(p: { interactive: boolean }) {
     await checkForUpdates({ quiet: true, mode });
     if (disposed) return;
     if (mode === "install" && readyUpdate()?.canInstall && !visible() && !cleaning()) {
-      await installReadyUpdate({ force: false, paletteVisible: visible(), activeScriptCount: 0 });
+      await installReadyUpdate({
+        force: false,
+        paletteVisible: visible(),
+        activeScriptCount: activeScriptCount?.() ?? 0,
+      });
     }
   }).catch(() => {});
   cleanup(UrlScheme.on("open", ({ url }) => {
@@ -273,8 +296,8 @@ function App(p: { interactive: boolean }) {
       if (disposed || !link || cleaning()) return;
       section.set("");
       show(true);
-      if (link.kind === "search") search(link.text);
-      else execute(link.row, link.args);
+      if (link.kind === "search") search?.(link.text);
+      else execute?.(link.row, link.args);
     }).catch(fail);
   }));
 
@@ -287,8 +310,8 @@ function App(p: { interactive: boolean }) {
       onFocusChange={({ focused: next }) => { focused.set(next); if (!next && visible()) hide(); }}>
       <Palette hide={hide} show={() => { section.set(""); if (!visible()) show(true); }}
         visible={visible()} focused={focused()} settings={settings}
-        connect={(run, find, page, reset, onHide) => {
-          execute = run; search = find; currentPage = page; resetPalette = reset; onPaletteHide = onHide;
+        connect={(run, find, page, reset, onHide, activeScripts) => {
+          execute = run; search = find; currentPage = page; resetPalette = reset; onPaletteHide = onHide; activeScriptCount = activeScripts;
         }}
         clean={() => { cleaning.set(true); hide(true); }} />
     </Window>

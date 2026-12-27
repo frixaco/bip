@@ -39,29 +39,42 @@ function Find-Iscc {
 function Find-SignTool {
     $cmd = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    $kits = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
-        Sort-Object FullName -Descending |
-        Select-Object -First 1
-    if ($kits) { return $kits.FullName }
+    $kitArchs = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq "Arm64") {
+        @("arm64", "x64")
+    } else {
+        @("x64", "arm64")
+    }
+    foreach ($kitArch in $kitArchs) {
+        $kits = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\$kitArch\signtool.exe" -ErrorAction SilentlyContinue |
+            Where-Object {
+                $parsed = $null
+                [version]::TryParse($_.Directory.Parent.Name, [ref]$parsed)
+            } |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+            Select-Object -First 1
+        if ($kits) { return $kits.FullName }
+    }
     throw "signtool.exe not found in PATH or Windows 10/11 SDK."
 }
 
 function Invoke-CodeSign {
     param([string]$FilePath)
 
-    if (-not $env:BIP_SIGN_CERT -and -not $env:BIP_SIGN_THUMBPRINT) {
+    if (-not $env:BIP_SIGN_THUMBPRINT -and -not $env:BIP_SIGN_CERT) {
         return
     }
     $signtool = Find-SignTool
-    $timestamp = if ($env:BIP_SIGN_TIMESTAMP) { $env:BIP_SIGN_TIMESTAMP } else { "http://timestamp.digicert.com" }
+    $timestamp = if ($env:BIP_SIGN_TIMESTAMP) { $env:BIP_SIGN_TIMESTAMP } else { "https://timestamp.digicert.com" }
     $signArgs = @("sign", "/fd", "SHA256", "/tr", $timestamp, "/td", "SHA256")
-    if ($env:BIP_SIGN_CERT) {
+    # Prefer BIP_SIGN_THUMBPRINT (Windows certificate store) over passing a PFX password on the CLI.
+    if ($env:BIP_SIGN_THUMBPRINT) {
+        $signArgs += @("/sha1", $env:BIP_SIGN_THUMBPRINT)
+    } elseif ($env:BIP_SIGN_CERT) {
         $signArgs += @("/f", $env:BIP_SIGN_CERT)
         if ($env:BIP_SIGN_PASSWORD) {
+            Write-Warning "Passing BIP_SIGN_PASSWORD to signtool /p exposes the password in process arguments; prefer BIP_SIGN_THUMBPRINT with the Windows certificate store."
             $signArgs += @("/p", $env:BIP_SIGN_PASSWORD)
         }
-    } elseif ($env:BIP_SIGN_THUMBPRINT) {
-        $signArgs += @("/sha1", $env:BIP_SIGN_THUMBPRINT)
     }
     $signArgs += $FilePath
     Write-Host "Signing $FilePath..."
@@ -119,7 +132,8 @@ try {
             Remove-Item -Force -ErrorAction SilentlyContinue
 
         Write-Host "Packaging NSH Windows app ($Name $Version build $Build, $Arch)..."
-        & pwsh -NoProfile -File (Join-Path $RepoRoot "scripts\nsh.ps1") package --target windows -o $Stage
+        $PowerShellExe = (Get-Process -Id $PID).Path
+        & $PowerShellExe -NoProfile -File (Join-Path $RepoRoot "scripts\nsh.ps1") package --target windows -o $Stage
         if ($LASTEXITCODE -ne 0) {
             throw "nsh package --target windows failed with exit code $LASTEXITCODE"
         }
@@ -165,12 +179,20 @@ try {
         Copy-Item -Path (Join-Path $RepoRoot "packages\api\index.tsx") -Destination (Join-Path $SdkDir "index.tsx") -Force
 
         # Bundle first-party extensions next to Bip.exe (read by bundled_root_from_exe).
+        $ExtensionManifests = @(
+            Get-ChildItem -Path (Join-Path $RepoRoot "extensions\*\extension.toml") -File -ErrorAction SilentlyContinue |
+                Sort-Object { $_.Directory.Name }
+        )
+        if ($ExtensionManifests.Count -eq 0) {
+            throw "No bundled extensions found under extensions\*\extension.toml"
+        }
         $BundledExt = Join-Path $AppDir "Extensions"
-        foreach ($Ext in @("ai-usage", "amp")) {
-            $SrcExt = Join-Path $RepoRoot "extensions\$Ext"
+        foreach ($Manifest in $ExtensionManifests) {
+            $SrcExt = $Manifest.Directory.FullName
+            $Ext = $Manifest.Directory.Name
             $DstExt = Join-Path $BundledExt $Ext
             New-Item -ItemType Directory -Force -Path $DstExt | Out-Null
-            Copy-Item -Path (Join-Path $SrcExt "extension.toml") -Destination (Join-Path $DstExt "extension.toml") -Force
+            Copy-Item -Path $Manifest.FullName -Destination (Join-Path $DstExt "extension.toml") -Force
             Copy-Item -Path (Join-Path $SrcExt "src") -Destination (Join-Path $DstExt "src") -Recurse -Force
             Get-ChildItem -Path $DstExt -Recurse -Force -Include ".DS_Store", "node_modules" |
                 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
@@ -182,14 +204,19 @@ try {
 
         # Verify final layout before moving to output directory.
         $IconPath = Join-Path $AppDir "nsh\icon.ico"
-        foreach ($Required in @(
+        $RequiredPaths = @(
             (Join-Path $AppDir "$Name.exe"),
             (Join-Path $AppDir "bin\bip.exe"),
             $IconPath,
-            (Join-Path $AppDir "Extensions\ai-usage\extension.toml"),
-            (Join-Path $AppDir "Extensions\amp\extension.toml"),
+            (Join-Path $AppDir "LICENSE"),
             (Join-Path $AppDir "ExtensionSDK\index.tsx")
-        )) {
+        )
+        foreach ($Manifest in $ExtensionManifests) {
+            $Ext = $Manifest.Directory.Name
+            $RequiredPaths += (Join-Path $AppDir "Extensions\$Ext\extension.toml")
+            $RequiredPaths += (Join-Path $AppDir "Extensions\$Ext\src")
+        }
+        foreach ($Required in $RequiredPaths) {
             if (-not (Test-Path $Required)) {
                 throw "Package verification failed: missing $Required"
             }

@@ -27,14 +27,14 @@ test("translation actions use only the current answer and skip calculator histor
   await app.waitUntil(() => app.texts().some(t => t.includes("Unavailable")));
   expect(app.texts()).not.toContain("Actions");
   await app.clear("id:palette");
-  await app.paste("id:palette", { text: "今は今 in eng" });
+  await app.paste("id:palette", { text: "今は今 in engl" });
   await app.waitFor("Now is now");
   expect(app.shows("id:calc-recent")).toBe(false);
-  await app.type("id:palette", "lish");
+  await app.type("id:palette", "ish");
   await app.keyboard.press("mod+k");
   await app.waitFor("Paste Translation");
   await app.press("id:action-panel >> Copy Translation");
   expect(writes).toEqual([["Now is now", false]]);
   expect(history).toEqual([]);
-  expect(requests).toEqual(["hello in german", "今は今 in eng"]);
+  expect(requests).toEqual(["hello in german", "今は今 in engl"]);
 });

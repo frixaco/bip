@@ -9,26 +9,67 @@ use bip_core::{
 use bip_platform::{Desktop, Native, island::IslandDisplay, login::Login, processes::LocalSocket};
 use nsh_core::{JsonValue, prelude::*};
 use serde_json::json;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-static INSTANCE: OnceLock<Result<Kernel<Native>, String>> = OnceLock::new();
-static STARTUP: OnceLock<Result<Startup, String>> = OnceLock::new();
+static INSTANCE: OnceLock<&'static Kernel<Native>> = OnceLock::new();
+static INSTANCE_INIT: Mutex<()> = Mutex::new(());
+static STARTUP: OnceLock<&'static Startup> = OnceLock::new();
+static STARTUP_INIT: Mutex<()> = Mutex::new(());
+
+pub(crate) fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            mutex.clear_poison();
+            poisoned.into_inner()
+        }
+    }
+}
+
+pub(crate) fn read_rwlock<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    match lock.read() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            lock.clear_poison();
+            poisoned.into_inner()
+        }
+    }
+}
+
+pub(crate) fn write_rwlock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    match lock.write() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            lock.clear_poison();
+            poisoned.into_inner()
+        }
+    }
+}
+
+pub(crate) fn kernel_if_initialized() -> Option<&'static Kernel<Native>> {
+    INSTANCE.get().copied()
+}
 
 pub(crate) fn kernel() -> Result<&'static Kernel<Native>, String> {
-    INSTANCE
-        .get_or_init(|| {
-            let platform = Native::default();
-            let config = platform.config_dir()?;
-            let data = platform.data_dir()?;
-            Kernel::open(platform, config, data)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    if let Some(k) = INSTANCE.get() {
+        return Ok(*k);
+    }
+    let _guard = lock_mutex(&INSTANCE_INIT);
+    if let Some(k) = INSTANCE.get() {
+        return Ok(*k);
+    }
+    let platform = Native;
+    let config = platform.config_dir()?;
+    let data = platform.data_dir()?;
+    let k = Kernel::open(platform, config, data)?;
+    let leaked: &'static Kernel<Native> = Box::leak(Box::new(k));
+    let _ = INSTANCE.set(leaked);
+    Ok(leaked)
 }
 
 pub(crate) fn recovery() -> Option<&'static Recovery> {
     match STARTUP.get()? {
-        Ok(Startup::Run(state)) => state.as_ref(),
+        Startup::Run(state) => state.as_ref(),
         _ => None,
     }
 }
@@ -106,7 +147,7 @@ fn commands() -> Result<(), String> {
         .flat_map(|e| e.commands)
         .map(|c| (c.id, c.title, c.action))
         .collect();
-    k.catalog.write().unwrap().set_extensions(commands);
+    write_rwlock(&k.catalog).set_extensions(commands);
     Ok(())
 }
 
@@ -120,7 +161,7 @@ impl Bip {
     /// Returns whether this host may take keyboard focus.
     pub async fn prepare_launch() -> Result<bool, String> {
         worker(|| {
-            let platform = Native::default();
+            let platform = Native;
             platform.launch().map(|_| platform.interactive())
         })
         .await
@@ -129,14 +170,21 @@ impl Bip {
     /// Attach this shell engine before any extension, watcher or app window starts.
     pub fn attach() -> Result<bool, String> {
         recovery::shell_thread();
-        STARTUP
-            .get_or_init(|| {
-                let platform = Native::default();
-                recovery::start(&platform, &platform.data_dir()?)
-            })
-            .as_ref()
-            .map(|startup| matches!(startup, Startup::Run(_)))
-            .map_err(Clone::clone)
+        let startup = if let Some(s) = STARTUP.get() {
+            *s
+        } else {
+            let _guard = lock_mutex(&STARTUP_INIT);
+            if let Some(s) = STARTUP.get() {
+                *s
+            } else {
+                let platform = Native;
+                let value = recovery::start(&platform, &platform.data_dir()?)?;
+                let leaked: &'static Startup = Box::leak(Box::new(value));
+                let _ = STARTUP.set(leaked);
+                leaked
+            }
+        };
+        Ok(matches!(startup, Startup::Run(_)))
     }
 
     /// A requested quit should leave the agent stopped until the next launch.
@@ -256,7 +304,7 @@ impl Bip {
 
     /// Resolve a catalog command selected by a global key.
     pub fn find(id: String) -> Result<Option<ResultRow>, String> {
-        Ok(kernel()?.catalog.read().unwrap().find(&id).map(Into::into))
+        Ok(read_rwlock(&kernel()?.catalog).find(&id).map(Into::into))
     }
 
     /// Revoke a pending confirmation when its question is dismissed.
@@ -299,30 +347,49 @@ impl Bip {
         token: Option<String>,
     ) -> Result<JsonValue, String> {
         let (tx, rx) = async_channel::bounded(2);
+        let (done_tx, done_rx) = async_channel::bounded::<()>(1);
         spawn(async move {
             while let Ok(text) = rx.recv().await {
                 output.post(text);
             }
+            let _ = done_tx.try_send(());
         });
-        worker(move || {
+        let outcome = worker(move || {
             let mut preview = std::collections::VecDeque::new();
             let mut last = None;
+            let mut dirty = false;
             let result =
                 kernel()?.run_command(&id, &query, &args, token.as_deref(), &mut |bytes| {
                     preview.extend(bytes);
                     preview.drain(..preview.len().saturating_sub(64 * 1024));
+                    if !bytes.is_empty() {
+                        dirty = true;
+                    }
                     let now = std::time::Instant::now();
                     if last.is_none_or(|t| now.duration_since(t).as_millis() >= 50) {
                         // The start notification must not throttle the first line.
                         last = (!bytes.is_empty()).then_some(now);
-                        let _ = tx.try_send(
-                            String::from_utf8_lossy(preview.make_contiguous()).into_owned(),
-                        );
+                        if tx
+                            .try_send(
+                                String::from_utf8_lossy(preview.make_contiguous()).into_owned(),
+                            )
+                            .is_ok()
+                        {
+                            dirty = false;
+                        }
                     }
-                })?;
-            Ok(json!(result))
+                });
+            if dirty && !preview.is_empty() {
+                let _ = tx.send_blocking(
+                    String::from_utf8_lossy(preview.make_contiguous()).into_owned(),
+                );
+            }
+            drop(tx);
+            result.map(|r| json!(r))
         })
-        .await
+        .await;
+        let _ = done_rx.recv().await;
+        outcome
     }
 
     /// Run an action on a matching result, never a path supplied by a view.
@@ -409,11 +476,7 @@ impl Bip {
         answer: String,
         action: String,
     ) -> Result<String, String> {
-        kernel()?
-            .catalog
-            .read()
-            .unwrap()
-            .calculation_text(&query, &answer, &action)
+        read_rwlock(&kernel()?.catalog).calculation_text(&query, &answer, &action)
     }
 
     /// Query past answers without evaluating them again.

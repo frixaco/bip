@@ -3,7 +3,7 @@ use fff_search::{FFFMode, FrecencyTracker, QueryTracker};
 use std::{
     collections::HashSet,
     path::{Component, Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 mod index;
@@ -27,7 +27,7 @@ pub struct FileSource {
     open_first: bool,
     hidden: bool,
     updates: OnceLock<async_channel::Sender<Event>>,
-    index: OnceLock<Result<Box<dyn FileSearch>, String>>,
+    index: Mutex<Option<Arc<dyn FileSearch>>>,
 }
 
 impl FileSource {
@@ -73,7 +73,7 @@ impl FileSource {
             open_first,
             hidden: s.hidden == Some(true),
             updates: OnceLock::new(),
-            index: OnceLock::new(),
+            index: Mutex::new(None),
         }))
     }
 
@@ -87,18 +87,20 @@ impl FileSource {
         self.updates.get_or_init(|| updates.clone());
     }
 
-    fn engine(&self) -> Result<&dyn FileSearch, String> {
-        self.index
-            .get_or_init(|| {
-                let data = self
-                    .data
-                    .as_deref()
-                    .ok_or("Missing file search data directory")?;
-                Files::new(&self.roots, data, self.updates.get())
-                    .map(|files| Box::new(files) as Box<dyn FileSearch>)
-            })
+    fn engine(&self) -> Result<Arc<dyn FileSearch>, String> {
+        let mut slot = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = slot.as_ref() {
+            return Ok(existing.clone());
+        }
+        let data = self
+            .data
             .as_deref()
-            .map_err(Clone::clone)
+            .ok_or("Missing file search data directory")?;
+        // Do not cache transient init errors (e.g. an unmounted volume) permanently.
+        let files: Arc<dyn FileSearch> =
+            Arc::new(Files::new(&self.roots, data, self.updates.get())?);
+        *slot = Some(files.clone());
+        Ok(files)
     }
 
     /// Cold index construction runs on the calling search worker, never in configured().
@@ -243,7 +245,7 @@ impl FileSearch for Files {
             let last = self
                 .queries
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .get_last_query_entry(&query.to_lowercase(), Path::new("/"), 1)
                 .map_err(|e| e.to_string())?;
             for hit in &mut hits {
@@ -300,7 +302,7 @@ impl FileSearch for Files {
         if !query.is_empty() {
             self.queries
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .track_query_completion(&query.to_lowercase(), Path::new("/"), path)
                 .map_err(|e| e.to_string())?;
         }

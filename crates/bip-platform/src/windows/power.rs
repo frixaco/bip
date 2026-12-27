@@ -1,35 +1,34 @@
 //! Windows Keep Awake (`PowerCreateRequest` + `GetSystemPowerStatus` + `EnumDisplayMonitors`)
-//! and Closed-Lid power-plan control (`powercfg` `SUB_BUTTONS LIDACTION` with crash-safe journal).
+//! and Closed-Lid power-plan control via native `powrprof` APIs (locale-independent) with crash-safe journal.
 
-use super::{apps, focus::wide};
-use crate::{
-    lid::LidSession,
-    power::Conditions,
-};
+use super::{apps, win_util::wide};
+use crate::{lid::LidSession, power::Conditions};
 use std::{
     ffi::c_void,
     fs,
     mem::size_of,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
+    ptr,
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, LPARAM, RECT},
+        Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LPARAM, LocalFree, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         System::{
             Power::{
-                GetSystemPowerStatus, PowerClearRequest, PowerCreateRequest,
-                PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
-                SYSTEM_POWER_STATUS,
+                GetSystemPowerStatus, PowerClearRequest, PowerCreateRequest, PowerGetActiveScheme,
+                PowerReadACValueIndex, PowerReadDCValueIndex, PowerRequestDisplayRequired,
+                PowerRequestSystemRequired, PowerSetActiveScheme, PowerSetRequest,
+                PowerWriteACValueIndex, PowerWriteDCValueIndex, SYSTEM_POWER_STATUS,
             },
             StationsAndDesktops::{
-                CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, OpenInputDesktop,
-                UOI_NAME,
+                CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
+                OpenInputDesktop, UOI_NAME,
             },
-            SystemServices::POWER_REQUEST_CONTEXT_VERSION,
+            SystemServices::{
+                GUID_LIDCLOSE_ACTION, GUID_SYSTEM_BUTTON_SUBGROUP, GUID_VIDEO_POWERDOWN_TIMEOUT,
+                GUID_VIDEO_SUBGROUP, POWER_REQUEST_CONTEXT_VERSION,
+            },
             Threading::{
                 POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
             },
@@ -38,10 +37,9 @@ use windows::{
             INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
         },
     },
-    core::{BOOL, PWSTR},
+    core::{BOOL, GUID, PWSTR},
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LID_JOURNAL_FILE: &str = "lid-restore.json";
 
 /// Active Win32 PowerRequest handle. Safe to drop on any thread (unlike `SetThreadExecutionState`).
@@ -100,27 +98,26 @@ pub(crate) fn assert_awake(display: bool) -> Result<Box<dyn Send>, String> {
 }
 
 fn monitor_count() -> usize {
-    static COUNT: AtomicUsize = AtomicUsize::new(0);
     unsafe extern "system" fn count_cb(
         _: HMONITOR,
         _: HDC,
         _: *mut RECT,
         data: LPARAM,
     ) -> BOOL {
-        let counter = unsafe { &*(data.0 as *const AtomicUsize) };
-        counter.fetch_add(1, Ordering::Relaxed);
+        let count = unsafe { &mut *(data.0 as *mut usize) };
+        *count += 1;
         BOOL(1)
     }
-    COUNT.store(0, Ordering::Relaxed);
+    let mut count: usize = 0;
     let _ = unsafe {
         EnumDisplayMonitors(
             None,
             None,
             Some(count_cb),
-            LPARAM(&raw const COUNT as isize),
+            LPARAM((&mut count as *mut usize) as isize),
         )
     };
-    COUNT.load(Ordering::Relaxed)
+    count
 }
 
 fn session_locked() -> bool {
@@ -128,7 +125,7 @@ fn session_locked() -> bool {
         OpenInputDesktop(
             Default::default(),
             false,
-            windows::Win32::System::StationsAndDesktops::DESKTOP_ACCESS_FLAGS(DESKTOP_READOBJECTS.0),
+            DESKTOP_ACCESS_FLAGS(DESKTOP_READOBJECTS.0),
         )
     };
     let Ok(hdesk) = desktop else {
@@ -240,49 +237,84 @@ pub(crate) fn move_pointer() -> Result<(), String> {
     Ok(())
 }
 
-fn powercfg(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("powercfg")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Could not run powercfg: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(if stderr.is_empty() {
-            format!("powercfg exited with {}", out.status)
-        } else {
-            stderr
-        });
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+// ── Native locale-independent `powrprof` power-plan helpers ─────────────────
+
+fn format_guid(guid: &GUID) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        guid.data1,
+        guid.data2,
+        guid.data3,
+        guid.data4[0],
+        guid.data4[1],
+        guid.data4[2],
+        guid.data4[3],
+        guid.data4[4],
+        guid.data4[5],
+        guid.data4[6],
+        guid.data4[7],
+    )
 }
 
-fn parse_scheme_guid(text: &str) -> Option<String> {
-    for line in text.lines() {
-        if let Some((_, rest)) = line.split_once("GUID:") {
-            let guid = rest.split_whitespace().next()?;
-            if guid.len() >= 32
-                && guid
-                    .chars()
-                    .all(|c| c.is_ascii_hexdigit() || c == '-')
-            {
-                return Some(guid.to_owned());
-            }
-        }
-    }
-    None
+fn parse_guid(raw: &str) -> Result<GUID, String> {
+    let trimmed = raw.trim().trim_matches(['{', '}']);
+    GUID::try_from(trimmed).map_err(|_| format!("Invalid Windows power scheme GUID: {raw}"))
 }
 
-fn parse_power_indices(text: &str) -> (Option<u32>, Option<u32>) {
-    let mut ac = None;
-    let mut dc = None;
-    for line in text.lines().map(str::trim) {
-        if let Some(hex) = line.strip_prefix("Current AC Power Setting Index:") {
-            ac = u32::from_str_radix(hex.trim().trim_start_matches("0x"), 16).ok();
-        } else if let Some(hex) = line.strip_prefix("Current DC Power Setting Index:") {
-            dc = u32::from_str_radix(hex.trim().trim_start_matches("0x"), 16).ok();
-        }
+fn active_power_scheme() -> Result<GUID, String> {
+    let mut ptr: *mut GUID = ptr::null_mut();
+    let err = unsafe { PowerGetActiveScheme(None, &mut ptr) };
+    if err != ERROR_SUCCESS || ptr.is_null() {
+        return Err(format!(
+            "Could not read active Windows power scheme ({:?})",
+            err
+        ));
     }
+    // SAFETY: `PowerGetActiveScheme` allocates a valid `GUID` via `LocalAlloc`.
+    let guid = unsafe { *ptr };
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(ptr.cast::<c_void>())));
+    }
+    Ok(guid)
+}
+
+fn read_ac_dc_value_indices(
+    scheme: &GUID,
+    subgroup: &GUID,
+    setting: &GUID,
+) -> (Option<u32>, Option<u32>) {
+    let mut ac_val = 0u32;
+    let ac = if unsafe {
+        PowerReadACValueIndex(
+            None,
+            Some(scheme as *const GUID),
+            Some(subgroup as *const GUID),
+            Some(setting as *const GUID),
+            &mut ac_val,
+        )
+    } == ERROR_SUCCESS
+    {
+        Some(ac_val)
+    } else {
+        None
+    };
+
+    let mut dc_val = 0u32;
+    let dc = if unsafe {
+        PowerReadDCValueIndex(
+            None,
+            Some(scheme as *const GUID),
+            Some(subgroup as *const GUID),
+            Some(setting as *const GUID),
+            &mut dc_val,
+        )
+    } == ERROR_SUCCESS.0
+    {
+        Some(dc_val)
+    } else {
+        None
+    };
+
     (ac, dc)
 }
 
@@ -301,29 +333,60 @@ fn format_display_warning(ac: Option<u32>, dc: Option<u32>, has_battery: bool) -
 }
 
 pub(crate) fn display_warning() -> Option<String> {
-    let out = powercfg(&["/query", "SCHEME_CURRENT", "SUB_VIDEO", "VIDEOIDLE"]).ok()?;
-    let (ac, dc) = parse_power_indices(&out);
+    let scheme = active_power_scheme().ok()?;
+    let (ac, dc) =
+        read_ac_dc_value_indices(&scheme, &GUID_VIDEO_SUBGROUP, &GUID_VIDEO_POWERDOWN_TIMEOUT);
     let (_, battery) = battery_status();
     format_display_warning(ac, dc, battery.is_some())
 }
 
-fn query_lid_state() -> Result<(String, u32, u32), String> {
-    let scheme_out = powercfg(&["/getactivescheme"])?;
-    let scheme = parse_scheme_guid(&scheme_out)
-        .ok_or_else(|| "Could not read active Windows power scheme".to_owned())?;
-    let lid_out = powercfg(&["/query", &scheme, "SUB_BUTTONS", "LIDACTION"])?;
-    let (Some(ac), Some(dc)) = parse_power_indices(&lid_out) else {
+fn query_lid_state() -> Result<(GUID, u32, u32), String> {
+    let scheme = active_power_scheme()?;
+    let (Some(ac), Some(dc)) =
+        read_ac_dc_value_indices(&scheme, &GUID_SYSTEM_BUTTON_SUBGROUP, &GUID_LIDCLOSE_ACTION)
+    else {
         return Err("This PC has no configurable lid-close power action".into());
     };
     Ok((scheme, ac, dc))
 }
 
-fn set_lid_action(scheme: &str, ac: u32, dc: u32) -> Result<(), String> {
-    let ac_s = ac.to_string();
-    let dc_s = dc.to_string();
-    powercfg(&["/setacvalueindex", scheme, "SUB_BUTTONS", "LIDACTION", &ac_s])?;
-    powercfg(&["/setdcvalueindex", scheme, "SUB_BUTTONS", "LIDACTION", &dc_s])?;
-    powercfg(&["/setactive", scheme])?;
+fn set_lid_action(scheme: &GUID, ac: u32, dc: u32) -> Result<(), String> {
+    let err_ac = unsafe {
+        PowerWriteACValueIndex(
+            None,
+            scheme as *const GUID,
+            Some(&GUID_SYSTEM_BUTTON_SUBGROUP as *const GUID),
+            Some(&GUID_LIDCLOSE_ACTION as *const GUID),
+            ac,
+        )
+    };
+    if err_ac != ERROR_SUCCESS {
+        return Err(format!(
+            "Could not update AC lid-close power setting ({:?})",
+            err_ac
+        ));
+    }
+    let err_dc = unsafe {
+        PowerWriteDCValueIndex(
+            None,
+            scheme as *const GUID,
+            Some(&GUID_SYSTEM_BUTTON_SUBGROUP as *const GUID),
+            Some(&GUID_LIDCLOSE_ACTION as *const GUID),
+            dc,
+        )
+    };
+    if err_dc != ERROR_SUCCESS.0 {
+        return Err(format!(
+            "Could not update DC lid-close power setting ({err_dc})"
+        ));
+    }
+    let err_apply = unsafe { PowerSetActiveScheme(None, Some(scheme as *const GUID)) };
+    if err_apply != ERROR_SUCCESS {
+        return Err(format!(
+            "Could not apply active Windows power scheme ({:?})",
+            err_apply
+        ));
+    }
     Ok(())
 }
 
@@ -341,8 +404,9 @@ pub(crate) fn recover_lid(data: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     let raw = fs::read_to_string(&path).map_err(|e| format!("Could not read lid journal: {e}"))?;
-    let (scheme, ac, dc): (String, u32, u32) =
+    let (scheme_str, ac, dc): (String, u32, u32) =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid lid journal: {e}"))?;
+    let scheme = parse_guid(&scheme_str)?;
     set_lid_action(&scheme, ac, dc)?;
     let _ = fs::remove_file(&path);
     Ok(true)
@@ -350,7 +414,7 @@ pub(crate) fn recover_lid(data: &Path) -> Result<bool, String> {
 
 struct WindowsLidSession {
     journal: PathBuf,
-    scheme: String,
+    scheme: GUID,
     ac: u32,
     dc: u32,
     restored: bool,
@@ -382,8 +446,9 @@ impl Drop for WindowsLidSession {
 
 pub(crate) fn enable_lid(data: &Path) -> Result<Box<dyn LidSession>, String> {
     let (scheme, ac, dc) = query_lid_state()?;
+    let scheme_str = format_guid(&scheme);
     let journal = data.join(LID_JOURNAL_FILE);
-    let payload = serde_json::to_string(&(&scheme, ac, dc)).map_err(|e| e.to_string())?;
+    let payload = serde_json::to_string(&(&scheme_str, ac, dc)).map_err(|e| e.to_string())?;
     if let Some(parent) = journal.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -407,23 +472,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_powercfg_scheme_and_display_warnings() {
-        let sample = "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)\n\
-            Current AC Power Setting Index: 0x00000000\n\
-            Current DC Power Setting Index: 0x000000b4\n";
-        assert_eq!(
-            parse_scheme_guid(sample).as_deref(),
-            Some("381b4222-f694-41f0-9685-ff5bb260df2e")
-        );
-        assert_eq!(parse_power_indices(sample), (Some(0), Some(180)));
+    fn roundtrips_power_scheme_guids_and_formats_display_warnings() {
+        let sample = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        let guid = parse_guid(sample).expect("parse GUID");
+        assert_eq!(format_guid(&guid), sample);
+        assert_eq!(parse_guid(&format!("{{{sample}}}")).unwrap(), guid);
+        assert!(parse_guid("not-a-guid").is_err());
+
         assert_eq!(
             format_display_warning(Some(0), Some(180), true).as_deref(),
-            Some("Windows never turns the screen off when plugged in. Set a time in Power & Battery settings.")
+            Some(
+                "Windows never turns the screen off when plugged in. Set a time in Power & Battery settings."
+            )
         );
-        assert_eq!(
-            format_display_warning(Some(300), Some(0), false),
-            None
-        );
+        assert_eq!(format_display_warning(Some(300), Some(0), false), None);
         assert!(
             format_display_warning(Some(0), Some(0), true)
                 .unwrap()
@@ -432,10 +494,14 @@ mod tests {
     }
 
     #[test]
-    fn creates_and_releases_real_windows_power_request() {
+    fn creates_and_releases_real_windows_power_request_and_reads_active_scheme() {
         let _system = assert_awake(false).expect("system power request");
         let _both = assert_awake(true).expect("system+display power request");
         let cond = observe(&[]).expect("observe conditions");
         assert!(cond.battery.is_none_or(|b| b <= 100));
+        let scheme = active_power_scheme().expect("active Windows power scheme");
+        assert_eq!(format_guid(&scheme).len(), 36);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(recover_lid(dir.path()).unwrap(), false);
     }
 }

@@ -3,9 +3,10 @@
 //! Sending {"method":"events.subscribe"} replies {"result":{"subscribed":true}}
 //! and switches the connection to push {"event":...} lines until disconnect.
 use crate::api::Event;
+pub use crate::island::{Activity, Island};
+pub use crate::servers::servers;
 pub use bip_platform::processes::SocketServer;
-use bip_platform::processes::{LocalSocket, LocalStream, Processes};
-use serde::{Deserialize, Serialize};
+use bip_platform::processes::{LocalSocket, LocalStream};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
@@ -16,7 +17,7 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub const VERSION: u32 = 1;
@@ -107,16 +108,6 @@ impl EventHub {
         Self::fanout(&mut state.subscribers, &value);
     }
 
-    pub fn publish_value(&self, event: Value) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        if state.subscribers.is_empty() {
-            return;
-        }
-        Self::fanout(&mut state.subscribers, &event);
-    }
-
     pub fn subscriber_count(&self) -> usize {
         self.state
             .lock()
@@ -197,6 +188,23 @@ impl Drop for ServerGuard {
 }
 
 fn peer_closed(stream: &mut LocalStream) -> bool {
+    if stream.peer_closed() {
+        return true;
+    }
+    // In push-only subscriber mode, drain any unexpected trailing client bytes so
+    // macOS Unix sockets expose EOF even when a peer wrote before closing.
+    let mut buf = [0u8; 1024];
+    for _ in 0..16 {
+        match stream.read(&mut buf) {
+            Ok(0) => return true,
+            Ok(_) => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return false;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return true,
+        }
+    }
     stream.peer_closed()
 }
 
@@ -262,6 +270,7 @@ fn session(
                 return;
             }
             let mut stream = reader.into_inner();
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(1)));
             loop {
                 if stopped.load(Ordering::Acquire) || subscription.evicted.load(Ordering::Acquire) {
                     return;
@@ -308,20 +317,27 @@ fn serve_inner(
         stopped: Arc::new(AtomicBool::new(false)),
     };
     platform
-        .listen(data, move |stream| {
+        .listen(data, move |mut stream| {
             if guard.stopped.load(Ordering::Acquire) {
                 return;
             }
             // One reference per live RPC session plus this accept loop's reference.
             if Arc::strong_count(&dispatch) > 16 {
+                let _ = write(
+                    &mut stream,
+                    &json!({"error":"Too many concurrent Bip clients"}),
+                );
                 return;
             }
             let handler = dispatch.clone();
             let hub = guard.hub.clone();
             let stopped = guard.stopped.clone();
-            let _ = thread::Builder::new()
+            if let Err(e) = thread::Builder::new()
                 .name("bip request".into())
-                .spawn(move || session(stream, handler, hub, stopped));
+                .spawn(move || session(stream, handler, hub, stopped))
+            {
+                eprintln!("Bip IPC: failed to spawn session thread: {e}");
+            }
         })
         .map_err(|e| e.to_string())
 }
@@ -412,160 +428,16 @@ pub fn subscribe(
     Ok(())
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Activity {
-    pub id: String,
-    pub title: String,
-    pub progress: Option<f64>,
-    pub when: Option<String>,
-    pub finished: bool,
-    #[serde(skip)]
-    expires: Option<Instant>,
-}
-
-#[derive(Default)]
-pub struct Island(Mutex<Vec<Activity>>);
-
-#[derive(Deserialize)]
-#[serde(tag = "method", deny_unknown_fields)]
-enum Update {
-    #[serde(rename = "island.push")]
-    Push {
-        id: String,
-        title: String,
-        progress: Option<f64>,
-        when: Option<String>,
-    },
-    #[serde(rename = "island.end")]
-    End { id: String, title: Option<String> },
-    #[serde(rename = "island.list")]
-    List {},
-}
-
-impl Island {
-    /// The kernel supplies the frontmost bundle id, never the posting script.
-    pub fn dispatch(&self, request: &Value, frontmost: Option<&str>) -> Result<Value, String> {
-        self.at(request, frontmost, Instant::now())
-    }
-
-    fn at(&self, request: &Value, frontmost: Option<&str>, now: Instant) -> Result<Value, String> {
-        let update = Update::deserialize(request).map_err(|e| e.to_string())?;
-        let mut rows = self.0.lock().map_err(|_| "Island unavailable")?;
-        rows.retain(|row| row.expires.is_none_or(|t| t > now));
-        let valid =
-            |s: &str| !s.trim().is_empty() && s.len() <= 1024 && !s.contains(char::is_control);
-        match update {
-            Update::Push {
-                id,
-                title,
-                progress,
-                when,
-            } => {
-                if !valid(&id) || !valid(&title) || !when.as_deref().is_none_or(valid) {
-                    return Err("Invalid island id, title or bundle id".into());
-                }
-                if progress.is_some_and(|p| !(0.0..=1.0).contains(&p)) {
-                    return Err("Progress must be between 0 and 1".into());
-                }
-                let previous = rows.iter().position(|r| r.id == id).map(|i| rows.remove(i));
-                if rows.len() >= 128 {
-                    return Err("Too many island activities".into());
-                }
-                let when = when.or_else(|| previous.filter(|r| !r.finished).and_then(|r| r.when));
-                rows.insert(
-                    0,
-                    Activity {
-                        id,
-                        title,
-                        progress,
-                        when,
-                        finished: false,
-                        expires: None,
-                    },
-                );
-            }
-            Update::End { id, title } => {
-                if !title.as_deref().is_none_or(valid) {
-                    return Err("Invalid result title".into());
-                }
-                let i = rows
-                    .iter()
-                    .position(|r| r.id == id && !r.finished)
-                    .ok_or("No such active island item")?;
-                let mut row = rows.remove(i);
-                if let Some(title) = title {
-                    row.title = title;
-                    row.progress = None;
-                    row.finished = true;
-                    row.expires = Some(now + Duration::from_secs(5));
-                    rows.insert(0, row);
-                }
-            }
-            Update::List {} => {
-                let mut items: Vec<_> = rows.iter().collect();
-                items.sort_by_key(|r| {
-                    (
-                        r.when.is_none() || r.when.as_deref() != frontmost,
-                        r.progress.is_none(),
-                    )
-                });
-                return Ok(json!(items));
-            }
-        }
-        Ok(Value::Null)
-    }
-}
-
-/// `names` comes from [island].processes, never from a socket request. Both
-/// actions resolve the opaque id against a fresh list on the platform.
-pub fn servers(
-    platform: &impl Processes,
-    names: &[String],
-    request: &Value,
-) -> Result<Value, String> {
-    #[derive(Deserialize)]
-    #[serde(tag = "method", deny_unknown_fields)]
-    enum Request {
-        #[serde(rename = "servers.list")]
-        List {},
-        #[serde(rename = "servers.open")]
-        Open { id: String },
-        #[serde(rename = "servers.stop")]
-        Stop {
-            id: String,
-            #[serde(default)]
-            force: bool,
-        },
-    }
-    match Request::deserialize(request).map_err(|e| e.to_string())? {
-        Request::List {} => return Ok(Value::Array(
-            platform
-                .processes(names)?
-                .into_iter()
-                .map(|p| {
-                    json!({
-                        "id":p.id, "pid":p.pid, "name":p.name, "port":p.address.map(|a| a.port()),
-                        "url":p.address.map(|a| format!("http://{a}")),
-                    })
-                })
-                .collect(),
-        )),
-        Request::Open { id } => platform.open_server(names, &id)?,
-        Request::Stop { id, force } => platform.stop_server(names, &id, force)?,
-    }
-    Ok(Value::Null)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use bip_platform::Native;
-    use bip_platform::processes::Process;
     #[cfg(unix)]
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},
     };
+    use std::time::Instant;
     use tempfile::tempdir;
 
     #[test]
@@ -629,72 +501,6 @@ mod tests {
         assert!(serve(&Native, data.path(), Ok).is_err());
         assert!(socket.is_symlink());
         assert_eq!(fs::read(file).unwrap(), b"keep");
-    }
-
-    #[test]
-    fn island_upserts_prioritizes_and_expires() {
-        let island = Island::default();
-        let now = Instant::now();
-        let send = |request| island.at(&request, None, now);
-        let list = |app, seconds| {
-            island
-                .at(
-                    &json!({"method":"island.list"}),
-                    app,
-                    now + Duration::from_secs(seconds),
-                )
-                .unwrap()
-        };
-        send(json!({"method":"island.push", "id":"a", "title":"Build", "progress":0.1, "when":"demo"})).unwrap();
-        send(json!({"method":"island.push", "id":"a", "title":"Build", "progress":0.4})).unwrap();
-        assert!(
-            send(json!({"method":"island.push", "id":"a", "title":"Bad", "progress":1.1})).is_err()
-        );
-        send(json!({"method":"island.push", "id":"b", "title":"Tests", "progress":0.2})).unwrap();
-        assert_eq!(list(None, 0)[0]["id"], "b");
-        assert_eq!(list(Some("demo"), 0)[0]["progress"], 0.4);
-        send(json!({"method":"island.end", "id":"b"})).unwrap();
-        send(json!({"method":"island.end", "id":"a", "title":"Passed"})).unwrap();
-        assert_eq!(
-            list(None, 4),
-            json!([{"id":"a","title":"Passed","progress":null,"when":"demo","finished":true}])
-        );
-        assert_eq!(list(None, 5), json!([]));
-    }
-
-    #[test]
-    fn server_actions_use_configured_names_and_no_consent_from_the_wire() {
-        struct Fake;
-        impl Processes for Fake {
-            fn processes(&self, names: &[String]) -> Result<Vec<Process>, String> {
-                assert_eq!(names, &["example"]);
-                Ok(vec![Process {
-                    id: "row".into(),
-                    name: "demo".into(),
-                    pid: 42,
-                    address: Some("[::1]:8123".parse().unwrap()),
-                }])
-            }
-            fn open_server(&self, _: &[String], id: &str) -> Result<(), String> {
-                assert_eq!(id, "row");
-                Ok(())
-            }
-            fn stop_server(&self, _: &[String], id: &str, force: bool) -> Result<(), String> {
-                assert_eq!(id, "row");
-                assert!(force);
-                Err("Stop cancelled".into())
-            }
-        }
-        let send = |request| servers(&Fake, &["example".into()], &request);
-        let rows = send(json!({"method":"servers.list"})).unwrap();
-        assert_eq!(rows[0]["url"], "http://[::1]:8123");
-        assert!(send(json!({"method":"servers.list","names":["extra"]})).is_err());
-        send(json!({"method":"servers.open","id":rows[0]["id"]})).unwrap();
-        assert!(send(json!({"method":"servers.stop","id":"row","confirmed":true})).is_err());
-        assert_eq!(
-            send(json!({"method":"servers.stop","id":"row","force":true})).unwrap_err(),
-            "Stop cancelled"
-        );
     }
 
     fn wait_for_subscribers(hub: &EventHub, expected: usize) {
@@ -828,11 +634,13 @@ mod tests {
         let hub = EventHub::new();
         let server = serve_with_events(&Native, &data, |_| Ok(Value::Null), hub.clone()).unwrap();
 
+        let (seen_tx, seen_rx) = mpsc::channel();
         let dir = data.clone();
         let sub = thread::spawn(move || {
             let mut seen = Vec::new();
             let result = subscribe(&Native, &dir, |event| {
                 seen.push(event);
+                let _ = seen_tx.send(());
                 true
             });
             (result, seen)
@@ -840,8 +648,8 @@ mod tests {
         wait_for_subscribers(&hub, 1);
         hub.publish(&Event::Island);
 
-        // Give the subscriber a moment to read the first event, then stop the server.
-        thread::sleep(Duration::from_millis(50));
+        // Wait deterministically for the subscriber to observe the first event before stopping.
+        seen_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         drop(server);
 
         let (result, seen) = sub.join().unwrap();

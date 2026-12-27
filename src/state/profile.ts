@@ -223,11 +223,6 @@ export function extensionWidgets(surface: "launcher" | "island"): Array<{
   return out;
 }
 
-export function islandWidgetMeta(id: string): { title: string; islandSize: "half" | "full" } | undefined {
-  const found = extensionWidgets("island").find(w => w.id === id);
-  return found ? { title: found.title, islandSize: found.islandSize } : undefined;
-}
-
 export type DisplayBounds = {
   origin: { x: number; y: number };
   size: { width: number; height: number };
@@ -289,26 +284,34 @@ export function quit() {
 }
 
 // Order file saves with watcher events, including rapid successive changes to one setting.
-let pending = Promise.resolve();
-function update(load: () => Promise<unknown>) {
-  pending = pending.then(async () => {
+let pending: Promise<unknown> = Promise.resolve();
+function update(load: () => Promise<unknown>): Promise<boolean> {
+  const next = pending.then(async (): Promise<boolean> => {
     try {
-      const next = await load() as Profile;
-      profile.set(next);
+      const loaded = await load() as Profile;
+      profile.set(loaded);
       const themeError = applyTheme();
-      message.set(next.warning || themeError || next.bindings[0] || next.headphones?.warning ||
-        (next.headphones?.pending ? "Speakers muted. Restore in Settings → General." : ""));
-    } catch (error) { message.set(String(error)); }
+      message.set(loaded.warning || themeError || loaded.bindings[0] || loaded.headphones?.warning ||
+        (loaded.headphones?.pending ? "Speakers muted. Restore in Settings → General." : ""));
+      return true;
+    } catch (error) {
+      message.set(String(error));
+      return false;
+    }
   });
-  return pending;
+  pending = next;
+  return next;
 }
 
-export const refresh = (reason: string) => update(async () => {
+export const refresh = (reason: string): Promise<boolean> => update(async () => {
   const state = await (reason === "start" ? Bip.start() : Bip.refresh(reason));
   if (["start", "config", "extensions"].includes(reason)) {
     guests.set(((await Extensions.list()) as GuestExtension[]).filter(g => g.enabled));
   }
   return state;
 });
-export const save = (group: string, key: string, value: string | number | boolean | string[] | string[][] | null) =>
-  update(() => Bip.edit(group, key, value));
+export const save = (
+  group: string,
+  key: string,
+  value: string | number | boolean | string[] | string[][] | null,
+): Promise<boolean> => update(() => Bip.edit(group, key, value));

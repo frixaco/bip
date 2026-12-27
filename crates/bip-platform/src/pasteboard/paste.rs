@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const TARGET_LOST: &str = "Copied. Couldn't verify the original app. Switch back and press ⌘V.";
@@ -212,7 +212,13 @@ pub fn paste(_: &Mac) -> Result<(), String> {
             {
                 return Err(TARGET_LOST.into());
             }
-            std::thread::sleep(Duration::from_millis(80));
+            let deadline = Instant::now() + Duration::from_millis(150);
+            while !target.frontmost()? {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         // Allocate both events first so a failed allocation cannot leave V held.
         let down = Key::v(true)?;
@@ -265,48 +271,53 @@ impl Drop for Key {
     }
 }
 
-#[test]
-fn requires_permission_secure_input_off_and_released_modifiers() {
-    assert!(input_ready(true, Some(false), 0).is_ok());
-    assert!(input_ready(false, Some(false), 0).is_err());
-    assert!(input_ready(true, Some(true), 0).is_err());
-    assert!(input_ready(true, None, 0).is_err());
-    for bit in [17, 18, 19, 20, 22, 23] {
-        assert!(input_ready(true, Some(false), 1 << bit).is_err());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requires_permission_secure_input_off_and_released_modifiers() {
+        assert!(input_ready(true, Some(false), 0).is_ok());
+        assert!(input_ready(false, Some(false), 0).is_err());
+        assert!(input_ready(true, Some(true), 0).is_err());
+        assert!(input_ready(true, None, 0).is_err());
+        for bit in [17, 18, 19, 20, 22, 23] {
+            assert!(input_ready(true, Some(false), 1 << bit).is_err());
+        }
     }
-}
 
-#[test]
-fn only_bip_can_hand_off_focus_and_only_the_live_original_can_receive_keys() {
-    assert_eq!(focus(true, true, false), Ok(true));
-    assert_eq!(focus(true, false, true), Ok(false));
-    assert_eq!(focus(true, false, false), Err(TARGET_LOST));
-    assert_eq!(focus(false, true, false), Err(TARGET_LOST));
-    assert_eq!(focus(false, false, true), Err(TARGET_LOST));
-}
+    #[test]
+    fn only_bip_can_hand_off_focus_and_only_the_live_original_can_receive_keys() {
+        assert_eq!(focus(true, true, false), Ok(true));
+        assert_eq!(focus(true, false, true), Ok(false));
+        assert_eq!(focus(true, false, false), Err(TARGET_LOST));
+        assert_eq!(focus(false, true, false), Err(TARGET_LOST));
+        assert_eq!(focus(false, false, true), Err(TARGET_LOST));
+    }
 
-#[test]
-fn verifies_exact_write_before_and_after_reading_its_marker() {
-    let receipt = Receipt {
-        target: Weak::new(),
-        marker: 17,
-        count: Some(42),
-    };
-    let marker = || Some(receipt.marker.to_ne_bytes().to_vec());
-    assert_eq!(receipt.verify(|| Some(42), marker), Ok(()));
-    assert_eq!(receipt.verify(|| None, || panic!("denied")), Err(DENIED));
-    assert_eq!(
-        receipt.verify(|| Some(43), || panic!("replaced")),
-        Err(CHANGED)
-    );
-    assert_eq!(receipt.verify(|| Some(42), || None), Err(CHANGED));
-    assert_eq!(
-        receipt.verify(|| Some(42), || Some(16u64.to_ne_bytes().to_vec())),
-        Err(CHANGED)
-    );
-    let count = Cell::new(42);
-    assert_eq!(
-        receipt.verify(|| Some(count.replace(43)), marker),
-        Err(CHANGED)
-    );
+    #[test]
+    fn verifies_exact_write_before_and_after_reading_its_marker() {
+        let receipt = Receipt {
+            target: Weak::new(),
+            marker: 17,
+            count: Some(42),
+        };
+        let marker = || Some(receipt.marker.to_ne_bytes().to_vec());
+        assert_eq!(receipt.verify(|| Some(42), marker), Ok(()));
+        assert_eq!(receipt.verify(|| None, || panic!("denied")), Err(DENIED));
+        assert_eq!(
+            receipt.verify(|| Some(43), || panic!("replaced")),
+            Err(CHANGED)
+        );
+        assert_eq!(receipt.verify(|| Some(42), || None), Err(CHANGED));
+        assert_eq!(
+            receipt.verify(|| Some(42), || Some(16u64.to_ne_bytes().to_vec())),
+            Err(CHANGED)
+        );
+        let count = Cell::new(42);
+        assert_eq!(
+            receipt.verify(|| Some(count.replace(43)), marker),
+            Err(CHANGED)
+        );
+    }
 }

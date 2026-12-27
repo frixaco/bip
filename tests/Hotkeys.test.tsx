@@ -8,6 +8,7 @@ import {
   isClaimedByGlobalHotkey,
   suppressConflictingActions,
 } from "../src/state/hotkeys";
+import { SAFARI_ROW, makeProfile, openApp } from "./helpers";
 
 test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashing, and toggle Clipboard History with previews", async () => {
   const toggledApps: string[] = [];
@@ -26,9 +27,11 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
   const app = await open("../App.tsx", {
     platform: "macos",
     clock: {},
+    host: {},
     modules: {
       "bip-native": {
         "Bip.start": state(),
+        "Bip.search": [SAFARI_ROW],
         "Bip.edit": (section: string, key: string, value: string | null) => {
           if (section === "hotkeys") {
             if (value === null) delete hotkeys[key];
@@ -62,7 +65,7 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
   await app.waitFor("id:row-chord-bip.toggle");
   await app.press("id:row-chord-bip.toggle");
   await app.waitFor("id:row-chord-bip.toggle-capture");
-  await app.keyboard.press("alt+space");
+  await app.host.send("hotkey-captured", "alt+space");
   await app.waitUntil(() => hotkeys["alt+space"] === "bip.toggle" && hotkeys["cmd+space"] === undefined);
   await app.press("id:settings-general");
   await app.waitFor("⌥Space");
@@ -74,13 +77,10 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
   await app.waitUntil(() => app.window("main").state()?.visible === false);
 
   // 3. App hotkey toggles the app directly without opening the palette.
-  const targetApp = Bip.find("com.apple.finder")?.id
-    ?? Bip.search("a").find(r => r.kind === "Application")?.id
-    ?? Bip.search("e").find(r => r.kind === "Application")?.id;
-  expect(targetApp).toBeTruthy();
+  const targetApp = "com.apple.Safari";
   await Bip.request({ method: "run", id: `app:${targetApp}` });
   await app.waitUntil(() => toggledApps.length === 1);
-  expect(toggledApps).toEqual([targetApp!]);
+  expect(toggledApps).toEqual([targetApp]);
   expect(app.window("main").state()?.visible).toBe(false);
 
   // 4. Advance past the 30s reopen_within reset window, then fire clipboard.history:
@@ -194,12 +194,13 @@ test("global [hotkeys] claims suppress colliding ⌘K action shortcuts while kee
   expect(isClaimedByGlobalHotkey("mod+y", globalHotkeys)).toBe(false);
   expect(isClaimedByGlobalHotkey(undefined, globalHotkeys)).toBe(false);
 
-  // Built-in action list: colliding shortcuts are cleared, while non-colliding shortcuts & all actions remain.
+  // Built-in action list: colliding shortcuts are cleared, unknown action IDs ignored, non-colliding shortcuts stay.
   const baseActions = [
-    ...actions(["reveal", "open", "quick-look", "path", "assign", "trash"]),
-    { id: "copy-file", label: "Copy File", shortcut: "shift+mod+c" },
-    { id: "bundle", label: "Copy Bundle ID", shortcut: "shift+mod+c" },
+    ...actions(["reveal", "open", "quick-look", "copy-file", "bundle", "path", "assign", "trash", "unknown-future-action"]),
   ];
+  expect(baseActions.some(a => a.id === "unknown-future-action")).toBe(false);
+  expect(baseActions.find(a => a.id === "copy-file")?.shortcut).toBe("shift+mod+c");
+  expect(baseActions.find(a => a.id === "bundle")?.shortcut).toBe("shift+mod+c");
 
   const suppressed = suppressConflictingActions(baseActions, globalHotkeys);
   expect(suppressed.map(a => a.id)).toEqual(baseActions.map(a => a.id));
@@ -220,4 +221,44 @@ test("global [hotkeys] claims suppress colliding ⌘K action shortcuts while kee
   const untouched = suppressConflictingActions(baseActions, {});
   expect(untouched.find(a => a.id === "copy-file")?.shortcut).toBe("shift+mod+c");
   expect(untouched.find(a => a.id === "path")?.shortcut).toBe("alt+mod+c");
+});
+
+test("rebindRow preserves previous hotkey when saving the new hotkey fails", async () => {
+  const hotkeys: Record<string, string> = { "cmd+space": "bip.toggle" };
+  const editAttempts: Array<{ section: string; key: string; value: unknown }> = [];
+
+  const app = await openApp({
+    host: {},
+    bipNative: {
+      "Bip.start": makeProfile({ values: { hotkeys: { ...hotkeys } } }),
+      "Bip.search": [SAFARI_ROW],
+      "Bip.request": () => [],
+      "Bip.edit": (section: string, key: string, value: unknown) => {
+        editAttempts.push({ section, key, value });
+        if (section === "hotkeys" && key === "alt+space" && value === "bip.toggle") {
+          throw new Error("Could not write config.toml");
+        }
+        if (section === "hotkeys") {
+          if (value === null) delete hotkeys[key];
+          else hotkeys[key] = String(value);
+        }
+        return makeProfile({ values: { hotkeys: { ...hotkeys } } });
+      },
+    },
+  });
+
+  await app.waitFor("Suggestions");
+  await app.keyboard.press("mod+,");
+  await app.press("id:go-hotkeys");
+  await app.waitFor("id:row-chord-bip.toggle");
+
+  // Record a new chord whose Bip.edit fails: cmd+space must NOT be deleted!
+  await app.press("id:row-chord-bip.toggle");
+  await app.waitFor("id:row-chord-bip.toggle-capture");
+  await app.host.send("hotkey-captured", "alt+space");
+
+  await app.waitUntil(() => editAttempts.length === 1);
+  await app.waitUntil(() => app.texts().some(t => t.includes("Could not write config.toml")));
+  expect(editAttempts).toEqual([{ section: "hotkeys", key: "alt+space", value: "bip.toggle" }]);
+  expect(hotkeys).toEqual({ "cmd+space": "bip.toggle" });
 });

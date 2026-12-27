@@ -1,3 +1,4 @@
+use bip_platform::util::{is_loopback_http_url, valid_https_url};
 use serde_json::{Value as Json, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -127,7 +128,6 @@ const SECTIONS: &[(&str, &[(&str, Rule)])] = &[
             ("haptics", Bool),
             ("full_screen", Choice(&["hide", "show"])),
             ("finished_for", Duration),
-            ("limit_warning", Percent),
             ("processes", Strings),
             ("modules", IslandModules),
             ("show_awake", Bool),
@@ -273,7 +273,7 @@ impl Rule {
                     !probe.contains(['{', '}']) && valid_https_url(&probe)
                 }
             }
-            UpdateFeedUrl => valid_https_url(text) || valid_loopback_http_url(text),
+            UpdateFeedUrl => valid_https_url(text) || is_loopback_http_url(text),
             Provider => {
                 matches!(text, "google" | "claude" | "chatgpt")
                     || (text.contains("{query}")
@@ -322,28 +322,6 @@ fn valid_island_module(s: &str) -> bool {
         })
 }
 
-fn valid_https_url(text: &str) -> bool {
-    !text.is_empty()
-        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
-        && url::Url::parse(text).is_ok_and(|u| {
-            u.scheme() == "https"
-                && u.host_str().is_some()
-                && u.username().is_empty()
-                && u.password().is_none()
-        })
-}
-
-fn valid_loopback_http_url(text: &str) -> bool {
-    !text.is_empty()
-        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
-        && url::Url::parse(text).is_ok_and(|u| {
-            u.scheme() == "http"
-                && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
-                && u.username().is_empty()
-                && u.password().is_none()
-        })
-}
-
 fn quantity(text: &str, units: &[(&str, u64)]) -> Option<u64> {
     let (number, suffix) = text.split_at(text.bytes().take_while(u8::is_ascii_digit).count());
     let number = number.parse::<u64>().ok()?;
@@ -381,10 +359,12 @@ fn chord(key: &str) -> Option<String> {
     let lower = key.to_ascii_lowercase();
     let mut parts = lower.split('+').map(str::trim);
     let key = match parts.next_back()? {
-        "cmd" | "command" | "meta" | "super" | "ctrl" | "control" | "opt" | "option" | "alt"
-        | "shift" | "" => return None,
+        "cmd" | "command" | "meta" | "super" | "win" | "mod" | "ctrl" | "control" | "opt"
+        | "option" | "alt" | "shift" | "" => return None,
         "return" => "enter",
         "escape" => "esc",
+        "spacebar" => "space",
+        "plus" => "=",
         s @ ("arrowup" | "arrowdown" | "arrowleft" | "arrowright") => &s[5..],
         "comma" => ",",
         "period" => ".",
@@ -405,7 +385,7 @@ fn chord(key: &str) -> Option<String> {
     let mut modifiers = vec![];
     for part in parts {
         let name = match part {
-            "cmd" | "command" | "meta" | "super" | "cmdorctrl" | "commandorcontrol"
+            "cmd" | "command" | "meta" | "super" | "win" | "cmdorctrl" | "commandorcontrol"
             | "cmdorcontrol" | "commandorctrl" => "cmd",
             "ctrl" | "control" => "ctrl",
             "alt" | "option" | "opt" => "alt",
@@ -416,6 +396,13 @@ fn chord(key: &str) -> Option<String> {
             return None;
         }
         modifiers.push(name);
+    }
+    let is_fn_key = key
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n));
+    if modifiers.is_empty() && !is_fn_key {
+        return None;
     }
     modifiers.sort_unstable();
     modifiers.push(key);

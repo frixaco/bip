@@ -7,7 +7,8 @@ use std::{
     os::fd::AsRawFd,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
+    time::{Duration, Instant},
 };
 
 pub(super) fn default_profile() -> bool {
@@ -82,41 +83,39 @@ struct Lease<R> {
 
 impl<R: Read + AsRawFd> Read for Lease<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut fd = libc::pollfd {
-            fd: self.pipe.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one valid descriptor, borrowed for the duration of poll.
-        match unsafe { libc::poll(&mut fd, 1, self.timeout_ms) } {
-            0 => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Bip stopped checking the lid",
-            )),
-            -1 => Err(io::Error::last_os_error()),
-            _ => self.pipe.read(buf),
+        let deadline = Instant::now() + Duration::from_millis(self.timeout_ms.max(0) as u64);
+        loop {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32;
+            let mut fd = libc::pollfd {
+                fd: self.pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one valid descriptor, borrowed for the duration of poll.
+            match unsafe { libc::poll(&mut fd, 1, remaining) } {
+                0 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Bip stopped checking the lid",
+                    ));
+                }
+                -1 => {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                _ => match self.pipe.read(buf) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    other => return other,
+                },
+            }
         }
     }
-}
-
-#[test]
-fn a_live_but_silent_parent_cannot_keep_its_lease() {
-    use std::os::unix::net::UnixStream;
-    let (pipe, mut parent) = UnixStream::pair().unwrap();
-    let mut input = Lease {
-        pipe,
-        timeout_ms: 50,
-    };
-    parent.write_all(b"+").unwrap();
-    let mut byte = [0];
-    input.read_exact(&mut byte).unwrap();
-    assert_eq!(byte, *b"+");
-    assert_eq!(
-        input.read(&mut byte).unwrap_err().kind(),
-        io::ErrorKind::TimedOut
-    );
-    drop(parent);
-    assert_eq!(input.read(&mut byte).unwrap(), 0);
 }
 
 fn ack(out: &mut impl Write) -> Result<(), String> {
@@ -153,7 +152,13 @@ pub(super) fn serve(
         }
         loop {
             ack(out)?;
-            if input.read(&mut byte).map_err(|e| e.to_string())? == 0 {
+            let n = loop {
+                match input.read(&mut byte) {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    other => break other.map_err(|e| e.to_string())?,
+                }
+            };
+            if n == 0 {
                 return Ok(Restore::Crash);
             }
             match byte[0] {
@@ -176,14 +181,22 @@ pub(super) fn serve(
 }
 
 pub(super) fn start(data: &Path) -> Result<Box<dyn LidSession>, String> {
-    let child = Command::new(helper()?)
+    let mut child = Command::new(helper()?)
         .arg("--lid-guard")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Bip’s lid guard has no stdout pipe")?;
     let mut session = Session {
         child,
+        stdout: BufReader::new(Lease {
+            pipe: stdout,
+            timeout_ms: 15_000,
+        }),
         data: data.into(),
         armed: false,
     };
@@ -196,6 +209,7 @@ pub(super) fn start(data: &Path) -> Result<Box<dyn LidSession>, String> {
 
 struct Session {
     child: Child,
+    stdout: BufReader<Lease<ChildStdout>>,
     data: PathBuf,
     armed: bool,
 }
@@ -203,7 +217,7 @@ struct Session {
 impl Session {
     fn reply(&mut self) -> Result<(), String> {
         let mut line = String::new();
-        BufReader::new(self.child.stdout.as_mut().unwrap())
+        self.stdout
             .read_line(&mut line)
             .map_err(|e| e.to_string())?;
         match line.as_str() {
@@ -257,5 +271,30 @@ impl LidSession for Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.restore();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_live_but_silent_parent_cannot_keep_its_lease() {
+        use std::os::unix::net::UnixStream;
+        let (pipe, mut parent) = UnixStream::pair().unwrap();
+        let mut input = Lease {
+            pipe,
+            timeout_ms: 50,
+        };
+        parent.write_all(b"+").unwrap();
+        let mut byte = [0];
+        input.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"+");
+        assert_eq!(
+            input.read(&mut byte).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        drop(parent);
+        assert_eq!(input.read(&mut byte).unwrap(), 0);
     }
 }

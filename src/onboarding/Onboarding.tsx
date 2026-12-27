@@ -109,6 +109,7 @@ function OnboardingContent() {
   let disposed = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let pollRevision = 0;
+  let pollDeadline = Date.now() + 120_000;
   let permTimer: ReturnType<typeof setTimeout> | undefined;
 
   const fail = (err: unknown) => {
@@ -162,17 +163,17 @@ function OnboardingContent() {
         if (nextGranted && wasGranted === false) {
           void refresh("accessibility");
         }
-        if (!nextGranted && scheduleNext) {
+        if (!nextGranted && scheduleNext && Date.now() < pollDeadline) {
           pollTimer = setTimeout(() => void pollAccessibility(true), 1000);
         }
-      } else if (profile()?.needsAccessibility && scheduleNext) {
+      } else if (profile()?.needsAccessibility && scheduleNext && Date.now() < pollDeadline) {
         await refresh("accessibility");
-        if (!disposed && current === pollRevision && profile()?.needsAccessibility) {
+        if (!disposed && current === pollRevision && profile()?.needsAccessibility && Date.now() < pollDeadline) {
           pollTimer = setTimeout(() => void pollAccessibility(true), 1000);
         }
       }
     } catch {
-      if (!disposed && scheduleNext) {
+      if (!disposed && scheduleNext && Date.now() < pollDeadline) {
         pollTimer = setTimeout(() => void pollAccessibility(true), 1500);
       }
     }
@@ -195,6 +196,7 @@ function OnboardingContent() {
   cleanup(
     win.on("focusChange", ({ focused }) => {
       if (!focused || disposed) return;
+      pollDeadline = Date.now() + 120_000;
       void pollAccessibility(true);
       void refresh("config");
       scheduleMediaPermissionPoll();
@@ -219,9 +221,16 @@ function OnboardingContent() {
     error.set("");
     try {
       const prev = toggleChord();
-      await save("hotkeys", normalized, "bip.toggle");
+      const ok = await save("hotkeys", normalized, "bip.toggle");
+      if (!ok) {
+        if (!disposed) error.set(message() || "Could not save shortcut.");
+        return;
+      }
       if (prev && prev !== normalized) {
-        await save("hotkeys", prev, null);
+        const cleared = await save("hotkeys", prev, null);
+        if (!cleared && !disposed) {
+          error.set(message() || "Could not remove previous shortcut.");
+        }
       }
     } catch (e) {
       fail(e);
@@ -235,7 +244,10 @@ function OnboardingContent() {
     if (savingToggle() || !prev) return;
     savingToggle.set(true);
     try {
-      await save("hotkeys", prev, null);
+      const ok = await save("hotkeys", prev, null);
+      if (!ok && !disposed) {
+        error.set(message() || "Could not clear shortcut.");
+      }
     } catch (e) {
       fail(e);
     } finally {
@@ -248,6 +260,7 @@ function OnboardingContent() {
     try {
       await Bip.provider(name);
       if (name === "accessibility") {
+        pollDeadline = Date.now() + 120_000;
         void pollAccessibility(true);
       }
     } catch (e) {
@@ -418,7 +431,7 @@ function OnboardingContent() {
                 />
                 <Control
                   id="onboarding-reveal-bip"
-                  label="Show Bip in Finder"
+                  label={`Show Bip in ${caps().fileManagerName}`}
                   press={() => void openProvider("reveal-bip")}
                 />
               </If>

@@ -35,7 +35,15 @@ type = "bool"
 default = true
 description = "Play a subtle sound when a thread finishes or needs approval."
 
+[[setting]]
+key = "terminal_bundle_id"
+title = "Host App Bundle ID"
+type = "string"
+default = ""
+placeholder = "com.apple.Terminal"
+description = "Optional app bundle ID to prioritize Amp activities in Dynamic Island while that app is frontmost."
+
 [access]
 exec = ["amp"]
-net = ["ampcode.com", "api.ampcode.com"]
+net = ["ampcode.com"]
 secrets = true

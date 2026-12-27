@@ -1,11 +1,11 @@
-import { Image, Text, View, computed, effect, keymap, linkedSignal, resource, signal, untracked } from "nsh";
+import { Text, View, computed, effect, keymap, linkedSignal, resource, untracked } from "nsh";
 import { Button, Command } from "nsh/base";
 import { Bip, type ResultRow } from "bip-native";
 import { providerResults } from "../features/extensions";
 import { cardActions, type CardAction } from "../state/cards";
 import { actions } from "../state/commands";
 import { isClaimedByGlobalHotkey, suppressConflictingActions } from "../state/hotkeys";
-import { capabilities, fileRevision, message, profile, save, widgets } from "../state/profile";
+import { fileRevision, message, profile, save, widgets } from "../state/profile";
 import { installReadyUpdate, readyUpdate } from "../state/updates";
 import {
   ActionPanel,
@@ -15,317 +15,40 @@ import {
   Control,
   Dropdown,
   HelpButton,
-  ICON_PATHS,
   Icon,
   LENSES,
   LensStrip,
   Toast,
   type CommandRef,
   type DropdownOption,
-  type IconName,
   type LensId,
 } from "../ui";
-import { LENS_HEIGHT, SEARCH_HEIGHT, cardSurface, compactRow, dividerLine, row as resultRow, searchBar, searchText, sectionHeader, unfocusedRow } from "../ui/tokens";
+import {
+  LENS_HEIGHT,
+  SEARCH_HEIGHT,
+  cardSurface,
+  compactRow,
+  row as resultRow,
+  searchBar,
+  searchText,
+  sectionHeader,
+  unfocusedRow,
+} from "../ui/tokens";
+import {
+  formatUpdateBadge,
+  matchesRoot,
+  matchesUpdateQuery,
+  recentQuery,
+  resolveScriptIcon,
+  scopeName,
+  type ScriptIconSpec,
+} from "./fileUtils";
+import { FilePreview, PREVIEW_WIDTH, RowIcon } from "./RowIcon";
 import { Widgets } from "./Widgets";
 
-type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
+export { matchesRoot, resolveScriptIcon, type ScriptIconSpec };
 
-const PREVIEW_WIDTH = 270; // 36% of 748px (leaves 64% = 478px for wide results list)
 const UPDATE_BANNER_HEIGHT = 44;
-
-function matchesUpdateQuery(raw: string): boolean {
-  const q = raw.trim().toLowerCase();
-  if (q.length < 3) return false;
-  return q.includes("update") || q.includes("restart") || q.includes("patch")
-    || "update".startsWith(q) || "restart".startsWith(q);
-}
-
-function formatUpdateBadge(update: { kind?: string; version: string; build?: number | null }): string {
-  if (update.kind === "package" && update.build != null) return `Patch #${update.build}`;
-  const v = update.version.trim();
-  return v.startsWith("v") ? v : `v${v}`;
-}
-
-function fileSize(bytes?: number) {
-  if (bytes == null) return;
-  if (bytes < 1000) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
-  const units = ["KB", "MB", "GB", "TB", "PB", "EB"];
-  let size = bytes / 1000, unit = 0;
-  while (size >= 999.95 && unit < units.length - 1) { size /= 1000; unit++; }
-  return `${Number(size.toFixed(1))} ${units[unit]}`;
-}
-
-function scopeName(root: string) {
-  const trimmed = root.replace(/[/\\]+$/, "");
-  if (trimmed === "~") return "Home";
-  return trimmed.split(/[/\\]/).at(-1) || trimmed;
-}
-
-function homePrefix(target: string): string | null {
-  const match = target.match(/^(\/(?:Users|home|var\/home)\/[^/]+|\/root|[A-Za-z]:\/Users\/[^/]+)(?=\/|$)/);
-  return match ? match[1] : null;
-}
-
-export function matchesRoot(target: string, root: string) {
-  if (root === "all") return true;
-  const slashTarget = target.replace(/\\/g, "/");
-  const slashRoot = root.replace(/\\/g, "/");
-  const normTarget = slashTarget.replace(/\/+$/, "") || (slashTarget.startsWith("/") ? "/" : slashTarget);
-  const normRoot = slashRoot.replace(/\/+$/, "") || (slashRoot.startsWith("/") ? "/" : slashRoot);
-  if (normRoot === "~" || normRoot.startsWith("~/")) {
-    if (normTarget === "~" || normTarget.startsWith("~/")) {
-      return normTarget === normRoot || normTarget.startsWith(`${normRoot}/`);
-    }
-    const home = homePrefix(normTarget);
-    if (!home) return false;
-    const expanded = normRoot === "~" ? home : `${home}/${normRoot.slice(2)}`;
-    return normTarget === expanded || normTarget.startsWith(`${expanded}/`);
-  }
-  if (normRoot === "/") return normTarget.startsWith("/");
-  return normTarget === normRoot || normTarget.startsWith(`${normRoot}/`);
-}
-
-export type ScriptIconSpec =
-  | { kind: "image"; src: string }
-  | { kind: "emoji"; text: string }
-  | { kind: "icon"; name: IconName };
-
-const SCRIPT_ICON_ALIASES: Record<string, IconName> = {
-  network: "globe",
-  internet: "globe",
-  web: "globe",
-  safari: "globe",
-  browser: "globe",
-  rocket: "sparkles",
-  wand: "sparkles",
-  magic: "sparkles",
-  star: "star",
-  shell: "terminal",
-  script: "terminal",
-  code: "terminal",
-  command: "keyboard",
-  shortcut: "keyboard",
-  gearshape: "gear",
-  cog: "gear",
-  settings: "gear",
-  wrench: "gear",
-  hammer: "gear",
-  doc: "file",
-  document: "file",
-  note: "file",
-  directory: "folder",
-  bolt: "power",
-  flash: "power",
-  bell: "alert",
-  warning: "alert",
-  clock: "refresh",
-  timer: "refresh",
-  sync: "refresh",
-  speaker: "volume",
-  audio: "volume",
-  music: "volume",
-  photo: "image",
-  picture: "image",
-  camera: "image",
-  envelope: "mail",
-  email: "mail",
-  magnifyingglass: "search",
-  find: "search",
-  link: "link",
-  chain: "link",
-  trash: "trash",
-  delete: "trash",
-  pencil: "edit",
-  clip: "clipboard",
-  calc: "calculator",
-  math: "calculator",
-  cup: "coffee",
-  awake: "coffee",
-  shield: "lock",
-  key: "lock",
-  questionmark: "help",
-  info: "info",
-  eye: "eye",
-  preview: "eye",
-  play: "play",
-  run: "play",
-  stop: "stop",
-  plus: "plus",
-  minus: "minus",
-  checkmark: "check",
-  xmark: "x",
-  arrow: "external-link",
-  download: "download",
-  share: "share",
-  square: "grid",
-  puzzlepiece: "puzzle",
-  paintbrush: "palette",
-  color: "palette",
-  sun: "sun",
-  moon: "moon",
-  slider: "sliders",
-  pin: "pin",
-  number: "hash",
-  tag: "hash",
-};
-
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|svg|icns|gif|ico)$/i;
-
-export function resolveScriptIcon(raw?: string | null): ScriptIconSpec | null {
-  const icon = raw?.trim();
-  if (!icon) return null;
-  if (icon.startsWith("data:image/") || icon.startsWith("/") || icon.includes("/") || IMAGE_EXT_RE.test(icon)) {
-    return { kind: "image", src: icon };
-  }
-  if (/[^\x00-\x7F]/.test(icon)) {
-    return { kind: "emoji", text: icon };
-  }
-  const lower = icon.toLowerCase();
-  if (lower in ICON_PATHS) {
-    return { kind: "icon", name: lower as IconName };
-  }
-  if (lower in SCRIPT_ICON_ALIASES) {
-    return { kind: "icon", name: SCRIPT_ICON_ALIASES[lower] };
-  }
-  const base = lower.split(/[._-]/)[0];
-  if (base in ICON_PATHS) {
-    return { kind: "icon", name: base as IconName };
-  }
-  if (base in SCRIPT_ICON_ALIASES) {
-    return { kind: "icon", name: SCRIPT_ICON_ALIASES[base] };
-  }
-  return { kind: "icon", name: "terminal" };
-}
-
-function recentQuery(item: ResultRow) {
-  const suffix = ` = ${item.target}`;
-  return item.target && item.label.endsWith(suffix)
-    ? item.label.slice(0, -suffix.length)
-    : item.label;
-}
-
-function RowIcon(p: { id: string; kind: string; group: string; icon?: string | null }) {
-  const scriptSpec = () => p.group !== "Files" ? resolveScriptIcon(p.icon) : null;
-  const image = resource(
-    () => {
-      if (p.kind === "Application" || p.kind === "System Settings") return p.id;
-      const spec = scriptSpec();
-      if (spec?.kind === "image" && !spec.src.startsWith("data:")) return p.id;
-      return null;
-    },
-    id => Bip.icon(id),
-  );
-  const failedImage = linkedSignal(() => { p.id; p.icon; return false; });
-  return <>
-    <If when={(p.kind === "Application" || p.kind === "System Settings") && image.state() === "ready" ? image() : null}>
-      {src => <Image src={src()} class="size-5" />}
-    </If>
-    <If when={p.group === "Files"}>
-      <Icon
-        testID={`file-icon-${p.id}`}
-        name={p.kind === "Folder" ? "folder" : "file"}
-        size={15}
-        tone="secondary"
-      />
-    </If>
-    <If when={scriptSpec()}>
-      {spec => {
-        const value = spec();
-        if (value.kind === "emoji") {
-          return <Text testID={`script-icon-emoji-${p.id}`} class="w-5 text-center text-[15px]">{value.text}</Text>;
-        }
-        if (value.kind === "image") {
-          const resolvedSrc = () => value.src.startsWith("data:") ? value.src : (image.state() === "ready" ? image() : null);
-          return (
-            <If
-              when={!failedImage() ? resolvedSrc() : null}
-              else={<Icon testID={`script-icon-fallback-${p.id}`} name="terminal" size={15} tone="secondary" />}
-            >
-              {src => (
-                <Image
-                  testID={`script-icon-image-${p.id}`}
-                  src={src()}
-                  class="size-5 rounded-[4px]"
-                  style={{ objectFit: "contain" }}
-                  onError={() => failedImage.set(true)}
-                />
-              )}
-            </If>
-          );
-        }
-        return <Icon testID={`script-icon-name-${p.id}`} name={value.name} size={15} tone="secondary" />;
-      }}
-    </If>
-  </>;
-}
-
-function Preview(p: { row: ResultRow; query: string; hidden: boolean; top: number; quickLook: () => void }) {
-  const info = resource(() => ({ id: p.row.id, query: p.query, hidden: p.hidden }),
-    async key => await Bip.preview(key.id, key.query, key.hidden) as Details);
-  const data = () => info.state() === "ready" ? info() : undefined;
-  const kindLabel = computed(() => {
-    const file = data();
-    if (!file) return p.row.kind;
-    return !file.kind || file.kind === p.row.kind ? p.row.kind : `${file.kind.toUpperCase()} file`;
-  });
-  const parentDir = () => {
-    const idx = Math.max(p.row.target.lastIndexOf("/"), p.row.target.lastIndexOf("\\"));
-    return idx > 0 ? p.row.target.slice(0, idx) : "/";
-  };
-  return <View
-    testID="file-preview"
-    style={{ top: p.top, width: PREVIEW_WIDTH }}
-    class="absolute right-0 bottom-0 p-3.5 pb-12 border-l border-divider gap-2.5"
-  >
-    <View class={`flex-1 ${cardSurface} p-3 items-center justify-center gap-2`}>
-      <If when={data()?.icon} else={<Icon name={p.row.kind === "Folder" ? "folder" : "file"} size={28} tone="muted" />}>
-        {src => <Image src={src()} class="size-10" />}
-      </If>
-      <If when={info.loading()}><Text class="text-[11px] text-muted-foreground">Loading preview…</Text></If>
-      <Text style={{ numberOfLines: 2, textOverflow: "ellipsis-middle" }}
-        class="text-[13px] font-medium text-foreground text-center">{p.row.label}</Text>
-      <Text style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
-        class="text-[11px] text-muted-foreground text-center">{parentDir()}</Text>
-      <If when={fileSize(data()?.size)}>
-        {sz => <Text class="text-[11px] tabular-nums text-muted-foreground">{sz()}</Text>}
-      </If>
-      <If when={info.error()}>
-        <Text class="text-[11px] text-destructive line-clamp-2 text-center">Preview unavailable</Text>
-        <Control id="retry-preview" label="Try Again" press={() => info.refetch()} />
-      </If>
-    </View>
-    <View class="gap-1.5">
-      <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-[12px] text-muted-foreground">Kind</Text>
-        <Text class="max-w-[168px] text-[12px] text-foreground line-clamp-1" style={{ userSelect: "text" }}>
-          {kindLabel()}
-        </Text>
-      </View>
-      <If when={data()?.modified}>
-        {modified => <>
-          <View class={dividerLine} />
-          <View class="flex-row items-center justify-between gap-2">
-            <Text class="text-[12px] text-muted-foreground">Modified</Text>
-            <Text class="max-w-[168px] text-[12px] tabular-nums text-foreground line-clamp-1" style={{ userSelect: "text" }}>
-              {modified()}
-            </Text>
-          </View>
-        </>}
-      </If>
-    </View>
-    <If when={capabilities().supportsQuickLook}>
-      <Button
-        testID="file-quick-look"
-        accessibilityLabel="Quick Look"
-        onPress={p.quickLook}
-        class="h-8 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center justify-center gap-1.5"
-      >
-        <Icon name="eye" size={14} tone="foreground" />
-        <Text class="text-[12px] font-medium text-foreground">Quick Look</Text>
-      </Button>
-    </If>
-  </View>;
-}
 
 export function Search(p: {
   page: string; query: string; revision: number; hidden: boolean; visible: boolean; error: string;
@@ -460,8 +183,14 @@ export function Search(p: {
     }
     return suppressConflictingActions(list);
   });
+
   function close() { opening = undefined; handlers.set(undefined); panel.set(false); field?.focus(); }
   function change(query: string) {
+    opening = undefined;
+    if (panel() || handlers()) {
+      handlers.set(undefined);
+      panel.set(false);
+    }
     p.set(query);
     highlight.set(null);
     card.set(-1);
@@ -479,18 +208,18 @@ export function Search(p: {
     }
     if (row && action === "open-with") {
       if (opening) return;
-      const request = opening = {};
+      const req = opening = {};
       panel.set(true);
       try {
         const input = web() ? `web ${p.query}` : p.query;
-        const list = await Bip.perform(row.id, input, action, browse(), p.hidden, []) as { apps: {id: string; name: string}[] };
-        if (opening !== request || selected()?.id !== row.id) return;
+        const list = await Bip.perform(row.id, input, action, browse(), p.hidden, []) as { apps: { id: string; name: string }[] };
+        if (opening !== req || selected()?.id !== row.id) return;
         if (!list.apps.length) { close(); return p.fail("No application can open this item."); }
         handlers.set({ row, apps: list.apps.map(app => ({ id: app.id, label: app.name })) });
       } catch (e) {
-        if (opening === request) { close(); p.fail(String(e)); }
+        if (opening === req) { close(); p.fail(String(e)); }
       } finally {
-        if (opening === request) opening = undefined;
+        if (opening === req) opening = undefined;
       }
     } else {
       close();
@@ -515,34 +244,69 @@ export function Search(p: {
       field?.focus();
     });
   });
+
+  // Stable keymap bindings: read current `selected()`/`choices()` inside handlers
+  // so moving highlight between rows never triggers a keymap teardown/rebind storm.
+  const modalClosed = computed(() => !panel() && !handlers());
+  const canCycleLens = computed(() => modalClosed() && showLenses() && card() < 0);
+  const canToggleHidden = computed(() =>
+    modalClosed() && !!request() && !history() && !selected()?.actions.includes("hidden") && !isClaimedByGlobalHotkey("shift+mod+."),
+  );
+  const canJumpToCards = computed(() => modalClosed() && active() && card() < 0 && selected() === rows()[0]);
+  const actionShortcutKeys = computed<string[]>(() => {
+    if (!modalClosed()) return [];
+    const strokes: string[] = [];
+    const seen = new Set<string>();
+    for (const choice of choices().slice(1)) {
+      if (choice.shortcut && !seen.has(choice.shortcut)) {
+        seen.add(choice.shortcut);
+        strokes.push(choice.shortcut);
+      }
+      if (choice.shortcut === "mod+." && selected()?.kind === "Quicklink" && !isClaimedByGlobalHotkey("mod+f") && !seen.has("mod+f")) {
+        seen.add("mod+f");
+        strokes.push("mod+f");
+      }
+    }
+    return strokes;
+  }, { equals: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]) });
+
   keymap.bind("mod+k", toggle, { when: "always" });
   effect(() => {
-    if (panel() || handlers()) return;
+    if (!modalClosed()) return;
     keymap.bind("escape", () => {
       if (p.query) change("");
       else p.back();
     }, { when: "notEditing" });
-    if (isCalcHero()) {
-      keymap.bind("enter", () => run(selected()), { when: "always", overFocused: true });
-    }
-    if (showLenses() && card() < 0) {
-      keymap.bind("tab", () => cycleLens(1), { when: "always", overFocused: true });
-      keymap.bind("shift+tab", () => cycleLens(-1), { when: "always", overFocused: true });
-    }
-    // A dotfile may be the only match, or sit below a selected app.
-    if (request() && !history() && !selected()?.actions.includes("hidden") && !isClaimedByGlobalHotkey("shift+mod+.")) {
-      keymap.bind("shift+mod+.", p.toggleHidden, { when: "always" });
-    }
-    if (active() && card() < 0 && selected() === rows()[0]) {
-      keymap.bind("up", () => card.set(0), { when: "always", overFocused: true });
-    }
-    for (const choice of choices().slice(1)) {
-      if (choice.shortcut) keymap.bind(choice.shortcut, () => run(selected(), choice.id), { when: "always" });
-      if (choice.shortcut === "mod+." && selected()?.kind === "Quicklink" && !isClaimedByGlobalHotkey("mod+f")) {
-        keymap.bind("mod+f", () => run(selected(), choice.id), { when: "always" });
-      }
+  });
+  effect(() => {
+    if (!modalClosed() || !isCalcHero()) return;
+    keymap.bind("enter", () => run(selected()), { when: "always", overFocused: true });
+  });
+  effect(() => {
+    if (!canCycleLens()) return;
+    keymap.bind("tab", () => cycleLens(1), { when: "always", overFocused: true });
+    keymap.bind("shift+tab", () => cycleLens(-1), { when: "always", overFocused: true });
+  });
+  effect(() => {
+    if (!canToggleHidden()) return;
+    keymap.bind("shift+mod+.", p.toggleHidden, { when: "always" });
+  });
+  effect(() => {
+    if (!canJumpToCards()) return;
+    keymap.bind("up", () => card.set(0), { when: "always", overFocused: true });
+  });
+  effect(() => {
+    const strokes = actionShortcutKeys();
+    for (const stroke of strokes) {
+      keymap.bind(stroke, () => {
+        const list = choices().slice(1);
+        const match = list.find(c => c.shortcut === stroke)
+          ?? (stroke === "mod+f" && selected()?.kind === "Quicklink" ? list.find(c => c.shortcut === "mod+.") : undefined);
+        if (match) void run(selected(), match.id);
+      }, { when: "always" });
     }
   });
+
   const loading = () => !!request() && response.loading();
   const emptyFiles = () => browse() && !profile()?.files;
   const placeholder = () => browse() ? "Search files and folders…" : history() ? "Search calculations…" : web() ? "Search the web…" : "Search apps, files, or calculate…";
@@ -554,12 +318,12 @@ export function Search(p: {
   const notice = computed(() => {
     if (panel()) return "";
     return String(
-      p.error ||
-      message() ||
-      (request() && response.error()) ||
-      rateError() ||
-      profile()?.shortcutError ||
-      "",
+      p.error
+      || message()
+      || (request() && response.error())
+      || rateError()
+      || profile()?.shortcutError
+      || "",
     );
   });
   // Submitting the search field and choosing a row both emit Command.onSelect.
@@ -570,7 +334,7 @@ export function Search(p: {
   return <>
     <View class="flex-1" onTouchStartCapture={e => pointAt(e.pageY)}>
       <Command
-        ref={ref => field = ref}
+        ref={ref => { field = ref; }}
         autoFocus
         filterable={false}
         separator={false}
@@ -763,7 +527,7 @@ export function Search(p: {
       </If>
       <If when={browse() ? selected() : undefined}>
         {row => (
-          <Preview
+          <FilePreview
             row={row()}
             query={p.query}
             hidden={p.hidden}

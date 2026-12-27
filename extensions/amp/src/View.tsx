@@ -1,78 +1,16 @@
-import { bip, Button, cleanup, computed, mount, Scroll, signal, Text, ui, View } from "@bip/api";
-import {
-  isStoredThreads,
-  phaseLabel,
-  pollThreads,
-  STALE_AFTER_MS,
-  threadUrl,
-  type AmpThread,
-  type StoredThreads,
-} from "./shared";
+import { Button, computed, mount, Scroll, signal, Text, ui, View } from "@bip/api";
+import { useAmpThreads } from "./hook";
+import { phaseLabel, threadUrl } from "./shared";
 
 function AmpView() {
-  const sharedSnap = bip.state<StoredThreads | null>("threads", null);
-  const cachedSnap = signal<StoredThreads | null>(null);
+  const { threads, waitingCount, workingCount, loading, errorNote, refresh, openUrl } =
+    useAmpThreads();
   const selectedId = signal<string | null>(null);
-  const loading = signal(false);
-  const localError = signal<string | null>(null);
-
-  const snapshot = computed<StoredThreads | null>(() => {
-    const live = sharedSnap();
-    if (isStoredThreads(live)) return live;
-    return cachedSnap();
-  });
-
-  const threads = computed<AmpThread[]>(() => snapshot()?.threads ?? []);
-  const waitingCount = computed(() => threads().filter(t => t.phase === "awaiting_approval").length);
-  const workingCount = computed(() => threads().filter(t => t.phase === "working").length);
-  const errorNote = computed(() => localError() ?? snapshot()?.error ?? null);
 
   const selectedThread = computed(() => {
     const id = selectedId();
     const all = threads();
     return (id ? all.find(t => t.id === id) : undefined) ?? all[0] ?? null;
-  });
-
-  let disposed = false;
-
-  async function refresh(force = false) {
-    if (disposed || loading()) return;
-    const current = snapshot();
-    if (!force && current && Date.now() - current.updatedAt < STALE_AFTER_MS) {
-      return;
-    }
-    loading.set(true);
-    localError.set(null);
-    try {
-      const next = await pollThreads();
-      if (!disposed) cachedSnap.set(next);
-    } catch (error) {
-      if (!disposed) localError.set(String(error));
-    } finally {
-      if (!disposed) loading.set(false);
-    }
-  }
-
-  async function hydrate() {
-    const stored = await bip.storage.get<StoredThreads>("threads").catch(() => undefined);
-    if (disposed) return;
-    if (isStoredThreads(stored)) {
-      cachedSnap.set(stored);
-      if (Date.now() - stored.updatedAt >= STALE_AFTER_MS) {
-        void refresh(true);
-      }
-      return;
-    }
-    const live = snapshot();
-    if (!live || Date.now() - live.updatedAt >= STALE_AFTER_MS) {
-      void refresh(true);
-    }
-  }
-
-  void hydrate();
-
-  cleanup(() => {
-    disposed = true;
   });
 
   return (
@@ -191,7 +129,7 @@ function AmpView() {
               <Button
                 testID="amp-open-browser"
                 accessibilityLabel={`Open ${thread().title} in browser`}
-                onPress={() => void bip.openUrl(threadUrl(thread().id))}
+                onPress={() => openUrl(threadUrl(thread().id))}
                 class={ui.button}
               >
                 <Text class={ui.title}>Open in Browser</Text>
@@ -207,7 +145,7 @@ function AmpView() {
       </View>
 
       <Text class={ui.muted}>
-        Configure your optional Amp API token and agent sounds in Manage Extensions → Settings.
+        Configure your optional Amp API token, host app bundle ID, and agent sounds in Manage Extensions → Settings.
       </Text>
     </View>
   );

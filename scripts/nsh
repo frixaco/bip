@@ -10,12 +10,23 @@ if [ ! -x "$sdk/bin/nsh" ]; then
     echo 'Bip currently requires an Apple silicon Mac.' >&2
     exit 1
   fi
-  mkdir -p "$sdk"
-  archive="$sdk/nsh.tar.gz"
+  mkdir -p "$repo_root/target"
+  stage="$sdk.tmp.$$"
+  rm -rf "$stage"
+  mkdir -p "$stage"
+  trap 'rm -rf "$stage"' EXIT
+  archive="$stage/nsh.tar.gz"
   curl -fLsS "https://github.com/longbridge/nsh/releases/download/v$version/nsh-macos-arm64.tar.gz" -o "$archive"
   echo "0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c  $archive" | shasum -a 256 -c -
-  tar -xzf "$archive" --strip-components 1 -C "$sdk"
-  rm "$archive"
+  tar -xzf "$archive" --strip-components 1 -C "$stage"
+  rm -f "$archive"
+  if [ ! -x "$sdk/bin/nsh" ]; then
+    rm -rf "$sdk"
+    mv "$stage" "$sdk"
+  else
+    rm -rf "$stage"
+  fi
+  trap - EXIT
 fi
 if [ "${1:-}" = run ]; then
   # Isolate local dev runs from the installed Bip app's config, socket, data,

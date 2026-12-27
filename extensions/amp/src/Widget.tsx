@@ -1,63 +1,11 @@
-import { bip, Button, cleanup, computed, mount, Scroll, signal, Text, ui, View } from "@bip/api";
-import {
-  isStoredThreads,
-  phaseLabel,
-  pollThreads,
-  STALE_AFTER_MS,
-  threadUrl,
-  type AmpThread,
-  type StoredThreads,
-} from "./shared";
+import { bip, Button, cleanup, computed, mount, Scroll, Text, ui, View } from "@bip/api";
+import { useAmpThreads } from "./hook";
+import { phaseLabel, threadUrl } from "./shared";
 
 function AmpWidget() {
-  const sharedSnap = bip.state<StoredThreads | null>("threads", null);
-  const cachedSnap = signal<StoredThreads | null>(null);
-  const loading = signal(false);
-
-  const snapshot = computed<StoredThreads | null>(() => {
-    const live = sharedSnap();
-    if (isStoredThreads(live)) return live;
-    return cachedSnap();
-  });
-
-  const threads = computed<AmpThread[]>(() => snapshot()?.threads ?? []);
-  const waitingCount = computed(() => threads().filter(t => t.phase === "awaiting_approval").length);
-  const workingCount = computed(() => threads().filter(t => t.phase === "working").length);
-  const activeCount = computed(() => waitingCount() + workingCount());
+  const { threads, waitingCount, workingCount, activeCount, refresh, openUrl, pushView } =
+    useAmpThreads();
   const topThread = computed(() => threads()[0] ?? null);
-
-  let disposed = false;
-
-  async function refresh(force = false) {
-    if (disposed || loading()) return;
-    const current = snapshot();
-    if (!force && current && Date.now() - current.updatedAt < STALE_AFTER_MS) {
-      return;
-    }
-    loading.set(true);
-    try {
-      const next = await pollThreads();
-      if (!disposed) cachedSnap.set(next);
-    } finally {
-      if (!disposed) loading.set(false);
-    }
-  }
-
-  async function hydrate() {
-    const stored = await bip.storage.get<StoredThreads>("threads").catch(() => undefined);
-    if (disposed) return;
-    if (isStoredThreads(stored)) {
-      cachedSnap.set(stored);
-      if (Date.now() - stored.updatedAt >= STALE_AFTER_MS) {
-        void refresh(true);
-      }
-      return;
-    }
-    const live = snapshot();
-    if (!live || Date.now() - live.updatedAt >= STALE_AFTER_MS) {
-      void refresh(true);
-    }
-  }
 
   const disposers: Array<() => void> = [];
 
@@ -72,7 +20,7 @@ function AmpWidget() {
     disposers.push(
       bip.launcher.onCardAction(id => {
         if (id === "open") {
-          void bip.launcher.pushView("show");
+          pushView("show");
         } else if (id === "refresh") {
           void refresh(true);
         }
@@ -80,15 +28,12 @@ function AmpWidget() {
     );
     disposers.push(
       bip.onPress(() => {
-        void bip.launcher.pushView("show");
+        pushView("show");
       }),
     );
   }
 
-  void hydrate();
-
   cleanup(() => {
-    disposed = true;
     for (const stop of disposers) stop();
   });
 
@@ -121,7 +66,7 @@ function AmpWidget() {
                   <Button
                     testID={`island-amp-${thread().id}`}
                     accessibilityLabel={`${thread().title}, ${phaseLabel(thread().phase)}`}
-                    onPress={() => void bip.openUrl(threadUrl(thread().id))}
+                    onPress={() => openUrl(threadUrl(thread().id))}
                     class="h-8 flex-row items-center justify-between gap-2 rounded-[9px] bg-on-blackout/5 hover:bg-on-blackout/10 px-2.5"
                   >
                     <Text class="flex-1 text-[12px] text-on-blackout line-clamp-1">
@@ -161,7 +106,7 @@ function AmpWidget() {
     <Button
       testID="amp-launcher-card"
       accessibilityLabel={`Amp Threads. ${summary()}`}
-      onPress={() => void bip.launcher.pushView("show")}
+      onPress={() => pushView("show")}
       class="flex-1 h-full px-3 py-2 justify-between rounded-[10px] hover:bg-secondary/50 focus-visible:bg-accent"
     >
       <View class="flex-row items-center justify-between gap-2">

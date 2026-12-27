@@ -15,13 +15,27 @@ use std::{
     collections::HashSet,
     fs, io,
     path::Path,
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     thread,
     time::Duration,
 };
 
 #[derive(Default)]
-pub struct Manager(Mutex<State>);
+pub struct Manager {
+    state: Mutex<State>,
+    wake: Condvar,
+}
+
+impl Drop for Manager {
+    fn drop(&mut self) {
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(run) = slot.running.as_mut() {
+            let _ = run.release();
+        }
+        slot.running = None;
+        self.wake.notify_all();
+    }
+}
 
 #[derive(Default)]
 struct State {
@@ -60,6 +74,30 @@ struct Running {
 fn save(data: &Path, saved: &Saved) -> io::Result<()> {
     let bytes = serde_json::to_vec(saved)?;
     crate::store::write_atomic(&data.join("power.json"), &bytes)
+}
+
+/// Apply a pre-restart Keep Awake snapshot into `power.json` so the next `Manager::start`
+/// resumes the active session cleanly without relying on untyped JSON manipulation.
+pub(crate) fn restore_restart_snapshot(data: &Path, keep_awake: &crate::updater::KeepAwakeSnapshot) {
+    if !keep_awake.active {
+        return;
+    }
+    let power_path = data.join("power.json");
+    let mut saved: Saved = fs::read(&power_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let manual = if keep_awake.manual {
+        Some(keep_awake.until_epoch.filter(|&t| t > 0).unwrap_or(0))
+    } else {
+        keep_awake.until_epoch.filter(|&t| t > 0)
+    };
+    if let Some(target) = manual {
+        saved.manual = Some(target);
+        saved.until = (target > 0).then_some(target);
+    }
+    saved.suppression = None;
+    let _ = save(data, &saved);
 }
 
 impl Running {
@@ -101,10 +139,9 @@ impl Running {
             if self.lid.is_none() {
                 self.lid = Some(platform.enable_lid(data)?);
             }
-            self.lid
-                .as_mut()
-                .unwrap()
-                .update(c.lid_closed, c.external, opts.darken)?;
+            if let Some(lid) = self.lid.as_mut() {
+                lid.update(c.lid_closed, c.external, opts.darken)?;
+            }
         } else {
             self.restore()?;
         }
@@ -220,19 +257,54 @@ impl Running {
 }
 
 impl Manager {
+    /// Capture current Keep Awake state for an update restart snapshot.
+    pub(crate) fn snapshot(
+        &self,
+        settings: &crate::config::KeepAwakeSettings,
+    ) -> Option<crate::updater::KeepAwakeSnapshot> {
+        let slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let run = slot.running.as_ref()?;
+        let active = run.sessions.active();
+        if !active {
+            return None;
+        }
+        let opts = Options::from_settings(settings);
+        let manual = run.sessions.saved.manual.is_some();
+        let until_epoch = run
+            .sessions
+            .saved
+            .until
+            .or_else(|| run.sessions.saved.manual.filter(|&t| t > 0));
+        Some(crate::updater::KeepAwakeSnapshot {
+            active,
+            manual,
+            until_epoch,
+            display_may_sleep: !opts.display,
+            lid_closed: run.lid.is_some() || opts.lid,
+            suppressed: run.sessions.saved.suppression.is_some(),
+        })
+    }
+
     // Only the interactive instance that owns the socket may touch power or recover a marker.
     pub fn start<P: Platform>(&self, k: &'static Kernel<P>) -> Result<(), String> {
         if !k.platform.interactive() {
             return Ok(());
         }
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if slot.running.is_some() {
             return Ok(());
         }
         let recovered = k.platform.recover_lid(&k.data)?;
-        let saved = match fs::read(k.data.join("power.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| format!("Invalid Keep Awake state: {e}"))?,
+        let power_path = k.data.join("power.json");
+        let saved = match fs::read(&power_path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(saved) => saved,
+                Err(e) => {
+                    eprintln!("Keep Awake: ignoring corrupt power.json ({e})");
+                    let _ = fs::remove_file(&power_path);
+                    Saved::default()
+                }
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(e.to_string()),
         };
@@ -246,9 +318,24 @@ impl Manager {
         thread::Builder::new()
             .name("bip power".into())
             .spawn(move || {
-                loop {
-                    thread::sleep(Duration::from_secs(1));
-                    let mut slot = k.power.0.lock().unwrap();
+                let mut slot = k.power.state.lock().unwrap_or_else(|e| e.into_inner());
+                while let Some(run) = slot.running.as_mut() {
+                    let opts = Options::from_settings(&k.current_settings().keep_awake);
+                    let needs_poll = run.sessions.active() || opts.rules.has_auto();
+                    slot = if needs_poll {
+                        let (guard, _) = k
+                            .power
+                            .wake
+                            .wait_timeout(slot, Duration::from_secs(1))
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard
+                    } else {
+                        // Park indefinitely when Keep Awake is off and no automatic rules are enabled.
+                        k.power
+                            .wake
+                            .wait(slot)
+                            .unwrap_or_else(|e| e.into_inner())
+                    };
                     let Some(run) = slot.running.as_mut() else {
                         break;
                     };
@@ -260,22 +347,26 @@ impl Manager {
             .map_err(|e| e.to_string())?;
         let result = run.step(k, Action::Launch);
         slot.running = Some(run);
+        self.wake.notify_all();
         result.map(|_| ())
     }
 
     pub fn quit(&self) -> Result<(), String> {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(run) = slot.running.as_mut() {
             run.release()?;
         }
         slot.running = None;
+        self.wake.notify_all();
         Ok(())
     }
 
     pub(crate) fn refresh<P: Platform>(&self, k: &Kernel<P>) -> Result<(), String> {
-        if let Some(run) = self.0.lock().unwrap().running.as_mut() {
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(run) = slot.running.as_mut() {
             run.pointer_at = None;
             run.step(k, Action::Tick)?;
+            self.wake.notify_all();
         }
         Ok(())
     }
@@ -285,7 +376,7 @@ impl Manager {
         k: &Kernel<P>,
         enabled: HashSet<String>,
     ) -> Result<(), String> {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let State {
             running,
             enabled: current,
@@ -296,6 +387,7 @@ impl Manager {
         {
             run.sessions.extensions.retain(|id| current.contains(id));
             run.step(k, Action::Tick)?;
+            self.wake.notify_all();
         }
         Ok(())
     }
@@ -306,7 +398,7 @@ impl Manager {
         owner: &str,
         hold: bool,
     ) -> Result<(), String> {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // A request can be queued before its owner is disabled.
         if !slot.enabled.contains(owner) {
             return Err("Extension unavailable".into());
@@ -320,19 +412,26 @@ impl Manager {
                 Action::Release(owner.into())
             },
         )?;
+        self.wake.notify_all();
         Ok(())
     }
 
     /// Only an explicit Settings action, never a socket, hotkey, or automated start.
     pub fn setup<P: Platform>(&self, k: &Kernel<P>) -> Result<Value, String> {
-        if self.0.lock().unwrap().running.is_none() {
+        if self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running
+            .is_none()
+        {
             return Err("Keep Awake unavailable".into());
         }
         // Continue watching the battery, timer and temperature during approval.
         if !k.platform.lid_ready() {
             k.platform.setup_lid()?;
         }
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let run = slot.running.as_mut().ok_or("Keep Awake unavailable")?;
         run.ready = k.platform.lid_ready();
         if !run.ready {
@@ -340,7 +439,9 @@ impl Manager {
         }
         run.sessions.saved.withheld = false;
         run.lid_error = None;
-        run.step(k, Action::Tick)
+        let out = run.step(k, Action::Tick);
+        self.wake.notify_all();
+        out
     }
 
     pub(crate) fn dispatch<P: Platform>(
@@ -371,7 +472,7 @@ impl Manager {
         if matches!(request, Request::Display {}) {
             return Ok(json!(k.platform.display_warning()));
         }
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(request, Request::Status {}) {
             return Ok(slot
                 .running
@@ -394,7 +495,9 @@ impl Manager {
             Request::Toggle {} => Action::Toggle,
             _ => unreachable!(),
         };
-        run.step(k, action)
+        let out = run.step(k, action);
+        self.wake.notify_all();
+        out
     }
 }
 

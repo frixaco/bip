@@ -541,3 +541,27 @@ fn bounded_even_for_valid_deep_expressions() {
     }
     assert_eq!(answer(&"1+".repeat(513)), Ok(None));
 }
+
+#[test]
+fn trailing_tax_or_tip_without_target_is_not_swallowed() {
+    assert_eq!(answer("5% + 5% tax"), Ok(None));
+    assert_eq!(answer("5% + 5% tip"), Ok(None));
+    assert_eq!(answer("10% vat"), Ok(None));
+    assert_eq!(answer("5% tax on 100"), Ok(Some("105".into())));
+    assert_eq!(answer("15% tip on 80"), Ok(Some("92".into())));
+}
+
+#[test]
+fn extreme_currency_values_use_scientific_notation() {
+    let ctx = snapshot(0);
+    let tiny = answer_with("1e-300 USD to EUR", &ctx).unwrap().unwrap();
+    assert!(tiny.contains("e-") && tiny.ends_with(" EUR"), "{tiny}");
+    assert!(tiny.len() < 32, "too long: {tiny}");
+
+    let huge = answer_with("1e300 USD to EUR", &ctx).unwrap().unwrap();
+    assert!(huge.contains('e') && huge.ends_with(" EUR"), "{huge}");
+    assert!(huge.len() < 32, "too long: {huge}");
+
+    // Normal sub-cent currency values like BTC keep full fixed precision.
+    expect(&ctx, "1 usd to btc", "0.00001000 BTC");
+}

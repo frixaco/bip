@@ -1,6 +1,6 @@
 import { expect, open, test } from "nsh/test";
 
-test("Manage Extensions (M3-24b): live engine status, call count, 256 MB limit, expandable logs drawer, and confirmed Remove", async () => {
+test("Manage Extensions: live engine status, call count, 256 MB limit, expandable logs drawer, and confirmed Remove", async () => {
   const removed: string[] = [];
   let extList = [
     {
@@ -61,12 +61,9 @@ test("Manage Extensions (M3-24b): live engine status, call count, 256 MB limit, 
     platform: "macos",
     width: 748,
     height: 540,
+    storage: { "harness.tab": "extensions" },
     modules: {
       "bip-native": {
-        "Bip.clipboard": (action: string) =>
-          action === "status"
-            ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
-            : [],
         "Extensions.list": () => extList.map(e => ({ ...e, logs: [...e.logs] })),
         "Extensions.remove": (name: string) => {
           removed.push(name);
@@ -76,7 +73,6 @@ test("Manage Extensions (M3-24b): live engine status, call count, 256 MB limit, 
     },
   });
 
-  await app.press("id:tab-extensions");
   await app.waitFor("id:extension-card-ai-usage");
 
   // Pure bundled extension hides Remove button; user/local extension exposes it
@@ -133,7 +129,7 @@ test("Manage Extensions (M3-24b): live engine status, call count, 256 MB limit, 
   expect(app.shows("id:logs-drawer-scratch-pad")).toBe(false);
 });
 
-test("Manage Extensions (M3-24b): surfaces host error when Extensions.remove fails", async () => {
+test("Manage Extensions: surfaces host error when Extensions.remove fails", async () => {
   const extList = [
     {
       name: "locked-ext",
@@ -166,12 +162,9 @@ test("Manage Extensions (M3-24b): surfaces host error when Extensions.remove fai
     platform: "macos",
     width: 748,
     height: 540,
+    storage: { "harness.tab": "extensions" },
     modules: {
       "bip-native": {
-        "Bip.clipboard": (action: string) =>
-          action === "status"
-            ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
-            : [],
         "Extensions.list": () => extList.map(e => ({ ...e, logs: [...e.logs] })),
         "Extensions.remove": () => {
           throw new Error("Permission denied");
@@ -180,7 +173,6 @@ test("Manage Extensions (M3-24b): surfaces host error when Extensions.remove fai
     },
   });
 
-  await app.press("id:tab-extensions");
   await app.waitFor("id:extension-card-locked-ext");
 
   // Even broken/unavailable extensions expose the Remove button and singular call count
@@ -294,12 +286,9 @@ test("Manage Extensions: inline settings drawer persists choice, secret (never p
     platform: "macos",
     width: 748,
     height: 640,
+    storage: { "harness.tab": "extensions" },
     modules: {
       "bip-native": {
-        "Bip.clipboard": (action: string) =>
-          action === "status"
-            ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
-            : [],
         "Extensions.list": () => list(),
         "Extensions.setSetting": (name: string, key: string, value: unknown) => {
           settingCalls.push({ name, key, value });
@@ -320,7 +309,6 @@ test("Manage Extensions: inline settings drawer persists choice, secret (never p
     },
   });
 
-  await app.press("id:tab-extensions");
   await app.waitFor("id:settings-toggle-ai-usage");
 
   // Open ai-usage inline settings drawer
@@ -445,12 +433,9 @@ test("Manage Extensions: install panel, available bundled install, verify banner
     platform: "macos",
     width: 748,
     height: 680,
+    storage: { "harness.tab": "extensions" },
     modules: {
       "bip-native": {
-        "Bip.clipboard": (action: string) =>
-          action === "status"
-            ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
-            : [],
         "Extensions.list": () => list(),
         "Extensions.verify": (target: string) => {
           verified.push(target);
@@ -476,7 +461,6 @@ test("Manage Extensions: install panel, available bundled install, verify banner
     },
   });
 
-  await app.press("id:tab-extensions");
   await app.waitFor("id:extension-card-amp");
 
   // Pure bundled extension hides Remove; git extension shows Update and Remove
@@ -515,4 +499,109 @@ test("Manage Extensions: install panel, available bundled install, verify banner
   await app.press("id:extensions-install-submit");
   await app.waitUntil(() => installed.includes("https://github.com/example/remote-ext.git"));
   await app.waitUntil(() => !app.shows("id:extensions-install-panel"));
+});
+
+test("Manage Extensions: cards, Toggle enable/disable, [access] capability chips, Approve / Revoke / Reload, and error badges", async () => {
+  const events: string[] = [];
+  let extList = [
+    {
+      name: "ai-usage",
+      title: "AI Usage",
+      enabled: true,
+      approved: true,
+      commands: [{ id: "ext:ai-usage/show", title: "Show Usage", action: false }],
+      search: false,
+      background: [180],
+      launcher: ["limits"],
+      island: ["limits"],
+      permissions: ["exec: agy, codex", "net: api.example.com"],
+      error: null,
+    },
+    {
+      name: "clip-sync",
+      title: "Clip Sync",
+      enabled: false,
+      approved: false,
+      commands: [{ id: "ext:clip-sync/run", title: "Sync Now", action: true }],
+      search: false,
+      background: [],
+      launcher: [],
+      island: [],
+      permissions: ["clipboard", "secrets", "inherit_permissions"],
+      error: null,
+    },
+    {
+      name: "broken-ext",
+      title: "Broken Ext",
+      enabled: false,
+      approved: true,
+      commands: [],
+      search: false,
+      background: [],
+      launcher: [],
+      island: [],
+      permissions: [],
+      error: "Invalid manifest: missing entry",
+    },
+  ];
+
+  const app = await open("./FeatureViewsHarness.tsx", {
+    platform: "macos",
+    width: 748,
+    height: 476,
+    storage: { "harness.tab": "extensions" },
+    modules: {
+      "bip-native": {
+        "Extensions.list": () => extList.map(e => ({ ...e })),
+        "Extensions.setEnabled": (name: string, enabled: boolean) => {
+          events.push(`setEnabled:${name}:${enabled}`);
+          extList = extList.map(e => (e.name === name ? { ...e, enabled } : e));
+        },
+        "Extensions.approve": (name: string) => {
+          events.push(`approve:${name}`);
+          extList = extList.map(e => (e.name === name ? { ...e, approved: true, enabled: true } : e));
+        },
+        "Extensions.revoke": (name: string) => {
+          events.push(`revoke:${name}`);
+          extList = extList.map(e => (e.name === name ? { ...e, approved: false, enabled: false } : e));
+        },
+        "Extensions.reload": (name: string) => {
+          events.push(`reload:${name}`);
+        },
+      },
+    },
+  });
+
+  await app.waitFor("id:extension-card-ai-usage");
+
+  // Cards, capability chips, status badges, error badge, NO footer bar, NO decorative dots
+  expect(app.shows("id:extension-card-clip-sync")).toBe(true);
+  expect(app.shows("id:extension-card-broken-ext")).toBe(true);
+  expect(app.shows("id:cap-ai-usage-0")).toBe(true);
+  expect(app.shows("id:cap-ai-usage-1")).toBe(true);
+  expect(app.shows("id:cap-clip-sync-0")).toBe(true);
+  expect(app.shows("id:cap-clip-sync-1")).toBe(true);
+  expect(app.shows("id:cap-clip-sync-2")).toBe(true);
+  expect(app.shows("id:error-broken-ext")).toBe(true);
+  expect(app.texts()).toContain("Needs Approval");
+  expect(app.texts()).toContain("Enabled");
+  expect(app.texts()).toContain("Unavailable");
+  expect(app.texts()).toContain("clipboard");
+  expect(app.texts()).toContain("secrets");
+  expect(app.texts()).toContain("inherit_permissions");
+  expect(app.texts().includes("•")).toBe(false);
+
+  // Reload, Toggle disable, Approve, Revoke
+  await app.press("id:reload-ai-usage");
+  expect(events).toContain("reload:ai-usage");
+
+  await app.press("id:toggle-ai-usage");
+  await app.waitUntil(() => events.includes("setEnabled:ai-usage:false"));
+
+  await app.press("id:approve-clip-sync");
+  await app.waitUntil(() => events.includes("approve:clip-sync"));
+  await app.waitFor("id:revoke-clip-sync");
+
+  await app.press("id:revoke-clip-sync");
+  await app.waitUntil(() => events.includes("revoke:clip-sync"));
 });

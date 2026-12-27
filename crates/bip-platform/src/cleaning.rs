@@ -143,7 +143,7 @@ unsafe extern "C" fn filter(_: Ref, kind: u32, event: Event, context: Ref) -> Ev
     };
     if pending.get() != Ok(Input::Tick) {
         pending.set(Err("Cleaning input guard lost event order"));
-        return event;
+        return ptr::null_mut();
     }
     pending.set(Ok(input));
     ptr::null_mut()
@@ -255,6 +255,19 @@ mod tests {
             assert_eq!(unsafe { filter(ptr::null(), kind, event, context) }, event);
             assert!(pending.get().is_err());
         }
+    }
+
+    #[test]
+    fn lost_event_order_swallows_event_and_signals_error() {
+        let pending: Pending = Cell::new(Ok(Input::Escape));
+        let context = ptr::from_ref(&pending).cast();
+        let event = ptr::dangling_mut();
+        // SAFETY: kind=12 (flagsChanged) does not read keyboard fields from event.
+        assert_eq!(
+            unsafe { filter(ptr::null(), 12, event, context) },
+            ptr::null_mut()
+        );
+        assert!(pending.get().is_err());
     }
 
     #[test]

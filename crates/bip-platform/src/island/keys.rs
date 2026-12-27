@@ -61,6 +61,12 @@ const SYSTEM_DEFINED: u32 = 14;
 const MASK: u64 = 1 << SYSTEM_DEFINED;
 const SHIFT_OPTION: u64 = (1 << 17) | (1 << 19);
 const HEARTBEAT: Duration = Duration::from_millis(2500);
+const CONFLICT_CACHE_TTL: Duration = Duration::from_secs(1);
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
 
 // IOKit/hidsystem/{IOLLEvent,ev_keymap}.h. Only take the release and
 // repeats of a press we actually handled. A failed repeat ends ownership.
@@ -162,6 +168,7 @@ unsafe extern "C" {
 
 // CGEventTypes.h: CGEventTapInformation. Listen-only and per-app taps
 // cannot take these keys globally. Don't compete with an active filter.
+// Use raw `u8` instead of `bool` so any non-0/1 C byte cannot cause UB.
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct TapInfo {
@@ -171,13 +178,13 @@ struct TapInfo {
     events: u64,
     owner: i32,
     target: i32,
-    enabled: bool,
+    enabled: u8,
     latency: [f32; 3],
 }
 
 impl TapInfo {
     fn conflicts(&self, own: i32) -> bool {
-        self.enabled
+        self.enabled != 0
             && self.owner != own
             && self.target == 0
             && self.options & 1 == 0
@@ -248,6 +255,8 @@ struct Listener {
     id: usize,
     tap: Tap,
     keys: Keys,
+    last_verified: Instant,
+    verified_ok: bool,
     notify: Arc<dyn Fn(&'static str, f32, bool) + Send + Sync>,
 }
 
@@ -307,13 +316,22 @@ impl MediaKeys for Mac {
             id,
             tap,
             keys: Keys::default(),
+            last_verified: Instant::now(),
+            verified_ok: true,
             notify: Arc::new(notify),
         });
         Ok(Box::new(Guard))
     }
 
     fn check_media_key_conflicts(&self) -> Result<(), &'static str> {
-        autoreleasepool(|_| check_conflicts())
+        let res = autoreleasepool(|_| check_conflicts());
+        if let Ok(mut slot) = ACTIVE.lock()
+            && let Some(listener) = slot.as_mut()
+        {
+            listener.last_verified = Instant::now();
+            listener.verified_ok = res.is_ok() && Mac.full_access();
+        }
+        res
     }
 
     fn media_keys_visible(&self, visible: bool) {
@@ -354,19 +372,34 @@ unsafe extern "C" fn filter(_: Ref, kind: u32, event: Event, context: Ref) -> Ev
             (msg_send![&*key, data1], CGEventGetFlags(event), timestamp)
         };
         let id = context.addr();
+        // Fast main-thread Secure Input check before locking ACTIVE or touching AX/taps.
+        // SAFETY: this event tap runs on CFRunLoopGetMain().
+        if unsafe { IsSecureEventInputEnabled() } != 0 {
+            if let Ok(mut slot) = ACTIVE.try_lock()
+                && let Some(listener) = slot.as_mut().filter(|l| l.id == id)
+            {
+                listener.keys = Keys::default();
+            }
+            return None;
+        }
+        let now = Instant::now();
         let mut slot = ACTIVE.try_lock().ok()?;
         let listener = slot.as_mut().filter(|l| l.id == id)?;
+        if listener.last_verified.elapsed() >= CONFLICT_CACHE_TTL {
+            listener.verified_ok = Mac.full_access() && check_conflicts().is_ok();
+            listener.last_verified = now;
+        }
         // Never replay a delayed press after a main-loop stall. WindowServer
         // may have already given it to macOS by the time this tap resumes.
-        if !listener.keys.fresh(Instant::now())
-            || available().is_err()
+        if !listener.keys.fresh(now)
+            || !listener.verified_ok
             || !unsafe { CGEventTapIsEnabled(listener.tap.port) }
             || !(0.0..0.15).contains(&(NSProcessInfo::processInfo().systemUptime() - timestamp))
         {
             listener.keys = Keys::default();
             return None;
         }
-        Some(listener.keys.filter(Instant::now(), data, flags, |change| {
+        Some(listener.keys.filter(now, data, flags, |change| {
             let Some((kind, level, muted)) = levels::apply(change) else {
                 return false;
             };
@@ -469,15 +502,16 @@ mod tests {
     fn only_other_global_active_filters_of_system_events_conflict() {
         let tap = TapInfo {
             owner: 10,
-            enabled: true,
+            enabled: 1,
             events: u64::MAX,
             ..Default::default()
         };
         assert!(tap.conflicts(20));
+        assert!(TapInfo { enabled: 2, ..tap }.conflicts(20));
         assert!(!tap.conflicts(10));
         assert!(
             !TapInfo {
-                enabled: false,
+                enabled: 0,
                 ..tap
             }
             .conflicts(20)

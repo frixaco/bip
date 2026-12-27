@@ -13,6 +13,42 @@ import {
 
 export * from "./format";
 
+const HTTP_TIMEOUT_MS = 10_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = HTTP_TIMEOUT_MS,
+): Promise<Response> {
+  let controller: AbortController | undefined;
+  if (typeof AbortController !== "undefined") {
+    try {
+      controller = new AbortController();
+    } catch {
+      controller = undefined;
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      try {
+        controller?.abort();
+      } catch {
+        // Ignore abort errors on runtimes with partial AbortController support.
+      }
+      reject(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    const reqInit: RequestInit = controller ? { ...init, signal: controller.signal } : init;
+    const fetchPromise = fetch(url, reqInit);
+    fetchPromise.catch(() => undefined);
+    return await Promise.race([fetchPromise, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 const CODEX_HANDSHAKE =
   [
     JSON.stringify({
@@ -28,7 +64,7 @@ export async function fetchCodex(): Promise<ProviderReport> {
   try {
     const res = await bip.exec("codex", ["app-server"], {
       stdin: CODEX_HANDSHAKE,
-      untilStdout: '"rateLimits"',
+      untilStdout: '"rateLimits',
       timeoutMs: 10_000,
     });
     const windows = parseCodexStdout(res.stdout);
@@ -102,7 +138,7 @@ export async function fetchClaude(): Promise<ProviderReport> {
         configured: false,
       };
     }
-    const response = await fetch("https://api.anthropic.com/v1/models", {
+    const response = await fetchWithTimeout("https://api.anthropic.com/v1/models", {
       method: "GET",
       headers: {
         "x-api-key": apiKey.trim(),

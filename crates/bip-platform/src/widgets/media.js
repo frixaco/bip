@@ -26,6 +26,7 @@ function run(argv) {
     return JSON.stringify($.MRMediaRemoteSendCommand(command, $.NSDictionary.dictionary))
   }
   const info = item.nowPlayingInfo
+  if (!info || info.isNil()) return 'null'
   const field = key => info.objectForKey('kMRMediaRemoteNowPlayingInfo' + key)
   const playing = request.localIsPlaying
   if (playing === undefined) throw Error('Playback state unavailable')
@@ -49,6 +50,7 @@ function run(argv) {
 }
 
 function cover(request) {
+  if (!request || request.isNil()) return null
   const selector = $.NSSelectorFromString('requestNowPlayingItemArtworkWithCompletion:')
   if (!request.respondsToSelector(selector)) return null
   let reply

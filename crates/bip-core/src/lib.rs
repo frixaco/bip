@@ -16,6 +16,7 @@ pub mod kernel;
 pub mod links;
 pub mod power;
 pub mod recovery;
+pub mod servers;
 pub mod store;
 mod translation;
 pub mod updater;

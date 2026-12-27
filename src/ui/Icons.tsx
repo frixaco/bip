@@ -365,7 +365,7 @@ export function Ring(p: {
       <If when={p.label}>
         {text => (
           <View class="absolute inset-0 items-center justify-center">
-            <Text class={`text-[10px] font-medium ${labelToneClass()}`}>{text()}</Text>
+            <Text class={`text-[10px] font-medium tabular-nums ${labelToneClass()}`}>{text()}</Text>
           </View>
         )}
       </If>

@@ -12,40 +12,31 @@ use std::{
     time::Duration,
 };
 
-/// Pro-audio DAWs and meeting apps that must never be tapped or opted in.
-pub const HARD_EXCLUDED_BUNDLES: &[&str] = &[
-    "com.apple.logic10",
-    "com.apple.garageband10",
-    "com.apple.mainstage3",
-    "com.ableton.live",
-    "com.avid.ProTools",
-    "com.cockos.reaper",
-    "com.steinberg.cubase",
-    "com.image-line.flstudio",
-    "com.presonus.studioone2",
-    "com.bitwig.studio",
-    "us.zoom.xos",
-    "com.apple.FaceTime",
-    "com.cisco.webexmeetingsapp",
-    "com.tinyspeck.slackmacgap",
-];
+/// Pro-audio DAWs and meeting apps that must never be tapped or opted in (macOS default list).
+pub const HARD_EXCLUDED_BUNDLES: &[&str] = bip_platform::MACOS_HARD_EXCLUDED_AUDIO_APPS;
 
 pub fn is_hard_excluded_bundle(bundle: &str) -> bool {
-    HARD_EXCLUDED_BUNDLES.contains(&bundle)
+    HARD_EXCLUDED_BUNDLES
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(bundle))
 }
 
-/// Call/screen-share apps excluded by default to protect call audio.
+/// Call/screen-share apps excluded by default to protect call audio (macOS default list).
 /// Users may explicitly opt individual bundle IDs in via `[mixer].allow_excluded`.
-pub const OPT_IN_EXCLUDED_BUNDLES: &[&str] = &[
-    "com.hnc.Discord",
-    "com.hnc.DiscordPTB",
-    "com.hnc.DiscordCanary",
-    "com.microsoft.teams",
-    "com.microsoft.teams2",
-];
+pub const OPT_IN_EXCLUDED_BUNDLES: &[&str] = bip_platform::MACOS_OPT_IN_EXCLUDED_AUDIO_APPS;
 
 pub fn is_opt_in_excluded_bundle(bundle: &str) -> bool {
-    OPT_IN_EXCLUDED_BUNDLES.contains(&bundle)
+    OPT_IN_EXCLUDED_BUNDLES
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(bundle))
+}
+
+fn contains_ci(list: &[&str], bundle: &str) -> bool {
+    list.iter().any(|b| b.eq_ignore_ascii_case(bundle))
+}
+
+fn set_contains_ci(set: &HashSet<String>, bundle: &str) -> bool {
+    set.contains(bundle) || set.iter().any(|b| b.eq_ignore_ascii_case(bundle))
 }
 
 #[derive(Serialize)]
@@ -86,8 +77,10 @@ pub struct App {
 pub struct Mixer(Arc<Mutex<State>>);
 
 struct State {
-    audio: Box<dyn Audio>,
+    audio: Arc<dyn Audio>,
     routes: HashMap<String, Route>,
+    hard_excluded: &'static [&'static str],
+    opt_in_excluded: &'static [&'static str],
     allow_excluded: HashSet<String>,
     watching: bool,
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -103,12 +96,27 @@ struct Route {
     error: Option<String>,
 }
 
-fn exclusion_policy(app: &Process, allow_excluded: &HashSet<String>) -> (bool, bool) {
-    if is_hard_excluded_bundle(&app.bundle) {
+fn adjusted_signature(routes: &HashMap<String, Route>) -> Vec<(String, u16, bool)> {
+    let mut sig: Vec<(String, u16, bool)> = routes
+        .iter()
+        .filter(|(_, r)| r.volume != 100 || r.muted)
+        .map(|(id, r)| (id.clone(), r.volume, r.muted))
+        .collect();
+    sig.sort_unstable();
+    sig
+}
+
+fn exclusion_policy(
+    app: &Process,
+    hard_excluded: &[&str],
+    opt_in_excluded: &[&str],
+    allow_excluded: &HashSet<String>,
+) -> (bool, bool) {
+    if contains_ci(hard_excluded, &app.bundle) {
         return (true, false);
     }
-    if is_opt_in_excluded_bundle(&app.bundle) {
-        if allow_excluded.contains(&app.bundle) {
+    if contains_ci(opt_in_excluded, &app.bundle) {
+        if set_contains_ci(allow_excluded, &app.bundle) {
             return (!app.mixable, false);
         }
         return (true, true);
@@ -119,13 +127,15 @@ fn exclusion_policy(app: &Process, allow_excluded: &HashSet<String>) -> (bool, b
 fn eligibility(
     app: &Process,
     output: &Output,
+    hard_excluded: &[&str],
+    opt_in_excluded: &[&str],
     allow_excluded: &HashSet<String>,
     bluetooth_mixable: bool,
 ) -> Result<(), String> {
-    if is_hard_excluded_bundle(&app.bundle) {
+    if contains_ci(hard_excluded, &app.bundle) {
         return Err("This app or audio route is not supported for mixing".into());
     }
-    if is_opt_in_excluded_bundle(&app.bundle) && !allow_excluded.contains(&app.bundle) {
+    if contains_ci(opt_in_excluded, &app.bundle) && !set_contains_ci(allow_excluded, &app.bundle) {
         return Err(
             "Excluded by default to protect call audio; enable in Mixer settings to opt in".into(),
         );
@@ -204,13 +214,23 @@ impl State {
         self.audio.recording_allowed()?;
         let outputs = self.audio.outputs()?;
         let apps = self.audio.processes()?;
+        let hard_excluded = self.hard_excluded;
+        let opt_in_excluded = self.opt_in_excluded;
         let allow_excluded = &self.allow_excluded;
         let bluetooth_mixable = self.audio.bluetooth_mixable();
         self.routes.retain(|id, route| {
             let app = apps.iter().find(|a| &a.id == id);
-            let active = app
-                .zip(outputs.current())
-                .filter(|(a, o)| eligibility(a, o, allow_excluded, bluetooth_mixable).is_ok());
+            let active = app.zip(outputs.current()).filter(|(a, o)| {
+                eligibility(
+                    a,
+                    o,
+                    hard_excluded,
+                    opt_in_excluded,
+                    allow_excluded,
+                    bluetooth_mixable,
+                )
+                .is_ok()
+            });
             if let Some((app, output)) = active {
                 if route.stream.as_mut().is_some_and(|s| !s.healthy()) {
                     route.failed("Mixing stopped: no valid audio received".into());
@@ -228,18 +248,30 @@ impl State {
         Ok(())
     }
 
-    fn apps(&self, output: Option<&Output>) -> Result<Vec<App>, String> {
-        self.audio.recording_allowed()?;
+    fn build_apps(&self, output: Option<&Output>, processes: Vec<Process>) -> Result<Vec<App>, String> {
         let output = output.ok_or("No audio output selected")?;
         let mut rows = Vec::new();
-        for app in self.audio.processes()? {
+        for app in processes {
             let route = self
                 .routes
                 .get(&app.id)
                 .filter(|r| !r.changed(&app, output));
             let active = route.filter(|r| r.stream.is_some());
-            let (excluded, opt_in_available) = exclusion_policy(&app, &self.allow_excluded);
-            let reason = eligibility(&app, output, &self.allow_excluded, self.audio.bluetooth_mixable()).err();
+            let (excluded, opt_in_available) = exclusion_policy(
+                &app,
+                self.hard_excluded,
+                self.opt_in_excluded,
+                &self.allow_excluded,
+            );
+            let reason = eligibility(
+                &app,
+                output,
+                self.hard_excluded,
+                self.opt_in_excluded,
+                &self.allow_excluded,
+                self.audio.bluetooth_mixable(),
+            )
+            .err();
             let blocked = route.is_some_and(|r| r.failures >= 2);
             rows.push(App {
                 id: app.id,
@@ -268,9 +300,25 @@ impl Mixer {
         audio: impl Audio,
         on_change: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        Self::with_exclusions(
+            audio,
+            HARD_EXCLUDED_BUNDLES,
+            OPT_IN_EXCLUDED_BUNDLES,
+            on_change,
+        )
+    }
+
+    pub fn with_exclusions(
+        audio: impl Audio,
+        hard_excluded: &'static [&'static str],
+        opt_in_excluded: &'static [&'static str],
+        on_change: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         Self(Arc::new(Mutex::new(State {
-            audio: Box::new(audio),
+            audio: Arc::new(audio),
             routes: HashMap::new(),
+            hard_excluded,
+            opt_in_excluded,
             allow_excluded: HashSet::new(),
             watching: false,
             on_change: Some(Arc::new(on_change)),
@@ -283,19 +331,19 @@ impl Mixer {
     ) -> Result<(), String> {
         let notify = {
             let mut state = self.lock()?;
-            let was_adjusted = state.routes.values().any(|r| r.volume != 100 || r.muted);
+            let before = adjusted_signature(&state.routes);
+            let opt_in = state.opt_in_excluded;
             state.allow_excluded = bundles
                 .into_iter()
-                .filter(|b| is_opt_in_excluded_bundle(b))
+                .filter(|b| contains_ci(opt_in, b))
                 .collect();
             let allowed = state.allow_excluded.clone();
             state.routes.retain(|_, route| {
-                !is_opt_in_excluded_bundle(&route.app.bundle) || allowed.contains(&route.app.bundle)
+                !contains_ci(opt_in, &route.app.bundle)
+                    || set_contains_ci(&allowed, &route.app.bundle)
             });
-            let is_adjusted = state.routes.values().any(|r| r.volume != 100 || r.muted);
-            (was_adjusted != is_adjusted)
-                .then(|| state.on_change.clone())
-                .flatten()
+            let after = adjusted_signature(&state.routes);
+            (before != after).then(|| state.on_change.clone()).flatten()
         };
         if let Some(notify) = notify {
             notify();
@@ -304,10 +352,17 @@ impl Mixer {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>, String> {
-        self.0.lock().map_err(|e| {
-            e.into_inner().routes.clear();
-            "Mixer unavailable".into()
-        })
+        match self.0.lock() {
+            Ok(guard) => Ok(guard),
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                guard.routes.clear();
+                guard.watching = false;
+                drop(guard);
+                self.0.clear_poison();
+                Err("Mixer unavailable".into())
+            }
+        }
     }
 
     pub fn adjusted(&self) -> Result<bool, String> {
@@ -319,14 +374,25 @@ impl Mixer {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, String> {
-        let mut state = self.lock()?;
-        let outputs = state.audio.outputs()?;
-        let (apps, warning) = match state.apps(outputs.current()) {
-            Ok(apps) => (apps, None),
+        let audio = self.lock()?.audio.clone();
+        let outputs = audio.outputs()?;
+        let (apps, warning) = match audio.recording_allowed() {
             Err(error) => {
-                state.routes.clear();
+                // Permission revoked: stop any active taps immediately.
+                self.lock()?.routes.clear();
                 (Vec::new(), Some(error))
             }
+            Ok(()) => match audio.processes() {
+                Ok(processes) => {
+                    let state = self.lock()?;
+                    match state.build_apps(outputs.current(), processes) {
+                        Ok(apps) => (apps, None),
+                        Err(error) => (Vec::new(), Some(error)),
+                    }
+                }
+                // Transient audio enumeration error: preserve active route preferences.
+                Err(error) => (Vec::new(), Some(error)),
+            },
         };
         Ok(Snapshot {
             outputs: outputs
@@ -349,8 +415,9 @@ impl Mixer {
     }
 
     pub fn set_output(&self, id: u32) -> Result<(), String> {
+        let audio = self.lock()?.audio.clone();
+        audio.set_output(id)?;
         let mut state = self.lock()?;
-        state.audio.set_output(id)?;
         for route in state.routes.values_mut() {
             route.stream = None;
         }
@@ -361,11 +428,13 @@ impl Mixer {
         if percent > 100 {
             return Err("Master volume must be 0–100%".into());
         }
-        self.lock()?.audio.set_volume(id, percent)
+        let audio = self.lock()?.audio.clone();
+        audio.set_volume(id, percent)
     }
 
     pub fn set_muted(&self, id: u32, muted: bool) -> Result<(), String> {
-        self.lock()?.audio.set_muted(id, muted)
+        let audio = self.lock()?.audio.clone();
+        audio.set_muted(id, muted)
     }
 
     pub fn set_app_volume(&self, id: &str, percent: u16) -> Result<(), String> {
@@ -381,118 +450,208 @@ impl Mixer {
     }
 
     pub fn reset_app(&self, id: &str) -> Result<(), String> {
-        let mut state = self.lock()?;
-        // Reset is not permission to bypass the failure limit for this route.
-        if let Some(route) = state.routes.get_mut(id) {
-            route.stream = None;
-            route.volume = 100;
-            route.muted = false;
-            if route.failures == 0 {
-                state.routes.remove(id);
+        let notify = {
+            let mut state = self.lock()?;
+            let before = adjusted_signature(&state.routes);
+            // Reset is not permission to bypass the failure limit for this route.
+            if let Some(route) = state.routes.get_mut(id) {
+                route.stream = None;
+                route.volume = 100;
+                route.muted = false;
+                if route.failures == 0 {
+                    state.routes.remove(id);
+                }
             }
+            let after = adjusted_signature(&state.routes);
+            (before != after).then(|| state.on_change.clone()).flatten()
+        };
+        if let Some(notify) = notify {
+            notify();
         }
         Ok(())
     }
 
     fn adjust(&self, id: &str, volume: Option<u16>, muted: bool) -> Result<(), String> {
-        let mut state = self.lock()?;
-        state.audio.recording_allowed()?;
-        let outputs = state.audio.outputs()?;
-        let output = outputs.current().ok_or("No audio output selected")?;
-        let apps = state.audio.processes()?;
+        let audio = self.lock()?.audio.clone();
+        audio.recording_allowed()?;
+        let outputs = audio.outputs()?;
+        let output = outputs.current().ok_or("No audio output selected")?.clone();
+        let apps = audio.processes()?;
         let app = apps
-            .iter()
+            .into_iter()
             .find(|a| a.id == id)
             .ok_or("App no longer connected")?;
-        eligibility(app, output, &state.allow_excluded, state.audio.bluetooth_mixable())?;
-        // Releasing a slider at its original position isn't an unmute command.
-        if let Some(level) = volume
-            && state
-                .routes
-                .get(id)
-                .is_some_and(|r| r.muted && r.volume == level)
-        {
-            return Ok(());
+
+        let notify = {
+            let mut state = self.lock()?;
+            eligibility(
+                &app,
+                &output,
+                state.hard_excluded,
+                state.opt_in_excluded,
+                &state.allow_excluded,
+                state.audio.bluetooth_mixable(),
+            )?;
+            // Releasing a slider at its original position isn't an unmute command.
+            if let Some(level) = volume
+                && state
+                    .routes
+                    .get(id)
+                    .is_some_and(|r| r.muted && r.volume == level)
+            {
+                return Ok(());
+            }
+            let volume = volume.unwrap_or_else(|| state.routes.get(id).map_or(100, |r| r.volume));
+            if volume == 100 && !muted && !state.routes.contains_key(id) {
+                return Ok(());
+            }
+            let before = adjusted_signature(&state.routes);
+            let State { audio, routes, .. } = &mut *state;
+            let route = routes.entry(id.to_owned()).or_insert_with(|| Route {
+                app: app.clone(),
+                output: output.clone(),
+                stream: None,
+                volume: 100,
+                muted: false,
+                failures: 0,
+                error: None,
+            });
+            route.adjust(&**audio, &app, &output, volume, muted)?;
+            if !state.watching {
+                let weak = Arc::downgrade(&self.0);
+                thread::Builder::new()
+                    .name("audio".into())
+                    .spawn(move || {
+                        loop {
+                            thread::sleep(Duration::from_millis(200));
+                            let Some(shared) = weak.upgrade() else { break };
+                            let mixer = Mixer(shared);
+                            let Ok(mut state) = mixer.lock() else { break };
+                            let before = adjusted_signature(&state.routes);
+                            if state.tick().is_err() {
+                                state.routes.clear();
+                            }
+                            let after = adjusted_signature(&state.routes);
+                            let notify = (before != after)
+                                .then(|| state.on_change.clone())
+                                .flatten();
+                            let done = state.routes.is_empty()
+                                || state.routes.values().all(|r| r.error.is_some());
+                            if done {
+                                state.watching = false;
+                            }
+                            drop(state);
+                            if let Some(notify) = notify {
+                                notify();
+                            }
+                            if done {
+                                break;
+                            }
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+                state.watching = true;
+            }
+            let after = adjusted_signature(&state.routes);
+            (before != after).then(|| state.on_change.clone()).flatten()
+        };
+        if let Some(notify) = notify {
+            notify();
         }
-        let volume = volume.unwrap_or_else(|| state.routes.get(id).map_or(100, |r| r.volume));
-        if volume == 100 && !muted && !state.routes.contains_key(id) {
-            return Ok(());
-        }
-        if !state.watching {
-            let weak = Arc::downgrade(&self.0);
-            thread::Builder::new()
-                .name("audio".into())
-                .spawn(move || {
-                    loop {
-                        thread::sleep(Duration::from_millis(200));
-                        let Some(shared) = weak.upgrade() else { break };
-                        let mixer = Mixer(shared);
-                        let Ok(mut state) = mixer.lock() else { break };
-                        let was_adjusted = state.routes.values().any(|r| r.volume != 100 || r.muted);
-                        if state.tick().is_err() {
-                            state.routes.clear();
-                        }
-                        let is_adjusted = state.routes.values().any(|r| r.volume != 100 || r.muted);
-                        let notify = (was_adjusted != is_adjusted)
-                            .then(|| state.on_change.clone())
-                            .flatten();
-                        let done = state.routes.is_empty();
-                        if done {
-                            state.watching = false;
-                        }
-                        drop(state);
-                        if let Some(notify) = notify {
-                            notify();
-                        }
-                        if done {
-                            break;
-                        }
-                    }
-                })
-                .map_err(|e| e.to_string())?;
-            state.watching = true;
-        }
-        let State { audio, routes, .. } = &mut *state;
-        let route = routes.entry(id.to_owned()).or_insert_with(|| Route {
-            app: app.clone(),
-            output: output.clone(),
-            stream: None,
-            volume: 100,
-            muted: false,
-            failures: 0,
-            error: None,
-        });
-        route.adjust(&**audio, app, output, volume, muted)
+        Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod mock {
     use super::*;
     use bip_platform::audio::Outputs;
-    use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
-    #[derive(Default)]
-    struct Fixture {
-        allowed: AtomicBool,
-        bluetooth: AtomicBool,
-        fail: AtomicBool,
-        quiet: AtomicBool,
-        quit: AtomicBool,
-        rate_change: AtomicBool,
-        starts: AtomicUsize,
-        stops: AtomicUsize,
-        gain: AtomicU16,
+    pub(crate) struct MockAudioState {
+        pub allowed: AtomicBool,
+        pub bluetooth: AtomicBool,
+        pub fail: AtomicBool,
+        pub fail_processes: AtomicBool,
+        pub quiet: AtomicBool,
+        pub quit: AtomicBool,
+        pub rate_change: AtomicBool,
+        pub starts: AtomicUsize,
+        pub stops: AtomicUsize,
+        pub gain: AtomicU16,
+        pub selected_output: AtomicU32,
+        pub processes: Mutex<Vec<Process>>,
     }
 
-    struct Fake(Arc<Fixture>);
-    struct Replay(Arc<Fixture>);
+    impl Default for MockAudioState {
+        fn default() -> Self {
+            Self {
+                allowed: AtomicBool::new(false),
+                bluetooth: AtomicBool::new(false),
+                fail: AtomicBool::new(false),
+                fail_processes: AtomicBool::new(false),
+                quiet: AtomicBool::new(false),
+                quit: AtomicBool::new(false),
+                rate_change: AtomicBool::new(false),
+                starts: AtomicUsize::new(0),
+                stops: AtomicUsize::new(0),
+                gain: AtomicU16::new(0),
+                selected_output: AtomicU32::new(7),
+                processes: Mutex::new(vec![Process {
+                    id: "test".into(),
+                    pid: 2,
+                    name: "Player".into(),
+                    bundle: "test.player".into(),
+                    playing: true,
+                    objects: vec![15],
+                    mixable: true,
+                }]),
+            }
+        }
+    }
 
-    impl Audio for Fake {
+    #[derive(Clone)]
+    pub(crate) struct MockAudio(pub Arc<MockAudioState>);
+
+    impl MockAudio {
+        pub fn new() -> (Self, Arc<MockAudioState>) {
+            let state = Arc::new(MockAudioState::default());
+            (Self(state.clone()), state)
+        }
+
+        pub fn with_processes(processes: Vec<Process>) -> (Self, Arc<MockAudioState>) {
+            let state = Arc::new(MockAudioState {
+                allowed: AtomicBool::new(true),
+                processes: Mutex::new(processes),
+                ..Default::default()
+            });
+            (Self(state.clone()), state)
+        }
+    }
+
+    struct MockStream(Arc<MockAudioState>);
+
+    impl Stream for MockStream {
+        fn set_volume(&self, percent: u16) {
+            self.0.gain.store(percent, Relaxed);
+        }
+        fn healthy(&mut self) -> bool {
+            !self.0.fail.load(Relaxed)
+        }
+    }
+
+    impl Drop for MockStream {
+        fn drop(&mut self) {
+            self.0.stops.fetch_add(1, Relaxed);
+        }
+    }
+
+    impl Audio for MockAudio {
         fn outputs(&self) -> Result<Outputs, String> {
+            let selected = self.0.selected_output.load(Relaxed);
             Ok(Outputs {
                 devices: vec![Output {
-                    id: 7,
+                    id: selected,
                     name: "Test".into(),
                     bluetooth: self.0.bluetooth.load(Relaxed),
                     rate: if self.0.rate_change.load(Relaxed) {
@@ -502,33 +661,40 @@ mod tests {
                     },
                     mixable: true,
                 }],
-                selected: Some(7),
+                selected: Some(selected),
                 volume: Some(42),
                 can_set_volume: true,
                 muted: None,
                 can_mute: false,
             })
         }
-        fn set_output(&self, _: u32) -> Result<(), String> {
-            panic!("unexpected output change")
+        fn set_output(&self, id: u32) -> Result<(), String> {
+            self.0.selected_output.store(id, Relaxed);
+            Ok(())
         }
         fn set_volume(&self, _: u32, _: u16) -> Result<(), String> {
-            panic!("unexpected master change")
+            Ok(())
         }
         fn set_muted(&self, _: u32, _: bool) -> Result<(), String> {
-            panic!("unexpected master mute")
+            Ok(())
         }
         fn processes(&self) -> Result<Vec<Process>, String> {
             assert!(self.0.allowed.load(Relaxed));
-            Ok(vec![Process {
-                id: "test".into(),
-                pid: 2,
-                name: "Player".into(),
-                bundle: "test.player".into(),
-                playing: !self.0.quiet.load(Relaxed),
-                objects: vec![15],
-                mixable: true,
-            }])
+            if self.0.fail_processes.load(Relaxed) {
+                return Err("transient process list failure".into());
+            }
+            let quiet = self.0.quiet.load(Relaxed);
+            Ok(self
+                .0
+                .processes
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|p| Process {
+                    playing: p.playing && !quiet,
+                    ..p.clone()
+                })
+                .collect())
         }
         fn alive(&self, _: &Process) -> bool {
             !self.0.quit.load(Relaxed)
@@ -546,29 +712,21 @@ mod tests {
                 return Err("start failed".into());
             }
             self.0.gain.store(percent, Relaxed);
-            Ok(Box::new(Replay(self.0.clone())))
+            Ok(Box::new(MockStream(self.0.clone())))
         }
     }
+}
 
-    impl Stream for Replay {
-        fn set_volume(&self, percent: u16) {
-            self.0.gain.store(percent, Relaxed);
-        }
-        fn healthy(&mut self) -> bool {
-            !self.0.fail.load(Relaxed)
-        }
-    }
-
-    impl Drop for Replay {
-        fn drop(&mut self) {
-            self.0.stops.fetch_add(1, Relaxed);
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::mock::MockAudio;
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     #[test]
     fn no_unconfirmed_tap_or_bluetooth_mixing_even_on_direct_calls() {
-        let f = Arc::<Fixture>::default();
-        let mixer = Mixer::new(Fake(f.clone()));
+        let (audio, f) = MockAudio::new();
+        let mixer = Mixer::new(audio);
         let snap = mixer.snapshot().unwrap();
         assert!(snap.apps.is_empty() && snap.warning.is_some());
         assert_eq!(snap.volume, Some(42));
@@ -583,6 +741,13 @@ mod tests {
         assert!(mixer.set_app_volume("test", 201).is_err());
         assert_eq!(f.starts.load(Relaxed), 0);
         mixer.set_app_volume("test", 50).unwrap();
+        // Transient processes() failure must NOT wipe routes.
+        f.fail_processes.store(true, Relaxed);
+        let transient = mixer.snapshot().unwrap();
+        assert!(transient.apps.is_empty() && transient.warning.is_some());
+        assert!(mixer.adjusted().unwrap());
+        f.fail_processes.store(false, Relaxed);
+        // Permission revocation DOES drop active taps.
         f.allowed.store(false, Relaxed);
         assert!(mixer.snapshot().unwrap().apps.is_empty());
         assert_eq!(f.stops.load(Relaxed), 1);
@@ -590,8 +755,8 @@ mod tests {
 
     #[test]
     fn return_to_unity_waits_for_quiet_and_quit_forgets_the_level() {
-        let f = Arc::<Fixture>::default();
-        let mixer = Mixer::new(Fake(f.clone()));
+        let (audio, f) = MockAudio::new();
+        let mixer = Mixer::new(audio);
         f.allowed.store(true, Relaxed);
         mixer.set_app_volume("test", 150).unwrap();
         mixer.set_app_muted("test", true).unwrap();
@@ -620,8 +785,8 @@ mod tests {
 
     #[test]
     fn bad_stream_releases_reader_and_two_failures_block_further_attempts() {
-        let f = Arc::<Fixture>::default();
-        let mixer = Mixer::new(Fake(f.clone()));
+        let (audio, f) = MockAudio::new();
+        let mixer = Mixer::new(audio);
         f.allowed.store(true, Relaxed);
         mixer.set_app_volume("test", 50).unwrap();
         f.fail.store(true, Relaxed);
@@ -639,74 +804,37 @@ mod tests {
 
     #[test]
     fn discord_and_teams_are_excluded_by_default_and_respect_allow_excluded_opt_in() {
-        struct MultiApp(Arc<Fixture>);
+        let (audio, f) = MockAudio::with_processes(vec![
+            Process {
+                id: "discord".into(),
+                pid: 10,
+                name: "Discord".into(),
+                bundle: "com.hnc.Discord".into(),
+                playing: true,
+                objects: vec![101],
+                mixable: true,
+            },
+            Process {
+                id: "teams".into(),
+                pid: 11,
+                name: "Microsoft Teams".into(),
+                bundle: "com.microsoft.teams2".into(),
+                playing: true,
+                objects: vec![102],
+                mixable: true,
+            },
+            Process {
+                id: "logic".into(),
+                pid: 12,
+                name: "Logic Pro".into(),
+                bundle: "com.apple.logic10".into(),
+                playing: true,
+                objects: vec![103],
+                mixable: false,
+            },
+        ]);
+        let mixer = Mixer::new(audio);
 
-        impl Audio for MultiApp {
-            fn outputs(&self) -> Result<Outputs, String> {
-                Fake(self.0.clone()).outputs()
-            }
-            fn set_output(&self, _: u32) -> Result<(), String> {
-                unreachable!()
-            }
-            fn set_volume(&self, _: u32, _: u16) -> Result<(), String> {
-                unreachable!()
-            }
-            fn set_muted(&self, _: u32, _: bool) -> Result<(), String> {
-                unreachable!()
-            }
-            fn processes(&self) -> Result<Vec<Process>, String> {
-                Ok(vec![
-                    Process {
-                        id: "discord".into(),
-                        pid: 10,
-                        name: "Discord".into(),
-                        bundle: "com.hnc.Discord".into(),
-                        playing: true,
-                        objects: vec![101],
-                        mixable: true,
-                    },
-                    Process {
-                        id: "teams".into(),
-                        pid: 11,
-                        name: "Microsoft Teams".into(),
-                        bundle: "com.microsoft.teams2".into(),
-                        playing: true,
-                        objects: vec![102],
-                        mixable: true,
-                    },
-                    Process {
-                        id: "logic".into(),
-                        pid: 12,
-                        name: "Logic Pro".into(),
-                        bundle: "com.apple.logic10".into(),
-                        playing: true,
-                        objects: vec![103],
-                        mixable: false,
-                    },
-                ])
-            }
-            fn alive(&self, _: &Process) -> bool {
-                true
-            }
-            fn recording_allowed(&self) -> Result<(), String> {
-                Ok(())
-            }
-            fn start(
-                &self,
-                _: &Process,
-                _: &Output,
-                percent: u16,
-            ) -> Result<Box<dyn Stream>, String> {
-                self.0.starts.fetch_add(1, Relaxed);
-                self.0.gain.store(percent, Relaxed);
-                Ok(Box::new(Replay(self.0.clone())))
-            }
-        }
-
-        let f = Arc::<Fixture>::default();
-        let mixer = Mixer::new(MultiApp(f.clone()));
-
-        // Default state: Discord and Teams are excluded with optInAvailable=true; Logic has optInAvailable=false.
         let snap = mixer.snapshot().unwrap();
         let discord = snap.apps.iter().find(|a| a.id == "discord").unwrap();
         let teams = snap.apps.iter().find(|a| a.id == "teams").unwrap();
@@ -718,12 +846,10 @@ mod tests {
         assert!(mixer.set_app_volume("teams", 60).is_err());
         assert_eq!(f.starts.load(Relaxed), 0);
 
-        // Serialized JSON exposes `excluded` and `optInAvailable` for Settings / Mixer UI.
         let discord_json = serde_json::to_value(discord).unwrap();
         assert_eq!(discord_json["excluded"], true);
         assert_eq!(discord_json["optInAvailable"], true);
 
-        // Opting Discord in enables mixing for Discord while Teams stays excluded; Logic stays blocked even if listed.
         mixer
             .set_allow_excluded(["com.hnc.Discord".into(), "com.apple.logic10".into()])
             .unwrap();
@@ -741,7 +867,6 @@ mod tests {
         assert!(mixer.set_app_volume("teams", 75).is_err());
         assert!(mixer.set_app_volume("logic", 75).is_err());
 
-        // Revoking opt-in drops the active Discord tap immediately and re-excludes it.
         mixer.set_allow_excluded(Vec::<String>::new()).unwrap();
         assert_eq!(f.stops.load(Relaxed), 1);
         let snap = mixer.snapshot().unwrap();
@@ -750,83 +875,46 @@ mod tests {
     }
 
     #[test]
-    fn hard_excluded_daws_and_zoom_cannot_opt_in_and_revoke_notifies_on_change() {
-        struct MixedApps(Arc<Fixture>);
-        impl Audio for MixedApps {
-            fn outputs(&self) -> Result<Outputs, String> {
-                Fake(self.0.clone()).outputs()
-            }
-            fn set_output(&self, _: u32) -> Result<(), String> {
-                unreachable!()
-            }
-            fn set_volume(&self, _: u32, _: u16) -> Result<(), String> {
-                Ok(())
-            }
-            fn set_muted(&self, _: u32, _: bool) -> Result<(), String> {
-                unreachable!()
-            }
-            fn processes(&self) -> Result<Vec<Process>, String> {
-                Ok(vec![
-                    Process {
-                        id: "discord".into(),
-                        pid: 10,
-                        name: "Discord".into(),
-                        bundle: "com.hnc.Discord".into(),
-                        playing: true,
-                        objects: vec![101],
-                        mixable: true,
-                    },
-                    // Even if a platform marked Zoom or FaceTime mixable=true, bip-core enforces hard exclusion.
-                    Process {
-                        id: "zoom".into(),
-                        pid: 11,
-                        name: "zoom.us".into(),
-                        bundle: "us.zoom.xos".into(),
-                        playing: true,
-                        objects: vec![102],
-                        mixable: true,
-                    },
-                    Process {
-                        id: "facetime".into(),
-                        pid: 12,
-                        name: "FaceTime".into(),
-                        bundle: "com.apple.FaceTime".into(),
-                        playing: true,
-                        objects: vec![103],
-                        mixable: true,
-                    },
-                ])
-            }
-            fn alive(&self, _: &Process) -> bool {
-                true
-            }
-            fn recording_allowed(&self) -> Result<(), String> {
-                Ok(())
-            }
-            fn start(
-                &self,
-                _: &Process,
-                _: &Output,
-                percent: u16,
-            ) -> Result<Box<dyn Stream>, String> {
-                self.0.starts.fetch_add(1, Relaxed);
-                self.0.gain.store(percent, Relaxed);
-                Ok(Box::new(Replay(self.0.clone())))
-            }
-        }
+    fn hard_excluded_daws_and_zoom_cannot_opt_in_and_changes_notify_on_change() {
+        let (audio, f) = MockAudio::with_processes(vec![
+            Process {
+                id: "discord".into(),
+                pid: 10,
+                name: "Discord".into(),
+                bundle: "com.hnc.Discord".into(),
+                playing: true,
+                objects: vec![101],
+                mixable: true,
+            },
+            Process {
+                id: "zoom".into(),
+                pid: 11,
+                name: "zoom.us".into(),
+                bundle: "us.zoom.xos".into(),
+                playing: true,
+                objects: vec![102],
+                mixable: true,
+            },
+            Process {
+                id: "facetime".into(),
+                pid: 12,
+                name: "FaceTime".into(),
+                bundle: "com.apple.FaceTime".into(),
+                playing: true,
+                objects: vec![103],
+                mixable: true,
+            },
+        ]);
 
-        let f = Arc::<Fixture>::default();
         let notifications = Arc::new(AtomicUsize::new(0));
         let notify_count = notifications.clone();
-        let mixer = Mixer::with_notify(MixedApps(f.clone()), move || {
+        let mixer = Mixer::with_notify(audio, move || {
             notify_count.fetch_add(1, Relaxed);
         });
 
-        // Master volume rejects >100% directly in bip-core.
         assert!(mixer.set_volume(7, 101).is_err());
         assert!(mixer.set_volume(7, 100).is_ok());
 
-        // Attempting to opt in Zoom/FaceTime has zero effect; Discord opts in cleanly.
         mixer
             .set_allow_excluded([
                 "com.hnc.Discord".into(),
@@ -842,13 +930,32 @@ mod tests {
         assert!(mixer.set_app_volume("zoom", 80).is_err());
         assert!(mixer.set_app_volume("facetime", 80).is_err());
 
-        // Adjusting Discord then revoking drops the active tap and fires on_change immediately.
+        // Adjusting Discord fires on_change; revoking drops active tap and fires on_change again.
         mixer.set_app_volume("discord", 70).unwrap();
         assert!(mixer.adjusted().unwrap());
-        assert_eq!(notifications.load(Relaxed), 0);
+        assert_eq!(notifications.load(Relaxed), 1);
+        mixer.set_app_muted("discord", true).unwrap();
+        assert_eq!(notifications.load(Relaxed), 2);
         mixer.set_allow_excluded(Vec::<String>::new()).unwrap();
         assert!(!mixer.adjusted().unwrap());
         assert_eq!(f.stops.load(Relaxed), 1);
-        assert_eq!(notifications.load(Relaxed), 1);
+        assert_eq!(notifications.load(Relaxed), 3);
+    }
+
+    #[test]
+    fn poison_recovery_clears_poison_so_subsequent_calls_succeed() {
+        let (audio, f) = MockAudio::new();
+        f.allowed.store(true, Relaxed);
+        let mixer = Mixer::new(audio);
+        let shared = mixer.0.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = shared.lock().unwrap();
+            panic!("simulated mixer panic");
+        })
+        .join();
+        // First call notices poison, clears routes and clears poison.
+        assert!(mixer.adjusted().is_err());
+        // Next call succeeds cleanly instead of staying permanently bricked.
+        assert!(!mixer.adjusted().unwrap());
     }
 }

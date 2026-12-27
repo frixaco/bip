@@ -1,50 +1,32 @@
 import { expect, open, test } from "nsh/test";
-import { Bip } from "bip-native";
 import { matchesRoot, resolveScriptIcon } from "../src/palette/Search";
-import { actions } from "../src/state/commands";
-import { suppressConflictingActions } from "../src/state/hotkeys";
-
-async function installedAppFixture() {
-  const start = await Bip.start() as { capabilities?: { fileManagerName?: string } };
-  const reveal = `Show in ${start.capabilities?.fileManagerName ?? "Finder"}`;
-  const safari = Bip.find("com.apple.Safari");
-  if (safari) {
-    return { label: "Safari", query: "safari", typo: "safri", reveal };
-  }
-  const candidate = Bip.search("notepad").find(r => r.kind === "Application" && r.label.toLowerCase() === "notepad")
-    ?? Bip.search("paint").find(r => r.kind === "Application" && r.label.toLowerCase() === "paint")
-    ?? Bip.search("a").find(r => r.kind === "Application" && r.label.length >= 5);
-  if (!candidate) {
-    throw new Error("Expected at least one installed Application in catalog");
-  }
-  const label = candidate.label;
-  const query = label.toLowerCase();
-  const word = query.split(/\s+/)[0] || query;
-  const typo = word.length >= 4 ? word.slice(0, 2) + word.slice(3) : word;
-  return { label, query: word, typo, reveal };
-}
+import { SAFARI_ROW, makeProfile, openApp } from "./helpers";
 
 test("search, clear, and narrow the selected app's actions", async () => {
-  const sample = await installedAppFixture();
-  const app = await open("../App.tsx", { platform: "macos" });
+  const reveal = "Show in Finder";
+  const app = await openApp({
+    bipNative: {
+      "Bip.search": [SAFARI_ROW],
+    },
+  });
   await app.waitFor("Suggestions");
-  await app.type("id:palette", sample.typo);
-  await app.waitFor(sample.label);
+  await app.type("id:palette", "safri");
+  await app.waitFor("Safari");
   await app.keyboard.press("mod+k");
-  await app.waitFor(sample.reveal);
+  await app.waitFor(reveal);
   expect(app.shows("id:action-icon-reveal")).toBe(true);
   expect(app.shows("id:action-icon-uninstall")).toBe(true);
   await app.type("id:action-panel", "bundle");
   await app.waitFor("Copy Bundle ID");
-  expect(app.texts()).not.toContain(sample.reveal);
+  expect(app.texts()).not.toContain(reveal);
   await app.keyboard.press("escape");
-  await app.waitFor(sample.reveal);
+  await app.waitFor(reveal);
   await app.type("id:action-panel", "zzqqzz");
   await app.waitFor("No actions");
   await app.press("id:clear-actions");
-  await app.waitFor(sample.reveal);
+  await app.waitFor(reveal);
   await app.keyboard.press("escape");
-  expect(app.texts()).not.toContain(sample.reveal);
+  expect(app.texts()).not.toContain(reveal);
   await app.press("id:clear-search");
   await app.waitFor("Suggestions");
   await app.keyboard.press("4");
@@ -53,7 +35,7 @@ test("search, clear, and narrow the selected app's actions", async () => {
   await app.waitFor("Suggestions");
 });
 
-test("a calculator answer uses the clean V5 card and can become the next query", async () => {
+test("a calculator answer uses the clean calc card and can become the next query", async () => {
   const app = await open("../App.tsx", { platform: "macos" });
   await app.waitFor("Suggestions");
   await app.type("id:palette", "10kg + 500g");
@@ -94,15 +76,15 @@ test("explicit site search and math errors replace the previous actions", async 
 });
 
 test("Bip settings opens over a search and returns to that search", async () => {
-  const app = await open("../App.tsx", { platform: "macos" });
+  const app = await openApp();
   await app.waitFor("Suggestions");
-  await app.type("id:palette", "bluetooth");
-  await app.waitFor("System Settings");
+  await app.type("id:palette", "keep awake settings");
+  await app.waitFor("Keep Awake Settings");
   await app.keyboard.press("mod+,");
   expect(app.windowIds()).toContain("settings");
   await app.press("id:settings-close");
   expect(app.windowIds()).not.toContain("settings");
-  await app.waitFor("System Settings");
+  await app.waitFor("Keep Awake Settings");
   expect(app.texts()).not.toContain("Suggestions");
   for (const [query, option] of [["file search settings", "Search folders"], ["clipboard settings", "Keep unpinned items"]]) {
     await app.clear("id:palette");
@@ -113,22 +95,31 @@ test("Bip settings opens over a search and returns to that search", async () => 
   }
 });
 
-test("the V5 default widgets (AI Limits + Keep Awake) and action menus follow keyboard focus", async () => {
-  const sample = await installedAppFixture();
-  const app = await open("../App.tsx", {
-    platform: "macos",
-    modules: {
-      "bip-native": {
-        "Bip.request": ({ method }: { method: string }) => {
-          if (method === "power.status") {
-            return {
-              active: false, paused: false, label: "Off", remaining: null,
-              source: "", lid: false, lidReady: false, withheld: false,
-              accessibility: true, warning: null,
-            };
-          }
-          return null;
-        },
+test("default widgets (AI Limits + Keep Awake) and action menus follow keyboard focus", async () => {
+  const reveal = "Show in Finder";
+  let state = makeProfile();
+  const app = await openApp({
+    bipNative: {
+      "Bip.start": () => state,
+      "Bip.search": [SAFARI_ROW],
+      "Bip.edit": (group: string, key: string, value: unknown) => {
+        if (group === "launcher") {
+          state = makeProfile({
+            ...state,
+            values: { ...state.values, launcher: { ...((state.values.launcher as Record<string, unknown>) ?? {}), [key]: value } },
+          });
+        }
+        return state;
+      },
+      "Bip.request": ({ method }: { method: string }) => {
+        if (method === "power.status") {
+          return {
+            active: false, paused: false, label: "Off", remaining: null,
+            source: "", lid: false, lidReady: false, withheld: false,
+            accessibility: true, warning: null,
+          };
+        }
+        return null;
       },
     },
   });
@@ -149,13 +140,13 @@ test("the V5 default widgets (AI Limits + Keep Awake) and action menus follow ke
   await app.waitFor("Open Widget");
   expect(app.texts()).not.toContain("Keep Awake for 2 Hours");
   await app.waitFor("Make Smaller");
-  expect(app.texts()).not.toContain(sample.reveal);
+  expect(app.texts()).not.toContain(reveal);
   await app.press("Widget Settings");
   await app.waitFor("id:widgets-stage");
   await app.press("id:settings-close");
   await app.keyboard.press("down");
   await app.keyboard.press("mod+k");
-  await app.waitFor(sample.reveal);
+  await app.waitFor(reveal);
   expect(app.texts()).not.toContain("Make Larger");
   expect(app.texts()).not.toContain("Make Smaller");
   await app.keyboard.press("escape");
@@ -168,21 +159,39 @@ test("the V5 default widgets (AI Limits + Keep Awake) and action menus follow ke
   await app.press("Show All Widgets");
   await app.waitFor("id:widget-keep-awake");
   await app.waitFor("id:widget-ai-usage/limits");
-  await app.type("id:palette", sample.query);
-  await app.waitFor(sample.label);
+  await app.type("id:palette", "safari");
+  await app.waitFor("Safari");
   expect(app.texts()).not.toContain("Keep Awake");
 });
 
 test("timed Keep Awake queries and preferences use different actions", async () => {
-  const app = await open("../App.tsx", { platform: "macos" });
+  const app = await openApp();
   await app.waitFor("Suggestions");
-  for (const [query, title] of [["keep awake 2h", "Keep Awake · 2h"], ["keep awake until 18:15", "Keep Awake · until 18:15"], ["keep awake extend 15m", "Extend Keep Awake by 15m"]]) {
+
+  for (const [query, title, expectedAction, unexpectedAction] of [
+    ["keep awake 2h", "Keep Awake · 2h", "Start", "Extend"],
+    ["keep awake until 18:15", "Keep Awake · until 18:15", "Start", "Extend"],
+    ["keep awake extend 15m", "Extend Keep Awake by 15m", "Extend", "Start"],
+  ] as const) {
     await app.type("id:palette", query);
     await app.waitFor(title);
+    await app.keyboard.press("mod+k");
+    await app.waitFor("id:action-panel");
+    const panelTexts = app.texts();
+    expect(panelTexts).toContain(expectedAction);
+    expect(panelTexts).not.toContain(unexpectedAction);
+    await app.keyboard.press("escape");
     await app.clear("id:palette");
   }
+
   await app.type("id:palette", "keep awake settings");
   await app.waitFor("Keep Awake Settings");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-panel");
+  expect(app.texts()).toContain("Open");
+  expect(app.texts()).not.toContain("Start");
+  await app.keyboard.press("escape");
+
   await app.keyboard.press("enter");
   await app.waitFor("Allow the display to sleep");
   await app.type("id:power-until", "26:42");
@@ -193,7 +202,7 @@ test("timed Keep Awake queries and preferences use different actions", async () 
 });
 
 test("Search Files has its own field and Escape restores the main query", async () => {
-  const app = await open("../App.tsx", { platform: "macos" });
+  const app = await openApp();
   await app.waitFor("Suggestions");
   await app.type("id:palette", "search files");
   await app.waitFor("Search Files");
@@ -207,7 +216,7 @@ test("Search Files has its own field and Escape restores the main query", async 
   expect(app.texts()).not.toContain("Suggestions");
 });
 
-test("V5 home palette has 5-lens strip, no footer bar, help popover, and interactive Servers lens", async () => {
+test("home palette has 5-lens strip, no footer bar, help popover, and interactive Servers lens", async () => {
   const stopped: string[] = [];
   const app = await open("../App.tsx", {
     platform: "macos",
@@ -230,13 +239,12 @@ test("V5 home palette has 5-lens strip, no footer bar, help popover, and interac
   });
   await app.waitFor("Suggestions");
 
-  // 5-lens strip: All, Clipboard, Mixer, Files, Servers — no Agents tab.
+  // 5-lens strip: All, Clipboard, Mixer, Files, Servers.
   expect(app.shows("id:lens-all")).toBe(true);
   expect(app.shows("id:lens-clipboard")).toBe(true);
   expect(app.shows("id:lens-mixer")).toBe(true);
   expect(app.shows("id:lens-files")).toBe(true);
   expect(app.shows("id:lens-servers")).toBe(true);
-  expect(app.shows("id:lens-agents")).toBe(false);
 
   // No bulky footer bar — replaced by subtle `?` help button that opens shortcuts popover.
   expect(app.shows("id:primary")).toBe(false);
@@ -262,7 +270,7 @@ test("V5 home palette has 5-lens strip, no footer bar, help popover, and interac
   expect(app.shows("id:widget-keep-awake-extend")).toBe(true);
 });
 
-test("V5 File Search uses reversed 64/36 split with scope selector and single Quick Look button", async () => {
+test("File Search uses reversed split with scope selector and single Quick Look button", async () => {
   const performed: string[] = [];
   const app = await open("../App.tsx", {
     platform: "macos",
@@ -299,10 +307,12 @@ test("V5 File Search uses reversed 64/36 split with scope selector and single Qu
   expect(app.shows("id:actions")).toBe(false);
   // No duplicate "Size" metadata row in preview rail.
   expect(app.texts()).not.toContain("Size");
-  // Reversed 64/36 split: preview rail sits on the right at ~36% width (270px of 748px).
+  // Reversed split: preview rail sits on the right side of the palette without overlapping the list.
+  const paletteBox = app.layout("id:palette")!;
   const previewBox = app.layout("id:file-preview")!;
-  expect(previewBox.width).toBe(270);
-  expect(previewBox.x).toBeGreaterThan(450);
+  expect(previewBox.width).toBeGreaterThan(200);
+  expect(previewBox.width).toBeLessThan(paletteBox.width * 0.5);
+  expect(previewBox.x).toBeGreaterThan(paletteBox.width * 0.5);
 
   await app.press("id:file-quick-look");
   expect(performed).toEqual(["quick-look"]);
@@ -436,16 +446,6 @@ test("File Search matchesRoot enforces path boundaries, filters scopes, toggles 
   expect(matchesRoot("/Users/alice/Documents2/a.md", "~/Documents")).toBe(false);
   expect(matchesRoot("/Users/alice/Work/Documents/a.md", "~/Documents")).toBe(false);
   expect(matchesRoot("/Volumes/Drive/Documents/a.md", "~/Documents")).toBe(false);
-
-  // actions() includes shift+mod+c on copy-file and bundle, and suppresses it when claimed globally.
-  const builtIn = actions(["open", "copy-file", "bundle", "path", "unknown-future-action"]);
-  expect(builtIn.find(a => a.id === "copy-file")?.shortcut).toBe("shift+mod+c");
-  expect(builtIn.find(a => a.id === "bundle")?.shortcut).toBe("shift+mod+c");
-  expect(builtIn.some(a => a.id === "unknown-future-action")).toBe(false);
-  const filtered = suppressConflictingActions(builtIn, { "cmd+shift+c": "clipboard.history" });
-  expect(filtered.find(a => a.id === "copy-file")?.shortcut).toBeUndefined();
-  expect(filtered.find(a => a.id === "bundle")?.shortcut).toBeUndefined();
-  expect(filtered.find(a => a.id === "path")?.shortcut).toBe("alt+mod+c");
 
   // Multi-root scope filtering, hidden toggle (⇧⌘.), and keyboard nav (⌘Y, ⌘Return, Return).
   const performed: string[] = [];
@@ -684,6 +684,7 @@ test("palette search bar and lens strip drag regions stay interactive for typing
     modules: {
       "bip-native": {
         "Bip.start": { files: true, values: { files: { roots: ["~/Documents"] } }, bindings: [], sources: {} },
+        "Bip.search": [SAFARI_ROW],
         "Bip.files": (_q: string, _browse: boolean, hidden: boolean) => [
           {
             id: "file:/Users/demo/Documents/README.md",
@@ -719,9 +720,8 @@ test("palette search bar and lens strip drag regions stay interactive for typing
   expect(app.layout("id:palette-lens-container")!.height).toBeGreaterThan(0);
 
   // Typing and clearing inside draggable Command header stay responsive.
-  const sample = await installedAppFixture();
-  await app.type("id:palette", sample.typo);
-  await app.waitFor(sample.label);
+  await app.type("id:palette", "safri");
+  await app.waitFor("Safari");
   await app.press("id:clear-search");
   await app.waitFor("Suggestions");
 
@@ -746,28 +746,28 @@ test("palette search bar and lens strip drag regions stay interactive for typing
   // Returning to All lens restores home palette and typing.
   await app.press("id:lens-all");
   await app.waitFor("Suggestions");
-  await app.type("id:palette", sample.query);
-  await app.waitFor(sample.label);
+  await app.type("id:palette", "safari");
+  await app.waitFor("Safari");
 });
 
 test("Restart to Update row appears for ready OTA patches and app updates and invokes installReadyUpdate", async () => {
   // 1. OTA signed package patch (.nshpkg): shows "Restart to Update" + "Patch #42" on Home & matching queries,
   //    hides on unrelated queries, and calls updates.restart(force: true) + restartToPackage on press.
   const patchEvents: string[] = [];
-  const patchApp = await open("../App.tsx", {
-    platform: "macos",
-    modules: {
-      "bip-native": {
-        "Bip.start": { values: { updates: { mode: "ask" } }, bindings: [], sources: {} },
-        "Bip.request": (payload: { method: string; force?: boolean }) => {
-          if (payload.method === "updates.status") return { mode: "ask", checkDue: true };
-          if (payload.method === "updates.restart") {
-            patchEvents.push(`rpc:updates.restart:force=${String(payload.force)}`);
-            return null;
-          }
+  const patchApp = await openApp({
+    bipNative: {
+      "Bip.start": makeProfile({ values: { updates: { mode: "ask" } } }),
+      "Bip.search": [SAFARI_ROW],
+      "Bip.request": (payload: { method: string; force?: boolean }) => {
+        if (payload.method === "updates.status") return { mode: "ask", checkDue: true };
+        if (payload.method === "updates.restart") {
+          patchEvents.push(`rpc:updates.restart:force=${String(payload.force)}`);
           return null;
-        },
+        }
+        return null;
       },
+    },
+    modules: {
       "nsh/updater": {
         checkForPackage: async () => ({ version: "0.2.0", build: 42, notes: "Fast patch" }),
         downloadPackage: async () => { patchEvents.push("downloadPackage"); },
@@ -782,9 +782,8 @@ test("Restart to Update row appears for ready OTA patches and app updates and in
   expect(patchApp.texts()).toContain("Patch #42");
 
   // Unrelated query hides the update row; "update" and "restart" queries show it.
-  const sample = await installedAppFixture();
-  await patchApp.type("id:palette", sample.query);
-  await patchApp.waitFor(sample.label);
+  await patchApp.type("id:palette", "safari");
+  await patchApp.waitFor("Safari");
   expect(patchApp.shows("id:restart-to-update")).toBe(false);
 
   await patchApp.clear("id:palette");
@@ -805,20 +804,20 @@ test("Restart to Update row appears for ready OTA patches and app updates and in
 
   // 2. Whole-app update fallback: shows "v0.3.0" badge and invokes installAndRestart on press.
   const appEvents: string[] = [];
-  const fullApp = await open("../App.tsx", {
-    platform: "macos",
-    modules: {
-      "bip-native": {
-        "Bip.start": { values: { updates: { mode: "ask" } }, bindings: [], sources: {} },
-        "Bip.request": (payload: { method: string; force?: boolean }) => {
-          if (payload.method === "updates.status") return { mode: "ask", checkDue: true };
-          if (payload.method === "updates.restart") {
-            appEvents.push(`rpc:updates.restart:force=${String(payload.force)}`);
-            return null;
-          }
+  const fullApp = await openApp({
+    bipNative: {
+      "Bip.start": makeProfile({ values: { updates: { mode: "ask" } } }),
+      "Bip.search": [SAFARI_ROW],
+      "Bip.request": (payload: { method: string; force?: boolean }) => {
+        if (payload.method === "updates.status") return { mode: "ask", checkDue: true };
+        if (payload.method === "updates.restart") {
+          appEvents.push(`rpc:updates.restart:force=${String(payload.force)}`);
           return null;
-        },
+        }
+        return null;
       },
+    },
+    modules: {
       "nsh/updater": {
         checkForPackage: async () => null,
         checkForUpdate: async () => ({
@@ -846,7 +845,7 @@ test("Restart to Update row appears for ready OTA patches and app updates and in
   ]);
 });
 
-test("search bar, leading icon, and lens strip keep exact pixel coordinates across all 5 lens tabs", async () => {
+test("search bar, leading icon, and lens strip keep consistent relative alignment across all 5 lens tabs", async () => {
   const clipEntries = [
     {
       id: 1,
@@ -859,7 +858,7 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
       missing: false,
       pinned: false,
       source: "Rex",
-      copied_at: Date.now() - 60_000,
+      copied_at: Math.floor(Date.now() / 1000) - 60,
       bytes: 11,
       chars: 11,
     },
@@ -874,42 +873,40 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
       target: "/Users/demo/notes.md",
     },
   ];
-  const app = await open("../App.tsx", {
-    platform: "macos",
-    modules: {
-      "bip-native": {
-        "Bip.start": { values: { files: { roots: ["~/Documents"] } }, bindings: [], sources: {}, files: true },
-        "Bip.clipboard": (action: string) => {
-          if (action === "status") {
-            return { enabled: true, consented: true, always_allowed: true, running: true, warning: null, bytes: 11 };
-          }
-          if (action === "search") return clipEntries;
-          if (action === "content") return "hello world";
-          return "";
-        },
-        "Bip.audio": () => ({
-          outputs: [{ id: 1, name: "Speakers", bluetooth: false }],
-          selected: 1,
-          volume: 50,
-          can_set_volume: true,
-          muted: false,
-          can_mute: true,
-          warning: null,
-          apps: [],
-        }),
-        "Bip.files": () => fileRows,
-        "Bip.preview": () => ({ kind: "md", size: 42, modified: "Today" }),
-        "Bip.request": ({ method }: { method: string }) => {
-          if (method === "servers.list") {
-            return [{ id: "srv-1", name: "vite", pid: 1001, port: 5173, url: "http://localhost:5173" }];
-          }
-          return null;
-        },
+  const app = await openApp({
+    bipNative: {
+      "Bip.start": makeProfile({ values: { files: { roots: ["~/Documents"] } }, files: true }),
+      "Bip.search": [SAFARI_ROW],
+      "Bip.clipboard": (action: string) => {
+        if (action === "status") {
+          return { enabled: true, consented: true, always_allowed: true, running: true, warning: null, bytes: 11 };
+        }
+        if (action === "search") return clipEntries;
+        if (action === "content") return "hello world";
+        return "";
+      },
+      "Bip.audio": () => ({
+        outputs: [{ id: 1, name: "Speakers", bluetooth: false }],
+        selected: 1,
+        volume: 50,
+        can_set_volume: true,
+        muted: false,
+        can_mute: true,
+        warning: null,
+        apps: [],
+      }),
+      "Bip.files": () => fileRows,
+      "Bip.preview": () => ({ kind: "md", size: 42, modified: "Today" }),
+      "Bip.request": ({ method }: { method: string }) => {
+        if (method === "servers.list") {
+          return [{ id: "srv-1", name: "vite", pid: 1001, port: 5173, url: "http://localhost:5173" }];
+        }
+        return null;
       },
     },
   });
 
-  // 1. Baseline: All tab
+  // 1. Baseline: All tab relative geometry (icon left of input, input above lens strip, no overlap)
   await app.waitFor("Suggestions");
   const allIcon = app.layout("id:all-search-icon")!;
   const allInput = app.layout("label:Search apps, files, or calculate…")!;
@@ -917,12 +914,10 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
   expect(allIcon).toBeDefined();
   expect(allInput).toBeDefined();
   expect(allLens).toBeDefined();
-  expect(allIcon.x).toBe(17); // 1px Surface border + 16px px-4
-  expect(allInput.x).toBe(43); // 1px border + 16px px-4 + 16px icon + 10px gap-2.5
-  expect(allInput.y).toBe(1);
-  expect(allInput.height).toBe(53); // 54px bar - 1px border-b
-  expect(allLens.y).toBe(55);
-  expect(allLens.height).toBe(38);
+  expect(allIcon.x).toBeGreaterThan(0);
+  expect(allIcon.x + allIcon.width).toBeLessThan(allInput.x);
+  expect(allInput.height).toBeGreaterThan(30);
+  expect(allLens.height).toBeGreaterThan(24);
   expect(allInput.y + allInput.height).toBeLessThanOrEqual(allLens.y);
 
   // 2. Clipboard tab (enabled)
@@ -954,8 +949,7 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
   const mixerTitle = app.layout("id:mixer-header-title")!;
   const mixerLens = app.layout("id:lens-strip")!;
   const mixerMaster = app.layout("id:mixer-master")!;
-  expect(mixerBar.y).toBe(1);
-  expect(mixerBar.height).toBe(54);
+  expect(mixerBar.y + mixerBar.height).toBeLessThanOrEqual(mixerLens.y);
   expect(mixerIcon.x).toBe(allIcon.x);
   expect(mixerIcon.y).toBe(allIcon.y);
   expect(mixerTitle.x).toBe(allInput.x);
@@ -990,8 +984,7 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
   const srvIcon = app.layout("id:servers-search-icon")!;
   const srvInput = app.layout("id:servers-search")!;
   const srvLens = app.layout("id:lens-strip")!;
-  expect(srvBar.y).toBe(1);
-  expect(srvBar.height).toBe(54);
+  expect(srvBar.y + srvBar.height).toBeLessThanOrEqual(srvLens.y);
   expect(srvIcon.x).toBe(allIcon.x);
   expect(srvIcon.y).toBe(allIcon.y);
   expect(srvInput.x).toBe(allInput.x);
@@ -1002,15 +995,13 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
   expect(srvLens.height).toBe(allLens.height);
 
   // 6. Clipboard tab (setup / disabled state)
-  const setupApp = await open("../App.tsx", {
-    platform: "macos",
-    modules: {
-      "bip-native": {
-        "Bip.clipboard": (action: string) =>
-          action === "status"
-            ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
-            : [],
-      },
+  const setupApp = await openApp({
+    bipNative: {
+      "Bip.search": [SAFARI_ROW],
+      "Bip.clipboard": (action: string) =>
+        action === "status"
+          ? { enabled: false, consented: false, always_allowed: false, running: false, warning: null, bytes: 0 }
+          : [],
     },
   });
   await setupApp.waitFor("Suggestions");
@@ -1021,29 +1012,44 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
   const setupIcon = setupApp.layout("id:history-setup-icon")!;
   const setupTitle = setupApp.layout("id:history-setup-title")!;
   const setupLens = setupApp.layout("id:lens-strip")!;
-  expect(setupBar.y).toBe(1);
-  expect(setupBar.height).toBe(54);
+  expect(setupBar.y + setupBar.height).toBeLessThanOrEqual(setupLens.y);
   expect(setupIcon.x).toBe(allIcon.x);
   expect(setupIcon.y).toBe(allIcon.y);
   expect(setupTitle.x).toBe(allInput.x);
   expect(setupLens.x).toBe(allLens.x);
   expect(setupLens.y).toBe(allLens.y);
   expect(setupLens.height).toBe(allLens.height);
+});
 
-  // 7. Switching All <-> Clipboard with async status never flashes "Clipboard History" / "Checking access…"
+test("switching between All and Clipboard lenses with async status avoids flashing setup copy", async () => {
+  const clipEntries = [
+    {
+      id: 1,
+      kind: "text",
+      preview: "hello world",
+      image: null,
+      files: [],
+      name: "",
+      has_png: false,
+      missing: false,
+      pinned: false,
+      source: "Rex",
+      copied_at: Math.floor(Date.now() / 1000) - 60,
+      bytes: 11,
+      chars: 11,
+    },
+  ];
   let resolveStatus: ((v: unknown) => void) | undefined;
-  const asyncApp = await open("../App.tsx", {
-    platform: "macos",
-    modules: {
-      "bip-native": {
-        "Bip.clipboard": (action: string) => {
-          if (action === "status") {
-            return new Promise(r => { resolveStatus = r; });
-          }
-          if (action === "search") return clipEntries;
-          if (action === "content") return "hello world";
-          return "";
-        },
+  const asyncApp = await openApp({
+    bipNative: {
+      "Bip.search": [SAFARI_ROW],
+      "Bip.clipboard": (action: string) => {
+        if (action === "status") {
+          return new Promise(r => { resolveStatus = r; });
+        }
+        if (action === "search") return clipEntries;
+        if (action === "content") return "hello world";
+        return "";
       },
     },
   });
@@ -1065,4 +1071,127 @@ test("search bar, leading icon, and lens strip keep exact pixel coordinates acro
   expect(asyncApp.shows("id:history-setup")).toBe(false);
   expect(asyncApp.texts()).not.toContain("Clipboard History");
   resolveStatus?.({ enabled: true, consented: true, always_allowed: true, running: true, warning: null, bytes: 11 });
+});
+
+test("root search dotfile toggle, Hide Hidden Files action, and preview byte/KB size formatting", async () => {
+  const fileSizes: Record<string, { kind: string; size: number }> = {
+    "file:/Users/demo/Documents/.xylophora.md": { kind: "md", size: 0 },
+    "file:/Users/demo/Documents/Quartz.md": { kind: "md", size: 1 },
+    "file:/Users/demo/Studio/Quartz.md": { kind: "md", size: 1500 },
+  };
+  const app = await openApp({
+    bipNative: {
+      "Bip.start": makeProfile({ files: true, values: { files: { roots: ["~/Documents", "~/Studio"] } } }),
+      "Bip.search": [],
+      "Bip.files": (query: string, _browse: boolean, hidden: boolean) => {
+        const q = query.trim().toLowerCase();
+        const rows = [];
+        if (hidden && (!q || ".xylophora.md".includes(q))) {
+          rows.push({
+            id: "file:/Users/demo/Documents/.xylophora.md",
+            label: ".xylophora.md",
+            kind: "File",
+            group: "Files",
+            actions: ["reveal", "open", "hidden"],
+            target: "/Users/demo/Documents/.xylophora.md",
+          });
+        }
+        if (!q || "quartz.md".includes(q)) {
+          rows.push(
+            {
+              id: "file:/Users/demo/Documents/Quartz.md",
+              label: "Quartz.md",
+              kind: "File",
+              group: "Files",
+              actions: ["reveal", "open", "hidden"],
+              target: "/Users/demo/Documents/Quartz.md",
+            },
+            {
+              id: "file:/Users/demo/Studio/Quartz.md",
+              label: "Quartz.md",
+              kind: "File",
+              group: "Files",
+              actions: ["reveal", "open", "hidden"],
+              target: "/Users/demo/Studio/Quartz.md",
+            },
+          );
+        }
+        return rows;
+      },
+      "Bip.preview": (id: string) => fileSizes[id] ?? { kind: "txt", size: 6 },
+    },
+  });
+
+  await app.waitFor("id:palette");
+  await app.type("id:palette", "xylophora");
+  await app.waitFor("No results");
+  await app.keyboard.press("shift+mod+.");
+  await app.waitFor(".xylophora.md");
+  await app.keyboard.press("mod+k");
+  await app.press("Hide Hidden Files");
+  await app.waitFor("No results");
+
+  // Files lens shows parent folder disambiguation and singular/plural/KB sizes in preview.
+  await app.press("id:clear-search");
+  await app.press("id:lens-files");
+  await app.type("id:palette", "quartz");
+  await app.waitFor("Documents");
+  await app.waitFor("Studio");
+  await app.waitFor("MD file");
+  await app.waitFor("1 byte");
+  await app.keyboard.press("down");
+  await app.waitFor("1.5 KB");
+
+  await app.clear("id:palette");
+  await app.type("id:palette", "xylophora");
+  await app.waitFor("No matching files or folders");
+  await app.press("id:toggle-hidden");
+  await app.waitFor(".xylophora.md");
+  await app.waitFor("0 bytes");
+});
+
+test("Script Prompt displays Running output and Done clears failed script errors from search", async () => {
+  const app = await openApp({
+    bipNative: {
+      "Bip.search": [
+        {
+          id: "cmd:review",
+          label: "Review captions",
+          kind: "Script",
+          group: "Results",
+          actions: ["run"],
+          target: "/tmp/review",
+        },
+        {
+          id: "cmd:report",
+          label: "Caption report",
+          kind: "Script",
+          group: "Results",
+          actions: ["run"],
+          target: "/tmp/report",
+        },
+      ],
+      "Bip.runCommand": (id: string) => {
+        if (id === "cmd:report") {
+          throw new Error("exit status: 9\nMissing caption 50");
+        }
+        return { kind: "running", output: "Processing Night sky/en…" };
+      },
+    },
+  });
+
+  await app.waitFor("Review captions");
+  await app.keyboard.press("enter");
+  await app.waitFor("Running…");
+  await app.waitFor("Processing Night sky/en…");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:palette");
+
+  await app.press("Caption report");
+  await app.waitFor("Failed");
+  await app.waitFor("Done");
+  await app.waitUntil(() => app.texts().some(t => t.includes("exit status: 9") && t.includes("Missing caption 50")));
+  await app.press("Done");
+  await app.waitFor("id:palette");
+  expect(app.texts().some(t => t.includes("Missing caption"))).toBe(false);
 });

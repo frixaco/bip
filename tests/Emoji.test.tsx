@@ -1,7 +1,13 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { SEARCH_EMOJI_ROW, openApp } from "./helpers";
 
-async function picker() {
-  const app = await open("../App.tsx", { platform: "macos" });
+async function picker(storage?: Record<string, string>) {
+  const app = await openApp({
+    storage,
+    bipNative: {
+      "Bip.search": [SEARCH_EMOJI_ROW],
+    },
+  });
   await app.waitFor("Suggestions");
   await app.type("id:palette", "search emoji");
   await app.waitFor("Search Emoji");
@@ -78,14 +84,7 @@ test("clearing a miss restores search focus and the tone submenu identifies its 
 });
 
 test("preferred skin tone persists across reopen and launch and previews in grid", async () => {
-  const app = await open("../App.tsx", {
-    platform: "macos",
-    storage: { "bip.emoji.skinTone": "2" },
-  });
-  await app.waitFor("Suggestions");
-  await app.type("id:palette", "search emoji");
-  await app.waitFor("Search Emoji");
-  await app.press("Search Emoji");
+  const app = await picker({ "bip.emoji.skinTone": "2" });
   await app.waitFor("id:emoji:👍");
 
   // Restores persisted Medium tone from Storage and previews 👍🏽 in the grid

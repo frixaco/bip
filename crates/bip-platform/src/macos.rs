@@ -12,6 +12,8 @@ use std::{
     os::macos::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
+    ptr,
+    sync::OnceLock,
 };
 
 #[repr(C)]
@@ -25,11 +27,70 @@ struct CgPoint {
 unsafe extern "C" {
     fn CGEventCreate(source: *const c_void) -> *const c_void;
     fn CGEventGetLocation(event: *const c_void) -> CgPoint;
+    fn CGGetOnlineDisplayList(max: u32, ids: *mut u32, count: &mut u32) -> i32;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(value: *const c_void);
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DisplayServices {
+    pub(crate) get: unsafe extern "C" fn(u32, *mut f32) -> i32,
+    pub(crate) set: unsafe extern "C" fn(u32, f32) -> i32,
+}
+
+/// Resolve and cache `DisplayServices.framework` brightness SPI symbols once per process.
+/// Keeping the system framework loaded avoids repeated `dlopen`/`dlsym`/`dlclose` on key repeats.
+pub(crate) fn display_services() -> Option<DisplayServices> {
+    static SYMBOLS: OnceLock<Option<DisplayServices>> = OnceLock::new();
+    *SYMBOLS.get_or_init(|| unsafe {
+        let path = c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
+        let lib = libc::dlopen(path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+        if lib.is_null() {
+            return None;
+        }
+        let get = libc::dlsym(lib, c"DisplayServicesGetBrightness".as_ptr());
+        let set = libc::dlsym(lib, c"DisplayServicesSetBrightness".as_ptr());
+        if get.is_null() || set.is_null() {
+            libc::dlclose(lib);
+            return None;
+        }
+        Some(DisplayServices {
+            get: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, *mut f32) -> i32>(
+                get,
+            ),
+            set: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32, f32) -> i32>(set),
+        })
+    })
+}
+
+/// Return all currently online display IDs using two-phase `CGGetOnlineDisplayList`.
+pub(crate) fn online_displays() -> Result<Vec<u32>, String> {
+    let mut count = 0u32;
+    // SAFETY: Passing NULL queries the current online display count without writing IDs.
+    if unsafe { CGGetOnlineDisplayList(0, ptr::null_mut(), &mut count) } != 0 {
+        return Err("Cannot identify online displays".into());
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let capacity = count.saturating_add(4);
+    let mut ids = vec![0u32; capacity as usize];
+    let mut actual = 0u32;
+    // SAFETY: `ids` has capacity `capacity` writable u32 elements.
+    if unsafe { CGGetOnlineDisplayList(capacity, ids.as_mut_ptr(), &mut actual) } != 0
+        || actual as usize >= ids.len()
+    {
+        return Err("Cannot identify online displays".into());
+    }
+    ids.truncate(actual as usize);
+    Ok(ids)
+}
+
+fn sanitize_point(x: f64, y: f64) -> Option<(f64, f64)> {
+    (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -320,7 +381,11 @@ impl Desktop for Mac {
         if reveal {
             open.arg("-R");
         }
-        let result = open.arg(target).output().map_err(|e| e.to_string())?;
+        let result = open
+            .arg("--")
+            .arg(target)
+            .output()
+            .map_err(|e| e.to_string())?;
         if result.status.success() {
             Ok(())
         } else {
@@ -344,7 +409,7 @@ impl Desktop for Mac {
             }
             let pt = CGEventGetLocation(event);
             CFRelease(event);
-            (pt.x.is_finite() && pt.y.is_finite()).then_some((pt.x, pt.y))
+            sanitize_point(pt.x, pt.y)
         }
     }
 }
@@ -379,10 +444,12 @@ mod tests {
     }
 
     #[test]
-    fn pointer_location_returns_finite_coordinates_or_none() {
-        use super::{Desktop, Mac};
-        if let Some((x, y)) = Mac.pointer_location() {
-            assert!(x.is_finite() && y.is_finite());
-        }
+    fn sanitize_point_accepts_finite_coords_and_rejects_non_finite() {
+        use super::sanitize_point;
+        assert_eq!(sanitize_point(0.0, 0.0), Some((0.0, 0.0)));
+        assert_eq!(sanitize_point(-1440.5, 900.25), Some((-1440.5, 900.25)));
+        assert_eq!(sanitize_point(f64::NAN, 10.0), None);
+        assert_eq!(sanitize_point(10.0, f64::INFINITY), None);
+        assert_eq!(sanitize_point(f64::NEG_INFINITY, 0.0), None);
     }
 }

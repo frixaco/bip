@@ -66,14 +66,64 @@ const INITIAL_STATUS: UpdateStatusView = {
 
 const statusSignal = signal<UpdateStatusView>(INITIAL_STATUS);
 let inFlight: Promise<ReadyUpdate | null> | null = null;
+let selfUpdateEchoes = 0;
+let selfUpdateClearTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const updateStatus: Accessor<UpdateStatusView> = () => statusSignal();
 export const readyUpdate: Accessor<ReadyUpdate | null> = computed(() => statusSignal().ready);
+
+function markSelfUpdateEcho() {
+  selfUpdateEchoes++;
+  if (selfUpdateClearTimer) clearTimeout(selfUpdateClearTimer);
+  selfUpdateClearTimer = setTimeout(() => {
+    selfUpdateEchoes = 0;
+    selfUpdateClearTimer = undefined;
+  }, 1000);
+}
+
+/**
+ * Returns true if the incoming `updates` kernel event was emitted in response
+ * to `updates.ts` recording its own check/ready state (preventing an echo loop).
+ */
+export function consumeSelfUpdateEvent(): boolean {
+  if (selfUpdateEchoes > 0) {
+    selfUpdateEchoes--;
+    if (selfUpdateEchoes === 0 && selfUpdateClearTimer) {
+      clearTimeout(selfUpdateClearTimer);
+      selfUpdateClearTimer = undefined;
+    }
+    return true;
+  }
+  return false;
+}
+
+async function recordKernelUpdateCheck(force: boolean, ready: ReadyUpdate | null): Promise<void> {
+  markSelfUpdateEcho();
+  try {
+    const payload: Record<string, unknown> = {
+      method: "updates.check",
+      force,
+      recorded: true,
+    };
+    if (ready?.canInstall) {
+      payload.ready_version = ready.version;
+      payload.ready_notes = ready.notes ?? null;
+    }
+    await runtime.request(payload);
+  } catch {
+    if (selfUpdateEchoes > 0) selfUpdateEchoes--;
+  }
+}
 
 /** @internal Swap native updater/bridge bindings and reset reactive state in tests. */
 export function configureUpdaterForTest(overrides?: Partial<UpdateRuntime> | null): void {
   runtime = overrides ? { ...defaultRuntime, ...overrides } : defaultRuntime;
   inFlight = null;
+  selfUpdateEchoes = 0;
+  if (selfUpdateClearTimer) {
+    clearTimeout(selfUpdateClearTimer);
+    selfUpdateClearTimer = undefined;
+  }
   statusSignal.set(INITIAL_STATUS);
 }
 
@@ -199,6 +249,7 @@ export async function checkForUpdates(
           notes: pkg.notes ?? null,
           canInstall: true,
         };
+        await recordKernelUpdateCheck(force, ready);
         statusSignal.set({
           phase: "ready",
           progress: 1,
@@ -233,6 +284,7 @@ export async function checkForUpdates(
             canInstall: true,
             url: app.url,
           };
+          await recordKernelUpdateCheck(force, ready);
           statusSignal.set({
             phase: "ready",
             progress: 1,
@@ -249,6 +301,7 @@ export async function checkForUpdates(
           canInstall: false,
           url: app.url,
         };
+        await recordKernelUpdateCheck(force, ready);
         statusSignal.set({
           phase: "ready",
           progress: null,
@@ -258,6 +311,7 @@ export async function checkForUpdates(
         return ready;
       }
 
+      await recordKernelUpdateCheck(force, null);
       if (!quiet) {
         statusSignal.set({
           phase: "up-to-date",

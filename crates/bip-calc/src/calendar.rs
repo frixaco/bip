@@ -3,6 +3,8 @@ use chrono::{
     DateTime, Datelike, Days, Duration, LocalResult, Month, Months, NaiveDate, NaiveTime, TimeZone,
 };
 use chrono_tz::{TZ_VARIANTS, Tz};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 type Answer = Option<Result<String, &'static str>>;
 
@@ -275,21 +277,39 @@ fn local(zone: Tz, day: NaiveDate, time: NaiveTime) -> Result<DateTime<Tz>, &'st
     }
 }
 
-fn zone(name: &str) -> Option<Tz> {
-    let city = match name {
-        "sf" | "san francisco" | "la" | "seattle" => "los angeles",
-        "ny" | "nyc" | "boston" | "washington dc" => "new york",
-        "delhi" | "mumbai" => "kolkata",
-        "beijing" => "shanghai",
-        _ => name,
-    }
-    .replace(' ', "_");
-    TZ_VARIANTS.into_iter().find(|tz| {
-        let id = tz.name();
-        id.eq_ignore_ascii_case(&city)
-            || id
-                .rsplit('/')
-                .next()
-                .is_some_and(|s| s.eq_ignore_ascii_case(&city))
+struct TzIndex {
+    full: HashMap<String, Tz>,
+    city: HashMap<String, Tz>,
+}
+
+fn tz_index() -> &'static TzIndex {
+    static INDEX: OnceLock<TzIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut full = HashMap::with_capacity(TZ_VARIANTS.len());
+        let mut city = HashMap::with_capacity(TZ_VARIANTS.len());
+        for tz in TZ_VARIANTS {
+            let id = tz.name();
+            full.entry(id.to_ascii_lowercase()).or_insert(tz);
+            if let Some(leaf) = id.rsplit('/').next() {
+                city.entry(leaf.to_ascii_lowercase()).or_insert(tz);
+            }
+        }
+        TzIndex { full, city }
     })
+}
+
+fn zone(name: &str) -> Option<Tz> {
+    let key = match name {
+        "sf" | "san francisco" | "la" | "seattle" => "los_angeles".to_owned(),
+        "ny" | "nyc" | "boston" | "washington dc" => "new_york".to_owned(),
+        "delhi" | "mumbai" => "kolkata".to_owned(),
+        "beijing" => "shanghai".to_owned(),
+        _ => name.to_ascii_lowercase().replace(' ', "_"),
+    };
+    let index = tz_index();
+    index
+        .full
+        .get(&key)
+        .or_else(|| index.city.get(&key))
+        .copied()
 }

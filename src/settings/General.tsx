@@ -1,4 +1,4 @@
-import { Text, View, computed, keymap, resource, signal } from "nsh";
+import { Text, View, computed, keymap, linkedSignal, resource, signal } from "nsh";
 import { Button } from "nsh/base";
 import { Bip } from "bip-native";
 import { capabilities, configPathFor, message, profile, refresh, save, section } from "../state/profile";
@@ -13,22 +13,24 @@ import { Choices, Control, Field, Option, Toggle, formatShortcutHint } from "../
 import { cardSurface } from "../ui/tokens";
 import { ToggleOnboarding } from "./Bindings";
 
-type ExtendedValues = NonNullable<ReturnType<typeof profile>>["values"] & {
-  mixer?: { allow_excluded?: string[] };
-};
-
-const values = () => profile()?.values as ExtendedValues | undefined;
+const values = () => profile()?.values;
 
 const overridePath = (key: string) => {
   const src = profile()?.sources?.[key];
   return src && src !== "config.toml" ? configPathFor(src) : undefined;
 };
 
-const DISCORD_BUNDLES = ["com.hnc.Discord", "com.hnc.DiscordPTB", "com.hnc.DiscordCanary"] as const;
-const TEAMS_BUNDLES = ["com.microsoft.teams2", "com.microsoft.teams"] as const;
+const DISCORD_IDS = [
+  "com.hnc.Discord", "com.hnc.DiscordPTB", "com.hnc.DiscordCanary",
+  "discord", "discordptb", "discordcanary",
+] as const;
+const TEAMS_IDS = [
+  "com.microsoft.teams2", "com.microsoft.teams",
+  "ms-teams", "teams",
+] as const;
 
 export function General() {
-  const currency = signal(values()?.calculator?.currency || profile()?.currency || "");
+  const currency = linkedSignal(() => values()?.calculator?.currency || profile()?.currency || "");
   const apply = () => save("calculator", "currency", currency().trim().toUpperCase() || null);
   const login = resource(() => Bip.login().catch(() => "Unavailable"));
   const toggleLogin = async (value: boolean) => {
@@ -77,11 +79,16 @@ export function General() {
   };
 
   const allowExcluded = () => values()?.mixer?.allow_excluded ?? [];
-  const discordAllowed = () => DISCORD_BUNDLES.some(bundle => allowExcluded().includes(bundle));
-  const teamsAllowed = () => TEAMS_BUNDLES.some(bundle => allowExcluded().includes(bundle));
-  const setAppOptIn = (bundles: readonly string[], enabled: boolean) => {
-    const remaining = allowExcluded().filter(bundle => !bundles.includes(bundle));
-    const next = enabled ? [...remaining, ...bundles] : remaining;
+  const hasAnyId = (ids: readonly string[]) => {
+    const allowedLower = new Set(allowExcluded().map(item => item.toLowerCase()));
+    return ids.some(id => allowedLower.has(id.toLowerCase()));
+  };
+  const discordAllowed = () => hasAnyId(DISCORD_IDS);
+  const teamsAllowed = () => hasAnyId(TEAMS_IDS);
+  const setAppOptIn = (ids: readonly string[], enabled: boolean) => {
+    const removeLower = new Set(ids.map(id => id.toLowerCase()));
+    const remaining = allowExcluded().filter(bundle => !removeLower.has(bundle.toLowerCase()));
+    const next = enabled ? [...remaining, ...ids] : remaining;
     return save("mixer", "allow_excluded", next);
   };
 
@@ -198,7 +205,7 @@ export function General() {
               id="mixer-allow-discord"
               label="Allow Discord in Volume Mixer"
               checked={discordAllowed()}
-              set={v => setAppOptIn(DISCORD_BUNDLES, v)}
+              set={v => setAppOptIn(DISCORD_IDS, v)}
             />
           </Option>
           <Option
@@ -211,7 +218,7 @@ export function General() {
               id="mixer-allow-teams"
               label="Allow Microsoft Teams in Volume Mixer"
               checked={teamsAllowed()}
-              set={v => setAppOptIn(TEAMS_BUNDLES, v)}
+              set={v => setAppOptIn(TEAMS_IDS, v)}
             />
           </Option>
         </View>

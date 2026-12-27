@@ -73,7 +73,7 @@ pub fn set_enabled(
     let Some(recovery) = recovery.filter(|_| !enabled) else {
         return platform.set_login_enabled(enabled);
     };
-    let mut state = recovery.state.lock().unwrap();
+    let mut state = recovery.state.lock().unwrap_or_else(|e| e.into_inner());
     let before = state.clone();
     state.finish().map_err(|e| e.to_string())?;
     platform.expect_exit(true);
@@ -90,7 +90,14 @@ impl Recovery {
     fn open(data: &Path, now: u64) -> io::Result<Option<Self>> {
         let path = data.join("recovery.json");
         let mut state: State = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(state) => state,
+                Err(e) => {
+                    eprintln!("Recovery: ignoring corrupt recovery.json ({e})");
+                    let _ = fs::remove_file(&path);
+                    State::default()
+                }
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
             Err(e) => return Err(e),
         };
@@ -143,7 +150,7 @@ impl Recovery {
             .name("bip startup".into())
             .spawn(move || {
                 thread::sleep(STARTUP);
-                let mut state = state.lock().unwrap();
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.running
                     && let Err(e) = state.settled()
                 {
@@ -159,7 +166,7 @@ impl Recovery {
     pub fn quit(&self, platform: &impl Login) -> Result<(), String> {
         self.state
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .finish()
             .map_err(|e| e.to_string())?;
         platform.expect_exit(true);
@@ -201,6 +208,15 @@ mod tests {
         let dir = tempdir().unwrap();
         assert!(matches!(start(&Native, dir.path()), Ok(Startup::Run(None))));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn corrupt_recovery_json_recovers_fresh_state() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("recovery.json"), b"{not valid json").unwrap();
+        let recovered = Recovery::open(dir.path(), 100).unwrap().unwrap();
+        assert!(!recovered.extensions_off);
+        assert!(recovered.last_error.is_none());
     }
 
     #[test]

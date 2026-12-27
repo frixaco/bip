@@ -19,7 +19,7 @@ use std::{
 type Disclaim = unsafe extern "C" fn(*mut libc::posix_spawnattr_t, i32) -> i32;
 type AddChdir = unsafe extern "C" fn(*mut libc::posix_spawn_file_actions_t, *const c_char) -> i32;
 
-pub(super) fn disclaim() -> Option<Disclaim> {
+pub(crate) fn disclaim() -> Option<Disclaim> {
     // SAFETY: the private libSystem function takes the address of the spawn
     // attribute handle, like posix_spawnattr_setflags. Never call a null symbol.
     unsafe {
@@ -153,9 +153,10 @@ fn spawn(script: &Script<'_>, stdout: i32, stderr: i32) -> io::Result<Child> {
             checked(libc::posix_spawn_file_actions_adddup2(
                 &mut files, stderr, 2,
             ))?;
-            if let Some(ref dir) = cwd_cstr
-                && let Some(chdir) = add_chdir()
-            {
+            if let Some(ref dir) = cwd_cstr {
+                let chdir = add_chdir().ok_or_else(|| {
+                    io::Error::other("Cannot set working directory for script")
+                })?;
                 checked(chdir(&mut files, dir.as_ptr()))?;
             }
             checked(libc::posix_spawn(
@@ -218,31 +219,43 @@ fn pipe() -> io::Result<(PipeReader, io::PipeWriter)> {
     Ok((read, write))
 }
 
-fn drain(
+fn drain_counted(
     reader: &mut PipeReader,
     tail: &mut VecDeque<u8>,
     limit: usize,
     output: &mut dyn FnMut(&[u8]),
-) -> io::Result<bool> {
+) -> io::Result<(bool, usize)> {
     let mut buf = [0; 8192];
     match reader.read(&mut buf) {
         Ok(n) if n > 0 => {
             output(&buf[..n]);
             tail.extend(&buf[..n]);
-            tail.drain(..tail.len().saturating_sub(limit));
-            Ok(true)
+            let dropped = tail.len().saturating_sub(limit);
+            if dropped > 0 {
+                tail.drain(..dropped);
+            }
+            Ok((true, dropped))
         }
-        Ok(_) => Ok(false),
+        Ok(_) => Ok((false, 0)),
         Err(e)
             if matches!(
                 e.kind(),
                 io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
             ) =>
         {
-            Ok(false)
+            Ok((false, 0))
         }
         Err(e) => Err(e),
     }
+}
+
+fn drain(
+    reader: &mut PipeReader,
+    tail: &mut VecDeque<u8>,
+    limit: usize,
+    output: &mut dyn FnMut(&[u8]),
+) -> io::Result<bool> {
+    Ok(drain_counted(reader, tail, limit, output)?.0)
 }
 
 pub(super) fn run(script: Script<'_>, output: &mut dyn FnMut(&[u8])) -> io::Result<String> {
@@ -391,19 +404,35 @@ pub(super) fn exec(spec: ExecSpec<'_>) -> io::Result<ExecOutput> {
     let (mut text, mut errors) = (VecDeque::new(), VecDeque::new());
     let start = Instant::now();
     let mut matched_early = false;
+    let mut scanned = 0usize;
     let status = loop {
-        let got = drain(&mut stdout, &mut text, LIMIT, &mut |_| {})?
-            | drain(&mut stderr, &mut errors, LIMIT, &mut |_| {})?;
-        if let Some(needle) = spec.until_stdout
+        let (got_out, dropped_out) = drain_counted(&mut stdout, &mut text, LIMIT, &mut |_| {})?;
+        scanned = scanned.saturating_sub(dropped_out);
+        let got_err = drain(&mut stderr, &mut errors, LIMIT, &mut |_| {})?;
+        let got = got_out | got_err;
+        if got_out
+            && let Some(needle) = spec.until_stdout
             && !needle.is_empty()
         {
             let slice = text.make_contiguous();
             if let Some(last_nl) = slice.iter().rposition(|&b| b == b'\n')
-                && String::from_utf8_lossy(&slice[..=last_nl]).contains(needle)
+                && last_nl + 1 > scanned
             {
-                matched_early = true;
-                drop(stdin_done_tx);
-                break None;
+                let scan_start = scanned.saturating_sub(needle.len().saturating_sub(1));
+                let window = &slice[scan_start..=last_nl];
+                let found = if needle.contains('\u{FFFD}') {
+                    String::from_utf8_lossy(window).contains(needle)
+                } else {
+                    window
+                        .windows(needle.len())
+                        .any(|w| w == needle.as_bytes())
+                };
+                scanned = last_nl + 1;
+                if found {
+                    matched_early = true;
+                    drop(stdin_done_tx);
+                    break None;
+                }
             }
         }
         if let Some(status) = child.wait(libc::WNOHANG)? {
@@ -441,4 +470,105 @@ pub(super) fn exec(spec: ExecSpec<'_>) -> io::Result<ExecOutput> {
         stdout: String::from_utf8_lossy(text.make_contiguous()).into_owned(),
         stderr: String::from_utf8_lossy(errors.make_contiguous()).into_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn resolve_program_validates_name_and_searches_absolute_path_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("demo-tool");
+        fs::write(&tool, b"#!/bin/sh\necho hi\n").unwrap();
+        let vars = BTreeMap::from([(
+            OsString::from("PATH"),
+            OsString::from(format!("relative/bin:{}", dir.path().display())),
+        )]);
+        // Non-executable file is skipped.
+        assert!(resolve_program("demo-tool", &vars).is_err());
+
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(resolve_program("demo-tool", &vars).unwrap(), tool);
+
+        for bad in ["", "a/b", "/bin/sh", "bad\0name"] {
+            assert_eq!(
+                resolve_program(bad, &vars).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(
+            resolve_program("definitely-missing-bip-tool", &vars)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn env_cstrings_formats_entries_and_rejects_embedded_nul() {
+        let vars = BTreeMap::from([
+            (OsString::from("ALPHA"), OsString::from("1")),
+            (OsString::from("BETA"), OsString::from("two=2")),
+        ]);
+        let entries = env_cstrings(&vars).unwrap();
+        assert_eq!(
+            entries,
+            vec![CString::new("ALPHA=1").unwrap(), CString::new("BETA=two=2").unwrap()]
+        );
+
+        let bad = BTreeMap::from([(OsString::from("BAD"), OsString::from("a\0b"))]);
+        assert!(env_cstrings(&bad).is_err());
+    }
+
+    #[test]
+    fn exec_supports_stdin_until_stdout_and_timeout() {
+        let echoed = exec(ExecSpec {
+            program: "cat",
+            args: &[],
+            env: &serde_json::Value::Null,
+            stdin: Some(b"hello from bip\n"),
+            until_stdout: None,
+            inherit_permissions: false,
+            timeout: Duration::from_secs(3),
+        })
+        .unwrap();
+        assert_eq!(echoed.status, 0);
+        assert_eq!(echoed.stdout, "hello from bip\n");
+
+        // until_stdout stops early as soon as a complete line contains the needle.
+        let started = Instant::now();
+        let early = exec(ExecSpec {
+            program: "sh",
+            args: &[
+                "-c".into(),
+                "printf 'boot\\nrea'; printf 'dy-token\\n'; sleep 5".into(),
+            ],
+            env: &serde_json::Value::Null,
+            stdin: None,
+            until_stdout: Some("ready-token"),
+            inherit_permissions: false,
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap();
+        assert_eq!(early.status, 0);
+        assert!(early.stdout.contains("ready-token\n"));
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        // Timeout kills the child process group promptly.
+        let started = Instant::now();
+        let timed_out = exec(ExecSpec {
+            program: "sh",
+            args: &["-c".into(), "sleep 5".into()],
+            env: &serde_json::Value::Null,
+            stdin: None,
+            until_stdout: None,
+            inherit_permissions: false,
+            timeout: Duration::from_millis(120),
+        })
+        .unwrap_err();
+        assert_eq!(timed_out.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 }

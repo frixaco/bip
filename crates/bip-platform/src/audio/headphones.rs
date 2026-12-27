@@ -89,23 +89,23 @@ fn endpoint(id: u32) -> Result<Endpoint, String> {
         return Ok(Endpoint::Other);
     };
     // A Bluetooth transport or a device name alone does not identify headphones.
-    match &global(b"term").read::<u32>(*stream)?.to_be_bytes() {
+    // SAFETY: CoreAudio terminal/transport/mute/volume selectors return UInt32 / Float32.
+    match &unsafe { global(b"term").read::<u32>(*stream) }?.to_be_bytes() {
         b"hdph" => Ok(Endpoint::Headphones),
-        b"spkr" if global(b"tran").read::<u32>(id)?.to_be_bytes() == *b"bltn" => {
+        b"spkr" if unsafe { global(b"tran").read::<u32>(id) }?.to_be_bytes() == *b"bltn" => {
             let uid = global(b"uid ")
                 .string(id)
                 .filter(|s| !s.is_empty())
                 .ok_or("Unknown speaker identity")?;
-            let volume = output(b"vmvc")
-                .read::<f32>(id)
-                .or_else(|_| output(b"volm").read::<f32>(id))?;
+            let volume = unsafe { output(b"vmvc").read::<f32>(id) }
+                .or_else(|_| unsafe { output(b"volm").read::<f32>(id) })?;
             if !(0.0..=1.0).contains(&volume) || !MUTE.writable(id) {
                 return Err("Cannot safely mute this output".into());
             }
             Ok(Endpoint::Speakers(Speakers {
                 uid,
                 volume,
-                muted: MUTE.read::<u32>(id)? != 0,
+                muted: unsafe { MUTE.read::<u32>(id) }? != 0,
             }))
         }
         _ => Ok(Endpoint::Other),
@@ -139,7 +139,8 @@ impl HeadphoneAudio for Mac {
     }
 
     fn endpoint(&self) -> Result<Endpoint, String> {
-        let id = DEFAULT.read::<u32>(SYSTEM)?;
+        // SAFETY: kAudioHardwarePropertyDefaultOutputDevice returns AudioDeviceID (u32).
+        let id = unsafe { DEFAULT.read::<u32>(SYSTEM) }?;
         let result = endpoint(id)?;
         current(id)?;
         Ok(result)
@@ -147,7 +148,8 @@ impl HeadphoneAudio for Mac {
 
     fn set_speaker_mute(&self, expected: &Speakers, mute: bool) -> Result<(), String> {
         uncontested()?;
-        let id = DEFAULT.read::<u32>(SYSTEM)?;
+        // SAFETY: kAudioHardwarePropertyDefaultOutputDevice returns AudioDeviceID (u32).
+        let id = unsafe { DEFAULT.read::<u32>(SYSTEM) }?;
         if !matches!(endpoint(id)?, Endpoint::Speakers(s) if s == *expected) {
             return Err("Speaker output or level changed".into());
         }
@@ -180,7 +182,8 @@ impl HeadphoneAudio for Mac {
             return Err("Cannot confirm that audio stopped".into());
         }
         for client in clients {
-            if global(b"piro").read::<u32>(client)? != 0 {
+            // SAFETY: kAudioProcessPropertyIsRunningOutput returns UInt32.
+            if unsafe { global(b"piro").read::<u32>(client) }? != 0 {
                 return Err("Audio is still active".into());
             }
         }

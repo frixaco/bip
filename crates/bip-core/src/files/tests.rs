@@ -54,7 +54,7 @@ fn home_requires_an_explicit_opt_in_and_configuration_never_walks() {
     }
     let source = configured("[files]\nroots=['~']").unwrap().unwrap();
     assert_eq!(source.roots, [std::env::home_dir().unwrap()]);
-    assert!(source.index.get().is_none());
+    assert!(source.index.lock().unwrap().is_none());
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn returns_ranked_absolute_paths_and_honors_the_limit() {
     }
     let files = source(dir.path(), &[&root], "hidden=true\nenter='open'");
     assert!(files.search(" ca ").unwrap().is_empty());
-    assert!(files.index.get().is_none());
+    assert!(files.index.lock().unwrap().is_none());
     assert_eq!(targets(files.search("quartz").unwrap()), expected);
     assert_eq!(targets(files.search("quartz.md").unwrap()), expected);
     assert_eq!(

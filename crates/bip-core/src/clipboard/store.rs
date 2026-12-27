@@ -2,11 +2,10 @@ use super::{
     Entry,
     format::{describe, image_ext, plain, text_item, text_kind},
 };
-use bip_platform::pasteboard::Item;
-use rusqlite::{Connection, OptionalExtension, params};
+use bip_platform::{crypto::Sha256, pasteboard::Item};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use std::{
     fs,
-    hash::{DefaultHasher, Hash, Hasher},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
@@ -19,9 +18,33 @@ pub(super) struct Store {
 }
 
 fn fingerprint(items: &[Item]) -> i64 {
-    let mut hash = DefaultHasher::new();
-    items.hash(&mut hash);
-    hash.finish() as i64
+    let mut hasher = Sha256::new();
+    hasher.update(&(items.len() as u64).to_le_bytes());
+    for item in items {
+        hasher.update(&(item.len() as u64).to_le_bytes());
+        for (ty, bytes) in item {
+            hasher.update(&(ty.len() as u64).to_le_bytes());
+            hasher.update(ty.as_bytes());
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+    }
+    let digest = hasher.finalize();
+    i64::from_le_bytes(digest[..8].try_into().unwrap())
+}
+
+fn is_corrupt_sqlite(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+pub(super) fn populate_missing(entries: &mut [Entry]) {
+    for entry in entries {
+        entry.missing = entry.files.iter().any(|path| !path.exists())
+            || entry.image.as_ref().is_some_and(|p| !p.exists());
+    }
 }
 
 impl Store {
@@ -30,7 +53,26 @@ impl Store {
         let images = root.join("images");
         crate::store::create_private_dir(&images)?;
         let path = root.join("history.sqlite3");
-        crate::store::open_private_append(&path)?;
+        match Self::open_db(&path, &images) {
+            Ok(store) => Ok(store),
+            Err(err)
+                if err
+                    .downcast_ref::<rusqlite::Error>()
+                    .is_some_and(is_corrupt_sqlite) =>
+            {
+                eprintln!("Clipboard: quarantining corrupt history.sqlite3 ({err})");
+                let backup = root.join("history.sqlite3.corrupt");
+                let _ = fs::rename(&path, &backup);
+                let _ = fs::remove_file(root.join("history.sqlite3-wal"));
+                let _ = fs::remove_file(root.join("history.sqlite3-shm"));
+                Self::open_db(&path, &images)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn open_db(path: &Path, images: &Path) -> Result<Self> {
+        crate::store::open_private_append(path)?;
         let mut db = Connection::open(path)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -109,17 +151,25 @@ impl Store {
             tx.commit()?;
         }
         // A crash between SQLite commit/rollback and file cleanup can leave orphan images.
-        for dir in fs::read_dir(&images)? {
-            let dir = dir?;
-            if let Ok(id) = dir.file_name().to_string_lossy().parse::<i64>()
+        for entry in fs::read_dir(images)? {
+            let entry = entry?;
+            let path = entry.path();
+            if let Ok(id) = entry.file_name().to_string_lossy().parse::<i64>()
                 && !db
                     .prepare_cached("SELECT 1 FROM entries WHERE id=?")?
                     .exists([id])?
             {
-                fs::remove_dir_all(dir.path())?;
+                if path.is_dir() {
+                    fs::remove_dir_all(&path)?;
+                } else {
+                    fs::remove_file(&path)?;
+                }
             }
         }
-        Ok(Self { db, images })
+        Ok(Self {
+            db,
+            images: images.to_path_buf(),
+        })
     }
 
     pub fn consented(&self) -> Result<bool> {
@@ -389,7 +439,14 @@ impl Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn search(&self, query: &str, kind: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
+        let mut entries = self.search_raw(query, kind, limit)?;
+        populate_missing(&mut entries);
+        Ok(entries)
+    }
+
+    pub fn search_raw(&self, query: &str, kind: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
         let query = query.trim().to_lowercase();
         // Use a quoted literal phrase, not an FTS expression supplied by the user.
         let (condition, needle) = if query.is_empty() {
@@ -425,8 +482,7 @@ impl Store {
                 id,
                 kind: row.get(1)?,
                 preview: row.get(2)?,
-                missing: files.iter().any(|path| !path.exists())
-                    || image.as_ref().is_some_and(|p| !p.exists()),
+                missing: false,
                 files,
                 image,
                 copied_at: row.get(5)?,
@@ -561,5 +617,28 @@ fn short_and_trigram_search_cover_the_entire_history_and_treat_queries_literally
         );
     }
     assert!(store.search("z", Some("email"), 1)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn handles_stray_file_in_images_and_corrupt_history_db() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let images = dir.path().join("clipboard/images");
+    fs::create_dir_all(&images)?;
+    // A stray regular file with a numeric name must not break Store::open with ENOTDIR.
+    fs::write(images.join("999"), b"stray")?;
+    // Corrupt sqlite DB must be quarantined and recreated cleanly.
+    fs::write(dir.path().join("clipboard/history.sqlite3"), b"not a sqlite db")?;
+
+    let mut store = Store::open(dir.path())?;
+    assert!(!images.join("999").exists());
+    assert!(dir.path().join("clipboard/history.sqlite3.corrupt").exists());
+    let item = vec![("public.utf8-plain-text".into(), b"hello".to_vec())];
+    assert_eq!(
+        fingerprint(std::slice::from_ref(&item)),
+        fingerprint(std::slice::from_ref(&item))
+    );
+    store.capture(&[item], 100)?;
+    assert_eq!(store.search("hello", None, 10)?.len(), 1);
     Ok(())
 }

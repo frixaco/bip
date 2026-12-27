@@ -35,19 +35,25 @@ function readSurface(): SurfaceInfo {
       obj.size === "compact" || obj.size === "half" || obj.size === "full"
         ? obj.size
         : "full";
-    return { kind, size };
+    return Object.freeze({ kind, size });
   }
-  return { kind: "view", size: "full" };
+  return Object.freeze({ kind: "view", size: "full" });
 }
 
 const surface: SurfaceInfo = readSurface();
+
+function asRecord(value: unknown): Record<string, HostValue> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, HostValue>)
+    : {};
+}
 
 // This module is a chunk in the extension's VM. The host owns the namespace:
 // callers never send an extension id, path, or another engine's channel.
 const values = signal<Record<string, HostValue>>({});
 const settingsValues = signal<Record<string, HostValue>>({});
-host.on<Record<string, HostValue>>("bip.state", next => values.set(next));
-host.on<Record<string, HostValue>>("bip.settings", next => settingsValues.set(next));
+host.on<Record<string, HostValue>>("bip.state", next => values.set(asRecord(next)));
+host.on<Record<string, HostValue>>("bip.settings", next => settingsValues.set(asRecord(next)));
 host.post("bip.subscribe");
 
 /** A shared JSON-serializable value (up to 64 KiB), retained for this extension until Bip quits. */
@@ -68,7 +74,9 @@ async function getSetting<T extends HostValue = HostValue>(
   fallback?: T,
 ): Promise<T | undefined> {
   const res = await host.call<{ value: T } | null>("bip.settings.get", { key });
-  return res ? res.value : fallback;
+  return res && typeof res === "object" && Object.prototype.hasOwnProperty.call(res, "value")
+    ? res.value
+    : fallback;
 }
 
 /** A regular application, identified by its bundle id. */
@@ -171,8 +179,14 @@ export type AudioSnapshot = {
   apps: AudioApp[];
 };
 
-export type RingTone = "foreground" | "primary" | "muted" | "on-blackout";
-export type RingTrackTone = "divider" | "island-border";
+export type RingTone =
+  | "foreground"
+  | "primary"
+  | "muted"
+  | "secondary"
+  | "destructive"
+  | "on-blackout";
+export type RingTrackTone = "divider" | "muted" | "border" | "island-border" | "secondary";
 
 export type RingProps = {
   percent: number;
@@ -191,6 +205,10 @@ function resolveRingTone(tone: RingTone): string {
       return token("primary");
     case "muted":
       return token("muted-foreground");
+    case "secondary":
+      return token("secondary-foreground");
+    case "destructive":
+      return token("destructive");
     case "on-blackout":
       return token("on-blackout");
     default:
@@ -200,8 +218,14 @@ function resolveRingTone(tone: RingTone): string {
 
 function resolveRingTrackTone(tone: RingTrackTone): string {
   switch (tone) {
+    case "muted":
+      return token("muted");
+    case "border":
+      return token("border");
     case "island-border":
       return token("island-border");
+    case "secondary":
+      return token("secondary");
     default:
       return token("divider");
   }
@@ -213,6 +237,10 @@ function ringLabelClass(tone: RingTone): string {
       return "text-primary";
     case "muted":
       return "text-muted-foreground";
+    case "secondary":
+      return "text-secondary-foreground";
+    case "destructive":
+      return "text-destructive";
     case "on-blackout":
       return "text-on-blackout";
     default:
@@ -225,11 +253,13 @@ export function Ring(p: RingProps) {
   const dimension = () => Math.max(0, Number.isFinite(p.size) ? p.size! : 36);
   const stroke = () => (Number.isFinite(p.strokeWidth) && p.strokeWidth! > 0 ? p.strokeWidth! : 3);
   const clamped = () => Math.max(0, Math.min(100, Number.isFinite(p.percent) ? p.percent : 0));
+  const tone = () => p.tone ?? "foreground";
+  const trackTone = () => p.trackTone ?? "divider";
 
   return (
     <View
       testID={p.testID}
-      accessibilityLabel={p.accessibilityLabel ?? p.label ?? `${Math.floor(clamped())}% remaining`}
+      accessibilityLabel={p.accessibilityLabel ?? p.label ?? `${Math.round(clamped())}% remaining`}
       class="items-center justify-center"
       style={{ width: dimension(), height: dimension() }}
     >
@@ -249,7 +279,7 @@ export function Ring(p: RingProps) {
           cx.lineCap = "round";
 
           cx.beginPath();
-          cx.strokeStyle = resolveRingTrackTone(p.trackTone ?? "divider");
+          cx.strokeStyle = resolveRingTrackTone(trackTone());
           cx.arc(centerX, centerY, radius, 0, Math.PI * 2);
           cx.stroke();
 
@@ -257,7 +287,7 @@ export function Ring(p: RingProps) {
             const start = -Math.PI / 2;
             const end = start + (pct / 100) * Math.PI * 2;
             cx.beginPath();
-            cx.strokeStyle = resolveRingTone(p.tone ?? "foreground");
+            cx.strokeStyle = resolveRingTone(tone());
             cx.arc(centerX, centerY, radius, start, end);
             cx.stroke();
           }
@@ -267,7 +297,7 @@ export function Ring(p: RingProps) {
       <If when={p.label}>
         {text => (
           <View class="absolute inset-0 items-center justify-center">
-            <Text class={`text-[10px] font-medium tabular-nums ${ringLabelClass(p.tone ?? "foreground")}`}>
+            <Text class={`text-[10px] font-medium tabular-nums ${ringLabelClass(tone())}`}>
               {text()}
             </Text>
           </View>
@@ -303,7 +333,10 @@ export const ui = {
 } as const;
 
 function handle(run: (query: string) => unknown) {
-  return host.on<{ seq: number; query: string }>("bip.invoke", async ({ seq, query }) => {
+  return host.on<{ seq: number; query: string }>("bip.invoke", async payload => {
+    if (!payload || typeof payload !== "object" || typeof payload.seq !== "number") return;
+    const { seq } = payload;
+    const query = typeof payload.query === "string" ? payload.query : "";
     try {
       const result = await run(query);
       host.post("bip.answer", { seq, result: result ?? null });
@@ -322,7 +355,7 @@ export const bip = {
     get: getSetting,
     list: () => host.call<Record<string, HostValue>>("bip.settings.list"),
     onChange: (cb: (settings: Record<string, HostValue>) => void) =>
-      host.on<Record<string, HostValue>>("bip.settings", cb),
+      host.on<Record<string, HostValue>>("bip.settings", next => cb(asRecord(next))),
     values: () => settingsValues(),
   },
   /** Open an external http(s) URL in the user's default browser. */
@@ -360,9 +393,17 @@ export const bip = {
     close: () => host.call<void>("bip.launcher.close"),
     pushView: (command: string) => host.call<void>("bip.launcher.push_view", { command }),
     setCardActions: (actions: CardAction[]) =>
-      host.call<void>("bip.launcher.set_card_actions", { actions }),
+      host.call<void>("bip.launcher.set_card_actions", {
+        actions: actions.map(action => ({
+          id: action.id,
+          label: action.label,
+          ...(action.shortcut !== undefined ? { shortcut: action.shortcut } : {}),
+        })),
+      }),
     onCardAction: (handler: (id: string) => void) =>
-      host.on<{ id: string }>("bip.card_action", ev => handler(ev.id)),
+      host.on<{ id: string }>("bip.card_action", ev => {
+        if (ev && typeof ev.id === "string") handler(ev.id);
+      }),
   },
   /** Read-only summary of configured global hotkeys. */
   hotkeys: {
@@ -372,7 +413,10 @@ export const bip = {
   audio: {
     snapshot: () => host.call<AudioSnapshot>("bip.audio.snapshot"),
     setAppVolume: (id: string, percent: number) =>
-      host.call<AudioSnapshot>("bip.audio.set_app_volume", { id, percent }),
+      host.call<AudioSnapshot>("bip.audio.set_app_volume", {
+        id,
+        percent: Number.isFinite(percent) ? Math.round(percent) : percent,
+      }),
     setAppMuted: (id: string, muted: boolean) =>
       host.call<AudioSnapshot>("bip.audio.set_app_muted", { id, muted }),
   },
@@ -415,7 +459,14 @@ export const bip = {
   },
   island: {
     /** Push the same id again to update its title and progress. */
-    push: (activity: Activity) => host.call<void>("bip.island.push", activity),
+    push: (activity: Activity) =>
+      host.call<void>("bip.island.push", {
+        id: activity.id,
+        title: activity.title,
+        ...(activity.progress !== undefined ? { progress: activity.progress } : {}),
+        ...(activity.when !== undefined ? { when: activity.when } : {}),
+        ...(activity.sound !== undefined ? { sound: activity.sound } : {}),
+      }),
     /** Remove immediately, or show a result title for five seconds. */
     end: (id: string, title?: string, sound?: IslandSound) =>
       host.call<void>("bip.island.end", {

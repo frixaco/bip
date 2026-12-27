@@ -59,6 +59,28 @@ private struct PreviewSlot {
     let placeholder: NSImageView
 }
 
+private struct RenderedTile {
+    let view: NSView
+    let iconLabel: NSTextField?
+}
+
+private struct RenderedLayout {
+    let appPids: [pid_t]
+    let windowIds: [UInt32]
+    let pictures: Bool
+    let darkAppearance: Bool
+    let reduceTransparency: Bool
+    let hasSubStrip: Bool
+    let palette: SwitcherPalette
+    let tiles: [RenderedTile]
+    let row: NSView
+    let viewportWidth: CGFloat
+    let rowWidth: CGFloat
+    let tileStep: CGFloat
+    let tileWidth: CGFloat
+    var selected: Int
+}
+
 /// Zero-chrome Liquid Glass floating App Switcher tray (V5 Clean Pass / Decision 9).
 final class SwitcherPanel {
     private static let trayCornerRadius: CGFloat = 22
@@ -74,6 +96,7 @@ final class SwitcherPanel {
     private var renderGeneration: UInt64 = 0
     private var activeScreen: NSScreen?
     private var previewCache: [UInt32: NSImage] = [:]
+    private var rendered: RenderedLayout?
 
     init() {
         panel.level = .statusBar
@@ -96,6 +119,7 @@ final class SwitcherPanel {
         capture?.cancel()
         capture = nil
         activeScreen = nil
+        rendered = nil
         previewCache.removeAll()
         panel.orderOut(nil)
         panel.contentView = nil
@@ -125,10 +149,56 @@ final class SwitcherPanel {
               let screen = screenForSession()
         else { return hide() }
 
+        let darkAppearance = panel.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let appPids = apps.map(\.processIdentifier)
+        let windowIds = windows.map(\.id)
+
+        var byPid: [pid_t: [BipWindow]] = [:]
+        for window in windows {
+            byPid[window.pid, default: []].append(window)
+        }
+        let selectedWindows = byPid[apps[selected].processIdentifier] ?? []
+        let showSubStrip = pictures && selectedWindows.count > 1
+
+        // Fast path: when only selection moves and the tray structure is unchanged,
+        // update tile focus styling and scroll offset in place without rebuilding AppKit views
+        // or cancelling in-flight thumbnail captures.
+        if var layout = rendered,
+           panel.isVisible,
+           layout.pictures == pictures,
+           layout.darkAppearance == darkAppearance,
+           layout.reduceTransparency == reduceTransparency,
+           !layout.hasSubStrip,
+           !showSubStrip,
+           layout.appPids == appPids,
+           layout.windowIds == windowIds,
+           layout.tiles.indices.contains(selected)
+        {
+            if layout.selected != selected {
+                if layout.tiles.indices.contains(layout.selected) {
+                    let prev = layout.tiles[layout.selected]
+                    styleTile(prev.view, selected: false, palette: layout.palette, opaqueUnselected: pictures)
+                    prev.iconLabel?.font = .systemFont(ofSize: 11.5, weight: .medium)
+                }
+                let next = layout.tiles[selected]
+                styleTile(next.view, selected: true, palette: layout.palette, opaqueUnselected: pictures)
+                next.iconLabel?.font = .systemFont(ofSize: 11.5, weight: .semibold)
+                let center = CGFloat(selected) * layout.tileStep + layout.tileWidth / 2
+                let maxScroll = max(0, layout.rowWidth - layout.viewportWidth)
+                layout.row.scroll(NSPoint(x: min(maxScroll, max(0, center - layout.viewportWidth / 2)), y: 0))
+                layout.selected = selected
+                rendered = layout
+            }
+            panel.orderFrontRegardless()
+            return
+        }
+
         renderGeneration &+= 1
         let generation = renderGeneration
         capture?.cancel()
         capture = nil
+        rendered = nil
 
         let palette = SwitcherPalette.current(for: panel.effectiveAppearance)
         let visible = screen.visibleFrame
@@ -136,15 +206,15 @@ final class SwitcherPanel {
         let innerMaxWidth = max(1, maxTrayWidth - Self.trayPadding * 2)
         let backingScale = max(1, screen.backingScaleFactor)
 
-        var byPid: [pid_t: [BipWindow]] = [:]
-        for window in windows {
-            byPid[window.pid, default: []].append(window)
-        }
-        let selectedWindows = byPid[apps[selected].processIdentifier] ?? []
-
         let content: NSView
         let frameSize: NSSize
         var previewTargets: [PreviewSlot] = []
+        var renderedTiles: [RenderedTile] = []
+        var primaryRowView: NSView?
+        var primaryViewportWidth: CGFloat = 0
+        var primaryRowTotalWidth: CGFloat = 0
+        var primaryTileStep: CGFloat = 0
+        var primaryTileWidth: CGFloat = 0
 
         if pictures {
             let tileWidth: CGFloat = 192
@@ -153,7 +223,6 @@ final class SwitcherPanel {
             let tileStep = tileWidth + tileGap
             let primaryRowWidth = CGFloat(apps.count) * tileStep - tileGap
 
-            let showSubStrip = selectedWindows.count > 1
             let subWidth: CGFloat = 156
             let subHeight: CGFloat = 112
             let subGap: CGFloat = 8
@@ -181,6 +250,11 @@ final class SwitcherPanel {
                 maxViewport: innerWidth,
                 center: CGFloat(selected) * tileStep + tileWidth / 2
             )
+            primaryRowView = primaryRow
+            primaryViewportWidth = min(primaryRowWidth, innerWidth)
+            primaryRowTotalWidth = primaryRowWidth
+            primaryTileStep = tileStep
+            primaryTileWidth = tileWidth
 
             // Prioritize selected app's preview target first so it renders immediately.
             var selectedTargets: [PreviewSlot] = []
@@ -254,6 +328,7 @@ final class SwitcherPanel {
                 let accessibleTitle = hasDistinctTitle ? "\(appName) — \(windowTitle)" : appName
                 button(on: tile, label: accessibleTitle) { pickApp(index) }
                 primaryRow.addSubview(tile)
+                renderedTiles.append(RenderedTile(view: tile, iconLabel: nil))
             }
 
             if showSubStrip {
@@ -339,6 +414,11 @@ final class SwitcherPanel {
                 maxViewport: innerWidth,
                 center: CGFloat(selected) * tileStep + tileWidth / 2
             )
+            primaryRowView = iconsRow
+            primaryViewportWidth = min(iconsWidth, innerWidth)
+            primaryRowTotalWidth = iconsWidth
+            primaryTileStep = tileStep
+            primaryTileWidth = tileWidth
 
             for (index, running) in apps.enumerated() {
                 let appName = running.localizedName ?? running.bundleIdentifier ?? "Application"
@@ -351,16 +431,18 @@ final class SwitcherPanel {
                 icon.image = running.icon ?? NSImage(named: NSImage.applicationIconName)
                 tile.addSubview(icon)
 
-                tile.addSubview(label(
+                let titleLabel = label(
                     appName,
                     frame: NSRect(x: 6, y: 10, width: tileWidth - 12, height: 16),
                     font: .systemFont(ofSize: 11.5, weight: index == selected ? .semibold : .medium),
                     color: palette.foreground,
                     alignment: .center
-                ))
+                )
+                tile.addSubview(titleLabel)
 
                 button(on: tile, label: appName) { pickApp(index) }
                 iconsRow.addSubview(tile)
+                renderedTiles.append(RenderedTile(view: tile, iconLabel: titleLabel))
             }
         }
 
@@ -387,6 +469,25 @@ final class SwitcherPanel {
         panel.contentView = surface
         panel.invalidateShadow()
         panel.orderFrontRegardless()
+
+        if let row = primaryRowView {
+            rendered = RenderedLayout(
+                appPids: appPids,
+                windowIds: windowIds,
+                pictures: pictures,
+                darkAppearance: darkAppearance,
+                reduceTransparency: reduceTransparency,
+                hasSubStrip: showSubStrip,
+                palette: palette,
+                tiles: renderedTiles,
+                row: row,
+                viewportWidth: primaryViewportWidth,
+                rowWidth: primaryRowTotalWidth,
+                tileStep: primaryTileStep,
+                tileWidth: primaryTileWidth,
+                selected: selected
+            )
+        }
 
         if !previewTargets.isEmpty {
             capture = Task { @MainActor [weak self] in
@@ -497,8 +598,10 @@ final class SwitcherPanel {
             grouped[slot.window.id, default: []].append(slot)
         }
 
+        // Prepare capture jobs upfront, then capture uncached thumbnails concurrently.
+        var jobs: [(id: UInt32, filter: SCContentFilter, config: SCStreamConfiguration)] = []
+        jobs.reserveCapacity(orderedIDs.count)
         for id in orderedIDs {
-            guard !Task.isCancelled, renderGeneration == generation, panel.isVisible else { return }
             guard let targets = grouped[id], let primary = targets.first else { continue }
             guard let source = sources.windows.first(where: {
                 $0.windowID == primary.window.id && $0.owningApplication?.processID == primary.window.pid
@@ -514,23 +617,36 @@ final class SwitcherPanel {
             config.height = max(1, Int((source.frame.height * scale).rounded()))
             config.ignoreShadowsSingleWindow = true
             config.showsCursor = false
+            jobs.append((id: id, filter: filter, config: config))
+        }
 
-            guard let cgImage = try? await SCScreenshotManager.captureImage(
-                contentFilter: filter, configuration: config) else { continue }
-            // ScreenCaptureKit may finish after another Tab, session switch, or dismissal.
-            guard !Task.isCancelled, renderGeneration == generation, panel.isVisible else { return }
-
-            let image = NSImage(
-                cgImage: cgImage,
-                size: NSSize(
-                    width: CGFloat(cgImage.width) / backingScale,
-                    height: CGFloat(cgImage.height) / backingScale
+        await withTaskGroup(of: (UInt32, CGImage?).self) { group in
+            for job in jobs {
+                group.addTask {
+                    guard !Task.isCancelled else { return (job.id, nil) }
+                    let cgImage = try? await SCScreenshotManager.captureImage(
+                        contentFilter: job.filter, configuration: job.config)
+                    return (job.id, cgImage)
+                }
+            }
+            for await (id, cgImage) in group {
+                guard !Task.isCancelled, renderGeneration == generation, panel.isVisible else {
+                    group.cancelAll()
+                    return
+                }
+                guard let cgImage, let targets = grouped[id] else { continue }
+                let image = NSImage(
+                    cgImage: cgImage,
+                    size: NSSize(
+                        width: CGFloat(cgImage.width) / backingScale,
+                        height: CGFloat(cgImage.height) / backingScale
+                    )
                 )
-            )
-            previewCache[id] = image
-            for slot in targets {
-                slot.imageView.image = image
-                slot.placeholder.isHidden = true
+                previewCache[id] = image
+                for slot in targets {
+                    slot.imageView.image = image
+                    slot.placeholder.isHidden = true
+                }
             }
         }
     }

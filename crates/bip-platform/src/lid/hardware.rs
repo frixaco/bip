@@ -182,31 +182,24 @@ fn policy() -> Option<(bool, bool)> {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    fn CGGetOnlineDisplayList(max: u32, ids: *mut u32, count: &mut u32) -> i32;
     fn CGDisplayIsBuiltin(id: u32) -> u32;
     fn CGDisplayIsAsleep(id: u32) -> u32;
 }
 
 fn displays() -> Result<(Option<u32>, bool), String> {
-    let mut ids = [0; 32];
-    let mut n = 0;
+    let ids = crate::macos::online_displays()?;
+    if ids.is_empty() {
+        return Err("Cannot identify online displays".into());
+    }
     let mut panel = None;
     let mut external = false;
     // SAFETY: only inspect returned online IDs. Never infer the built-in
     // display from the main display, or dim any external screen.
-    unsafe {
-        if CGGetOnlineDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut n) != 0
-            || n == 0
-            || n as usize >= ids.len()
-        {
-            return Err("Cannot identify online displays".into());
-        }
-        for &id in &ids[..n as usize] {
-            if CGDisplayIsBuiltin(id) == 0 {
-                external = true;
-            } else if panel.replace(id).is_some() {
-                return Err("Ambiguous built-in display".into());
-            }
+    for id in ids {
+        if unsafe { CGDisplayIsBuiltin(id) } == 0 {
+            external = true;
+        } else if panel.replace(id).is_some() {
+            return Err("Ambiguous built-in display".into());
         }
     }
     Ok((panel, external))
@@ -214,66 +207,55 @@ fn displays() -> Result<(Option<u32>, bool), String> {
 
 fn brightness(write: Option<f32>) -> Option<f32> {
     let id = displays().ok()?.0?;
+    let ds = crate::macos::display_services()?;
     // SAFETY: both SPI calls use a CGDirectDisplayID, Float32 and integer
-    // status. Keep the library open until the readback and never write when
-    // either symbol is unavailable.
+    // status. The DisplayServices framework handle is cached for the process lifetime.
     unsafe {
-        let path = c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
-        let lib = libc::dlopen(path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
-        if lib.is_null() {
+        if let Some(value) = write
+            && (ds.set)(id, value) != 0
+        {
             return None;
         }
-        let result = (|| {
-            let get = libc::dlsym(lib, c"DisplayServicesGetBrightness".as_ptr());
-            let set = libc::dlsym(lib, c"DisplayServicesSetBrightness".as_ptr());
-            if get.is_null() || set.is_null() {
-                return None;
-            }
-            let get: unsafe extern "C" fn(u32, *mut f32) -> i32 = std::mem::transmute(get);
-            let set: unsafe extern "C" fn(u32, f32) -> i32 = std::mem::transmute(set);
-            if let Some(value) = write
-                && set(id, value) != 0
-            {
-                return None;
-            }
-            let mut n = f32::NAN;
-            (get(id, &mut n) == 0 && (0.0..=1.0).contains(&n)).then_some(n)
-        })();
-        libc::dlclose(lib);
-        result
+        let mut n = f32::NAN;
+        ((ds.get)(id, &mut n) == 0 && (0.0..=1.0).contains(&n)).then_some(n)
     }
 }
 
-#[test]
-fn require_an_unambiguous_sleep_readback() {
-    assert_eq!(
-        disabled("Currently in use:\n SleepDisabled  0\n"),
-        Ok(false)
-    );
-    assert_eq!(disabled("SleepDisabled\t1"), Ok(true));
-    for s in [
-        "",
-        "SleepDisabled 2",
-        "SleepDisabled 0\nSleepDisabled 1",
-        "SleepDisabled 1 extra",
-    ] {
-        assert!(disabled(s).is_err());
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn a_dock_is_ac_and_an_external_screen_and_lid_holds_win() {
-    let mut c = Conditions::default();
-    let allowed = || Some((true, false));
-    assert_eq!(should_sleep(c, || panic!()), Ok(false));
-    c.lid_closed = true;
-    c.external = true;
-    assert_eq!(should_sleep(c, allowed), Ok(true));
-    c.on_power = true;
-    assert_eq!(should_sleep(c, || panic!()), Ok(false));
-    c.external = false;
-    assert_eq!(should_sleep(c, allowed), Ok(true));
-    assert_eq!(should_sleep(c, || Some((false, false))), Ok(false));
-    assert_eq!(should_sleep(c, || Some((true, true))), Ok(false));
-    assert!(should_sleep(c, || None).is_err());
+    #[test]
+    fn require_an_unambiguous_sleep_readback() {
+        assert_eq!(
+            disabled("Currently in use:\n SleepDisabled  0\n"),
+            Ok(false)
+        );
+        assert_eq!(disabled("SleepDisabled\t1"), Ok(true));
+        for s in [
+            "",
+            "SleepDisabled 2",
+            "SleepDisabled 0\nSleepDisabled 1",
+            "SleepDisabled 1 extra",
+        ] {
+            assert!(disabled(s).is_err());
+        }
+    }
+
+    #[test]
+    fn a_dock_is_ac_and_an_external_screen_and_lid_holds_win() {
+        let mut c = Conditions::default();
+        let allowed = || Some((true, false));
+        assert_eq!(should_sleep(c, || panic!()), Ok(false));
+        c.lid_closed = true;
+        c.external = true;
+        assert_eq!(should_sleep(c, allowed), Ok(true));
+        c.on_power = true;
+        assert_eq!(should_sleep(c, || panic!()), Ok(false));
+        c.external = false;
+        assert_eq!(should_sleep(c, allowed), Ok(true));
+        assert_eq!(should_sleep(c, || Some((false, false))), Ok(false));
+        assert_eq!(should_sleep(c, || Some((true, true))), Ok(false));
+        assert!(should_sleep(c, || None).is_err());
+    }
 }

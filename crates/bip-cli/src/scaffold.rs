@@ -37,7 +37,11 @@ fn write(dir: &Path, name: &str, sdk: &Path) -> io::Result<()> {
         }},
         "include": ["**/*.tsx", "**/*.ts"]
     });
-    fs::create_dir_all(dir.parent().unwrap())?;
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid extension path"))?;
+    fs::create_dir_all(parent)?;
     fs::create_dir(dir)?;
     // Publish the manifest last, so the watcher never runs an incomplete entry.
     let file = |path: &str, contents: &str| {
@@ -63,15 +67,19 @@ fn extension_sdk_dir(exe: &Path) -> Option<PathBuf> {
 }
 
 pub fn create(name: &str) -> Result<(), String> {
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let root = Native.config_dir()?;
+    create_in(name, &exe, &root)
+}
+
+fn create_in(name: &str, exe: &Path, config_root: &Path) -> Result<(), String> {
     if !bip_core::extensions::valid_key(name) {
         return Err("Use 1–64 lowercase letters, digits, - or _.".into());
     }
-    let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let sdk = extension_sdk_dir(&exe).ok_or(
+    let sdk = extension_sdk_dir(exe).ok_or(
         "Run ext new with the packaged app's bip CLI (Contents/Helpers/bip on macOS or bin\\bip.exe on Windows) for editor types",
     )?;
-    let root = Native.config_dir()?;
-    write(&root.join("extensions").join(name), name, &sdk).map_err(|e| e.to_string())
+    write(&config_root.join("extensions").join(name), name, &sdk).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -106,5 +114,26 @@ mod tests {
         fs::write(win_sdk.join("index.tsx"), "// sdk").unwrap();
         let win_cli = win.path().join("bin/bip.exe");
         assert_eq!(extension_sdk_dir(&win_cli), Some(win_sdk));
+    }
+
+    #[test]
+    fn create_validates_key_and_writes_extension_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk = tmp.path().join("Contents/Resources/ExtensionSDK");
+        fs::create_dir_all(&sdk).unwrap();
+        fs::write(sdk.join("index.tsx"), "// sdk").unwrap();
+        let cli = tmp.path().join("Contents/Helpers/bip");
+        let cfg = tmp.path().join("cfg");
+
+        assert!(create("Bad Name").is_err());
+        assert!(create_in("Bad Name", &cli, &cfg).is_err());
+        assert!(create_in("demo-ext", &tmp.path().join("no-sdk/bip"), &cfg).is_err());
+
+        create_in("demo-ext", &cli, &cfg).unwrap();
+        let dir = cfg.join("extensions/demo-ext");
+        assert!(dir.join("extension.toml").is_file());
+        assert!(dir.join("Card.tsx").is_file());
+        assert!(dir.join("View.tsx").is_file());
+        assert!(dir.join("tsconfig.json").is_file());
     }
 }

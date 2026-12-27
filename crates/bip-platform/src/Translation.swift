@@ -13,15 +13,20 @@ public func translate(
     Task.detached {
         let availability = LanguageAvailability()
         let recognizer = NLLanguageRecognizer()
-        recognizer.languageConstraints = await availability.supportedLanguages.compactMap {
-            $0.languageCode.map { NLLanguage(rawValue: $0.identifier) }
+        recognizer.languageConstraints = await availability.supportedLanguages.map {
+            NLLanguage(rawValue: $0.minimalIdentifier)
         }
         recognizer.processString(text)
         guard let detected = recognizer.dominantLanguage else {
             return reply(context, false, "Couldn’t identify the language")
         }
         let source = Locale.Language(identifier: detected.rawValue)
-        if source.languageCode == target.languageCode {
+        // Compare full BCP-47 components (language + script + region when requested)
+        // so pairs like zh-Hans -> zh-Hant and en-US -> en-GB are still translated.
+        let sameLanguage = source.languageCode == target.languageCode
+            && source.script == target.script
+            && (target.region == nil || source.region == target.region)
+        if sameLanguage {
             return reply(context, true, text)
         }
         switch await availability.status(from: source, to: target) {

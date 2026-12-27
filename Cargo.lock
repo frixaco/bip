@@ -266,6 +266,7 @@ dependencies = [
  "objc2-foundation",
  "png",
  "security-framework",
+ "serde",
  "serde_json",
  "tempfile",
  "windows",

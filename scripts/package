@@ -1,9 +1,12 @@
 #!/bin/sh
 set -eu
 
-# Build from the repo root. Only publish the final signed .app (and optional
-# archive built from it); any archive NSH created before the additions is stale.
-# Never install or register it.
+# Package Bip for macOS from any working directory. Only publish the final signed
+# .app (and optional archive built from it); any archive NSH created before the
+# additions is stale. Never install or register it.
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repo_root"
+
 export_archive=${BIP_EXPORT_ARCHIVE:-0}
 out=""
 for arg in "$@"; do
@@ -39,6 +42,15 @@ fi
 mkdir -p "$out"
 stage=$(mktemp -d "$out/.bip.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
+
+# NSH only hashes ext/bip-native; clear its Rust build stamps so Cargo always links
+# fresh crates/bip-core, crates/bip-platform, and crates/bip-calc changes (incremental).
+if [ -d "$repo_root/.nsh/rust/.built" ]; then
+    for stamp in "$repo_root"/.nsh/rust/.built/*; do
+        [ -f "$stamp" ] && rm -f "$stamp"
+    done
+fi
+
 scripts/nsh package --target macos --sign - -o "$stage"
 app="$stage/$name.app"
 info="$app/Contents/Info.plist"
@@ -52,22 +64,46 @@ test "$(plutil -extract ProgramArguments.0 raw -o - "$plist")" = "$exe"
 test -x "$app/Contents/MacOS/$exe"
 
 cargo build --locked --release -p bip-cli
-mkdir -p "$app/Contents/Library/LaunchAgents" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/Library/LaunchAgents" "$app/Contents/Helpers" "$app/Contents/Resources"
+cp LICENSE "$app/Contents/Resources/LICENSE"
 sdk="$app/Contents/Resources/ExtensionSDK"
 mkdir -p "$sdk/types"
 cp -R .nsh/types/nsh "$sdk/types/"
 cp .nsh/tsconfig.json packages/api/index.tsx "$sdk/"
 bundled_ext="$app/Contents/Resources/Extensions"
-for ext in ai-usage amp; do
-    src_ext="extensions/$ext"
+ext_count=0
+for manifest in extensions/*/extension.toml; do
+    [ -f "$manifest" ] || continue
+    src_ext=$(dirname "$manifest")
+    ext=$(basename "$src_ext")
     dst_ext="$bundled_ext/$ext"
     mkdir -p "$dst_ext"
-    cp "$src_ext/extension.toml" "$dst_ext/extension.toml"
+    cp "$manifest" "$dst_ext/extension.toml"
     cp -R "$src_ext/src" "$dst_ext/src"
     find "$dst_ext" \( -name '.DS_Store' -o -name 'node_modules' \) -prune -exec rm -rf {} +
+    ext_count=$((ext_count + 1))
 done
+if [ "$ext_count" -eq 0 ]; then
+    echo "No bundled extensions found under extensions/*/extension.toml" >&2
+    exit 1
+fi
 cp "$plist" "$app/Contents/Library/LaunchAgents/"
 cp "${CARGO_TARGET_DIR:-target}/release/bip" "$app/Contents/Helpers/bip"
+
+# Verify post-copy bundle layout before signing.
+test -x "$app/Contents/Helpers/bip"
+test -f "$app/Contents/Library/LaunchAgents/$id.agent.plist"
+test -f "$app/Contents/Resources/LICENSE"
+test -f "$sdk/index.tsx"
+test -f "$sdk/tsconfig.json"
+test -d "$sdk/types/nsh"
+for manifest in extensions/*/extension.toml; do
+    [ -f "$manifest" ] || continue
+    ext=$(basename "$(dirname "$manifest")")
+    test -f "$bundled_ext/$ext/extension.toml"
+    test -d "$bundled_ext/$ext/src"
+done
+
 # Local builds need a stable identity for privacy grants, not a timestamp server.
 identity=${BIP_SIGN_IDENTITY:--}
 codesign --force --sign "$identity" --timestamp=none --options runtime "$app/Contents/Helpers/bip"

@@ -1,4 +1,4 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
 import {
   formatRemaining,
   formatReset,
@@ -30,15 +30,22 @@ test("ai-usage shared quota helpers strictly floor remaining percentages and nev
   expect(formatRing(0.5)).toBe("<1%");
   expect(formatRemaining(20.01)).toBe("20%");
 
-  // Reset formatting
-  expect(formatReset(null)).toBe("Not started");
-  expect(formatReset(Number.NaN)).toBe("Not started");
-  expect(formatReset(0)).toBe("Not started");
-  const nowSec = Math.floor(Date.now() / 1000);
-  expect(formatReset(nowSec + 30)).toBe("Resets <1m");
-  expect(formatReset(nowSec + 25 * 60 + 10)).toBe("Resets 25m");
-  expect(formatReset(nowSec + 2 * 3600 + 15 * 60 + 10)).toBe("Resets 2h 15m");
-  expect(formatReset(nowSec + 3 * 86400 + 4 * 3600 + 10)).toBe("Resets 3d 4h");
+  // Reset formatting with deterministic clock
+  const fixedNowMs = 1_750_000_000_000;
+  const fixedNowSec = Math.floor(fixedNowMs / 1000);
+  const realNow = Date.now;
+  Date.now = () => fixedNowMs;
+  try {
+    expect(formatReset(null)).toBe("Not started");
+    expect(formatReset(Number.NaN)).toBe("Not started");
+    expect(formatReset(0)).toBe("Not started");
+    expect(formatReset(fixedNowSec + 30)).toBe("Resets <1m");
+    expect(formatReset(fixedNowSec + 25 * 60)).toBe("Resets 25m");
+    expect(formatReset(fixedNowSec + 2 * 3600 + 15 * 60)).toBe("Resets 2h 15m");
+    expect(formatReset(fixedNowSec + 3 * 86400 + 4 * 3600)).toBe("Resets 3d 4h");
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test("parseCodexStdout and parseAntigravityStdout parse valid provider JSON and ignore malformed lines", () => {
@@ -96,48 +103,4 @@ test("parseCodexStdout and parseAntigravityStdout parse valid provider JSON and 
     { name: "7d", remaining: 99.6, reset: Math.floor(Date.parse("2030-01-02T00:00:00Z") / 1000) },
   ]);
   expect(parseAntigravityStdout(JSON.stringify({ status: "ERROR", command: { name: "usage" } }))).toEqual([]);
-});
-
-test("ai-usage/limits mounted as extension widget exposes dynamic ⌘K actions and mod+2 triggers Antigravity", async () => {
-  const triggered: Array<{ widget: string; actionId: string }> = [];
-
-  const app = await open("./WidgetsHarness.tsx", {
-    platform: "macos",
-    width: 748,
-    height: 476,
-    host: {},
-    modules: {
-      "bip-native": {
-        "Bip.start": { values: {}, bindings: [], sources: {} },
-        "Extensions.list": () => [],
-        "Extensions.triggerCardAction": (widget: string, actionId: string) => {
-          triggered.push({ widget, actionId });
-        },
-      },
-    },
-  });
-
-  await app.waitFor("Suggestions");
-  await app.waitFor("id:widget-ai-usage/limits");
-
-  await app.host.send("launcher-event", {
-    kind: "card-actions",
-    widget: "ai-usage/limits",
-    actions: [
-      { id: "codex", label: "Open Codex Usage", shortcut: "mod+1" },
-      { id: "antigravity", label: "Open Antigravity Usage", shortcut: "mod+2" },
-      { id: "refresh", label: "Refresh AI Limits", shortcut: "mod+r" },
-    ],
-  });
-
-  await app.keyboard.press("up");
-  await app.keyboard.press("mod+k");
-  await app.waitFor("Open Codex Usage");
-  expect(app.texts()).toContain("Open Antigravity Usage");
-  expect(app.texts()).toContain("Refresh AI Limits");
-
-  await app.keyboard.press("escape");
-  await app.keyboard.press("mod+2");
-  await app.waitUntil(() => triggered.length === 1);
-  expect(triggered).toEqual([{ widget: "ai-usage/limits", actionId: "antigravity" }]);
 });

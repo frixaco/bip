@@ -1,4 +1,5 @@
-import { Text, View, computed, signal } from "nsh";
+import { Text, View, cleanup, computed, signal } from "nsh";
+import { currentWindow } from "nsh/desktop";
 import {
   moveWidget,
   parseGridRows,
@@ -140,9 +141,11 @@ export function Cards() {
     return out;
   });
 
+  let commitSeq = 0;
+
   async function commitRows(next: string[][]) {
-    if (JSON.stringify(next) === JSON.stringify(widgets())) {
-      pendingRows.set(null);
+    const seq = ++commitSeq;
+    if (JSON.stringify(next) === JSON.stringify(widgets()) && pendingRows() === null) {
       return;
     }
     // Hold optimistic layout across async config persistence so tiles never flash back on release.
@@ -150,7 +153,7 @@ export function Cards() {
     try {
       await save("launcher", "widgets", next);
     } finally {
-      pendingRows.set(null);
+      if (seq === commitSeq) pendingRows.set(null);
     }
   }
 
@@ -204,6 +207,10 @@ export function Cards() {
     if (commit) void commitRows(snapped);
   }
 
+  cleanup(currentWindow().on("focusChange", ({ focused }) => {
+    if (!focused && resizing()) finishResize(true);
+  }));
+
   function handleTileDrop(value: unknown, targetRow: number, targetCol: number, side: "before" | "after") {
     dropHint.set(null);
     draggingNewRow.set(false);
@@ -225,9 +232,14 @@ export function Cards() {
     <View
       testID="widgets-settings"
       onMouseMove={e => {
-        if (resizing() && e.pressedButton === "left") moveResize(e.pagePosition.x);
+        if (!resizing()) return;
+        if (e.pressedButton === "left") moveResize(e.pagePosition.x);
+        else finishResize(true);
       }}
       onMouseUp={() => finishResize(true)}
+      onMouseLeave={() => {
+        if (resizing()) finishResize(true);
+      }}
       class="gap-4"
     >
       <View

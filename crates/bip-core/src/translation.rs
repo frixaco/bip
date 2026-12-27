@@ -36,7 +36,7 @@ pub fn pending(query: &str) -> Option<Row> {
     }
     let (rest, name) = query.trim().rsplit_once(char::is_whitespace)?;
     let (text, separator) = rest.trim_end().rsplit_once(char::is_whitespace)?;
-    if name.len() < 3
+    if name.len() < 4
         || !(separator.eq_ignore_ascii_case("in") || separator.eq_ignore_ascii_case("into"))
     {
         return None;
@@ -81,5 +81,42 @@ pub fn finish(row: &mut Row, platform: &impl Translation) {
             row.label = message;
             row.target.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct StubTranslation;
+    impl Translation for StubTranslation {
+        fn translate(&self, text: &str, to: &str) -> Result<String, String> {
+            Ok(format!("[{to}] {text}"))
+        }
+    }
+
+    #[test]
+    fn requires_unambiguous_language_prefix_and_avoids_short_word_false_positives() {
+        assert!(pending("dinner in spa").is_none());
+        assert!(pending("walk in dan").is_none());
+        assert!(pending("hello in de").is_none());
+        assert!(pending("hello in es").is_none());
+        assert!(pending("hello in spa ce").is_none());
+
+        let row = pending("hello in spanish").unwrap();
+        assert_eq!(row.kind, "Spanish");
+        assert_eq!(row.target, "hello");
+        assert_eq!(row.id, "translating");
+
+        let mut finished = pending("\"Good Night!\" INTO fren").unwrap();
+        assert_eq!(finished.kind, "French");
+        assert_eq!(finished.target, "Good Night!");
+        finish(&mut finished, &StubTranslation);
+        assert_eq!(finished.id, "translate");
+        assert_eq!(finished.label, "[fr] Good Night!");
+        assert_eq!(finished.actions, vec!["copy", "paste", "use"]);
+
+        let thai = pending("hello in thai").unwrap();
+        assert_eq!(thai.kind, "Thai");
     }
 }

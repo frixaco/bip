@@ -25,13 +25,23 @@ mod mac {
     }
 
     unsafe extern "C" fn complete(context: usize, success: bool, result: *const c_char) {
-        // SAFETY: Swift calls once, lending a UTF-8 string for the call. The sender
-        // stays owned by the callback even if the receiver has already timed out.
-        let reply = unsafe { Box::from_raw(context as *mut Reply) };
-        let value = unsafe { CStr::from_ptr(result) }
-            .to_string_lossy()
-            .into_owned();
-        let _ = reply.send(if success { Ok(value) } else { Err(value) });
+        // Never unwind across Swift's C callback boundary.
+        let _ = std::panic::catch_unwind(|| {
+            if context == 0 {
+                return;
+            }
+            // SAFETY: Swift calls once, lending a UTF-8 string for the call. The sender
+            // stays owned by the callback even if the receiver has already timed out.
+            let reply = unsafe { Box::from_raw(context as *mut Reply) };
+            if result.is_null() {
+                let _ = reply.send(Err("Translation returned an empty result".into()));
+                return;
+            }
+            let value = unsafe { CStr::from_ptr(result) }
+                .to_string_lossy()
+                .into_owned();
+            let _ = reply.send(if success { Ok(value) } else { Err(value) });
+        });
     }
 
     impl Translation for Mac {

@@ -2,11 +2,17 @@
 
 use super::{
     apps::encode_rgba_png,
-    focus::{self, wide},
+    focus,
+    win_util::{OwnedHandle, wide},
 };
-use crate::pasteboard::Item;
+use crate::{
+    pasteboard::Item,
+    util::{file_uri_to_path, path_to_file_uri},
+};
 use std::{
-    path::PathBuf,
+    ffi::c_void,
+    mem::size_of,
+    path::{Path, PathBuf},
     ptr,
     sync::OnceLock,
     thread,
@@ -14,16 +20,22 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{ERROR_ACCESS_DENIED, GetLastError, HANDLE, HGLOBAL},
-        Graphics::Gdi::BITMAPINFOHEADER,
+        Foundation::{ERROR_ACCESS_DENIED, GetLastError, GlobalFree, HANDLE, HGLOBAL},
+        Graphics::Gdi::{BI_BITFIELDS, BI_RGB, BITMAPINFOHEADER},
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
                 IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
                 SetClipboardData,
             },
-            Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-            Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            Memory::{
+                GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+            },
+            Threading::{
+                GetCurrentProcess, OpenProcess, OpenProcessToken,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -87,6 +99,35 @@ impl Drop for ClipboardGuard {
     }
 }
 
+/// RAII guard for an `HGLOBAL` allocated for clipboard writing.
+/// Automatically calls `GlobalFree` if an error occurs before `SetClipboardData` takes ownership.
+struct GlobalGuard(Option<HGLOBAL>);
+
+impl GlobalGuard {
+    fn alloc(len: usize) -> Result<Self, String> {
+        let h = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len.max(1)) }
+            .map_err(|e| e.to_string())?;
+        Ok(Self(Some(h)))
+    }
+
+    fn raw(&self) -> HGLOBAL {
+        self.0.expect("GlobalGuard already disarmed")
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for GlobalGuard {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            // SAFETY: ownership was never transferred to the system clipboard.
+            let _ = unsafe { GlobalFree(Some(h)) };
+        }
+    }
+}
+
 pub(crate) fn change_count() -> Option<isize> {
     let seq = unsafe { GetClipboardSequenceNumber() };
     (seq != 0).then_some(seq as isize)
@@ -133,7 +174,6 @@ fn is_concealed_or_own() -> bool {
 pub(crate) fn read(max_bytes: usize) -> Option<Vec<Item>> {
     let _guard = ClipboardGuard::open().ok()?;
     if is_concealed_or_own() {
-        // Never read item data or disturb system clipboard for passwords/self-writes.
         return None;
     }
 
@@ -156,7 +196,7 @@ pub(crate) fn read(max_bytes: usize) -> Option<Vec<Item>> {
                 let got = unsafe { DragQueryFileW(hdrop, idx, Some(&mut buf)) };
                 if got > 0 {
                     let path_str = String::from_utf16_lossy(&buf[..got as usize]);
-                    let uri = path_to_file_uri(&path_str);
+                    let uri = path_to_file_uri(Path::new(&path_str));
                     items.push(vec![("public.file-url".into(), uri.into_bytes())]);
                 }
             }
@@ -175,7 +215,8 @@ pub(crate) fn read(max_bytes: usize) -> Option<Vec<Item>> {
 
     // 3. DIB bitmap (`CF_DIB`), converted to PNG.
     if format_available(CF_DIB)
-        && let Some(dib_bytes) = read_global_bytes(CF_DIB, max_bytes.saturating_mul(4).min(64 * 1024 * 1024))
+        && let Some(dib_bytes) =
+            read_global_bytes(CF_DIB, max_bytes.saturating_mul(4).min(64 * 1024 * 1024))
         && let Some(png_bytes) = dib_to_png(&dib_bytes)
         && png_bytes.len() <= max_bytes
     {
@@ -184,7 +225,8 @@ pub(crate) fn read(max_bytes: usize) -> Option<Vec<Item>> {
 
     // 4. Unicode plain text (`CF_UNICODETEXT`).
     if format_available(CF_UNICODETEXT)
-        && let Some(raw) = read_global_bytes(CF_UNICODETEXT, max_bytes.saturating_mul(2).saturating_add(2))
+        && let Some(raw) =
+            read_global_bytes(CF_UNICODETEXT, max_bytes.saturating_mul(2).saturating_add(2))
     {
         let u16s: Vec<u16> = raw
             .chunks_exact(2)
@@ -193,76 +235,51 @@ pub(crate) fn read(max_bytes: usize) -> Option<Vec<Item>> {
             .collect();
         let text = String::from_utf16_lossy(&u16s);
         if !text.is_empty() && text.len() <= max_bytes {
-            return Some(vec![vec![
-                ("public.utf8-plain-text".into(), text.into_bytes()),
-            ]]);
+            return Some(vec![vec![(
+                "public.utf8-plain-text".into(),
+                text.into_bytes(),
+            )]]);
         }
     }
 
     None
 }
 
-fn path_to_file_uri(path: &str) -> String {
-    let normalized = path.replace('\\', "/");
-    let mut encoded = String::with_capacity(normalized.len() + 16);
-    if normalized.starts_with('/') {
-        encoded.push_str("file://");
+fn extract_masked_channel(pixel: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let max_val = mask >> shift;
+    if max_val == 0 {
+        return 0;
+    }
+    let raw = (pixel & mask) >> shift;
+    if max_val == 255 {
+        raw as u8
     } else {
-        encoded.push_str("file:///");
+        ((u64::from(raw) * 255 + u64::from(max_val) / 2) / u64::from(max_val)) as u8
     }
-    for byte in normalized.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
-                encoded.push(byte as char);
-            }
-            _ => {
-                use std::fmt::Write as _;
-                let _ = write!(&mut encoded, "%{byte:02X}");
-            }
-        }
-    }
-    encoded
 }
 
-fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let path_part = rest
-        .strip_prefix("localhost")
-        .filter(|s| s.starts_with('/'))
-        .unwrap_or(rest);
-    if !path_part.starts_with('/') {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(path_part.len());
-    let raw = path_part.as_bytes();
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'%' && i + 2 < raw.len() {
-            let hex = std::str::from_utf8(&raw[i + 1..i + 3]).ok()?;
-            if let Ok(val) = u8::from_str_radix(hex, 16) {
-                bytes.push(val);
-                i += 3;
-                continue;
-            }
-        }
-        bytes.push(raw[i]);
-        i += 1;
-    }
-    let decoded = String::from_utf8(bytes).ok()?;
-    let b = decoded.as_bytes();
-    let trimmed = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
-        &decoded[1..]
-    } else {
-        &decoded
-    };
-    Some(PathBuf::from(trimmed.replace('/', "\\")))
+fn read_u32_le(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     if dib.len() < size_of::<BITMAPINFOHEADER>() {
         return None;
     }
+    // SAFETY: `dib` is at least `size_of::<BITMAPINFOHEADER>()` bytes; `read_unaligned` handles any alignment.
     let header: BITMAPINFOHEADER = unsafe { ptr::read_unaligned(dib.as_ptr().cast()) };
+    let header_size = header.biSize as usize;
+    if header_size < size_of::<BITMAPINFOHEADER>() || header_size > dib.len() {
+        return None;
+    }
+    if header.biPlanes != 1 {
+        return None;
+    }
     let width = u32::try_from(header.biWidth).ok()?;
     let height = header.biHeight.unsigned_abs();
     let top_down = header.biHeight < 0;
@@ -273,36 +290,91 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     if bpp != 24 && bpp != 32 {
         return None;
     }
-    let header_size = header.biSize as usize;
-    let color_masks = if header.biCompression == 3 && header_size == 40 {
-        12
-    } else {
-        0
-    };
-    let pixel_offset = header_size + color_masks;
+
+    let compression = header.biCompression;
+    let (pixel_offset, bitfield_masks): (usize, Option<(u32, u32, u32, u32)>) =
+        if compression == BI_RGB.0 {
+            let palette_bytes = (header.biClrUsed as usize).checked_mul(4)?;
+            (header_size.checked_add(palette_bytes)?, None)
+        } else if compression == BI_BITFIELDS.0 {
+            if bpp != 32 {
+                return None;
+            }
+            let r_mask = read_u32_le(dib, 40)?;
+            let g_mask = read_u32_le(dib, 44)?;
+            let b_mask = read_u32_le(dib, 48)?;
+            if r_mask == 0 || g_mask == 0 || b_mask == 0 {
+                return None;
+            }
+            let (offset, a_mask) = if header_size == size_of::<BITMAPINFOHEADER>() {
+                (header_size + 12, 0)
+            } else if header_size >= 56 {
+                (header_size, read_u32_le(dib, 52)?)
+            } else {
+                (header_size, 0)
+            };
+            (offset, Some((r_mask, g_mask, b_mask, a_mask)))
+        } else {
+            // Reject unsupported compressions (BI_RLE8, BI_RLE4, BI_JPEG, BI_PNG, etc.).
+            return None;
+        };
+
     if pixel_offset > dib.len() {
         return None;
     }
     let src = &dib[pixel_offset..];
     let stride = if bpp == 32 {
-        (width as usize) * 4
+        (width as usize).checked_mul(4)?
     } else {
-        ((width as usize) * 3 + 3) & !3
+        ((width as usize).checked_mul(3)?.checked_add(3)?) & !3
     };
-    if src.len() < stride * (height as usize) {
+    let required_src = stride.checked_mul(height as usize)?;
+    if src.len() < required_src {
         return None;
     }
-    let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+
+    let rgba_len = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    let mut rgba = vec![0u8; rgba_len];
+    let mut saw_nonzero_alpha = false;
+
     for y in 0..(height as usize) {
         let src_y = if top_down { y } else { (height as usize) - 1 - y };
         let row = &src[src_y * stride..src_y * stride + stride];
         let dst_row = &mut rgba[y * (width as usize) * 4..(y + 1) * (width as usize) * 4];
-        if bpp == 32 {
+        if let Some((r_mask, g_mask, b_mask, a_mask)) = bitfield_masks {
+            for x in 0..(width as usize) {
+                let px = u32::from_le_bytes([
+                    row[x * 4],
+                    row[x * 4 + 1],
+                    row[x * 4 + 2],
+                    row[x * 4 + 3],
+                ]);
+                dst_row[x * 4] = extract_masked_channel(px, r_mask);
+                dst_row[x * 4 + 1] = extract_masked_channel(px, g_mask);
+                dst_row[x * 4 + 2] = extract_masked_channel(px, b_mask);
+                let a = if a_mask != 0 {
+                    let v = extract_masked_channel(px, a_mask);
+                    if v != 0 {
+                        saw_nonzero_alpha = true;
+                    }
+                    v
+                } else {
+                    255
+                };
+                dst_row[x * 4 + 3] = a;
+            }
+        } else if bpp == 32 {
             for x in 0..(width as usize) {
                 dst_row[x * 4] = row[x * 4 + 2];
                 dst_row[x * 4 + 1] = row[x * 4 + 1];
                 dst_row[x * 4 + 2] = row[x * 4];
-                dst_row[x * 4 + 3] = 255;
+                let a = row[x * 4 + 3];
+                if a != 0 {
+                    saw_nonzero_alpha = true;
+                }
+                dst_row[x * 4 + 3] = a;
             }
         } else {
             for x in 0..(width as usize) {
@@ -313,21 +385,32 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
             }
         }
     }
+
+    // For 32-bit DIBs where every alpha byte is 0 (classic XRGB screenshot), promote to opaque.
+    let uses_32bit_alpha =
+        bpp == 32 && bitfield_masks.is_none_or(|(_, _, _, a_mask)| a_mask != 0);
+    if uses_32bit_alpha && !saw_nonzero_alpha {
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+
     encode_rgba_png(width, height, &rgba)
 }
 
 fn set_global_bytes(fmt: u32, bytes: &[u8]) -> Result<(), String> {
-    let hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len().max(1)) }
-        .map_err(|e| e.to_string())?;
-    let ptr = unsafe { GlobalLock(hglobal) };
+    let mut guard = GlobalGuard::alloc(bytes.len())?;
+    let ptr = unsafe { GlobalLock(guard.raw()) };
     if ptr.is_null() {
         return Err("Could not lock Windows clipboard buffer".into());
     }
     unsafe {
         ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
-        let _ = GlobalUnlock(hglobal);
+        let _ = GlobalUnlock(guard.raw());
     }
-    unsafe { SetClipboardData(fmt, Some(HANDLE(hglobal.0))) }.map_err(|e| e.to_string())?;
+    unsafe { SetClipboardData(fmt, Some(HANDLE(guard.raw().0))) }.map_err(|e| e.to_string())?;
+    // Ownership has now transferred to the Windows clipboard; do not call GlobalFree.
+    guard.disarm();
     Ok(())
 }
 
@@ -346,34 +429,41 @@ pub(crate) fn write(items: &[Item]) -> Result<(), String> {
         return write_files(&file_paths);
     }
 
-    let _guard = ClipboardGuard::open()?;
-    unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
-
+    // Validate and prepare all payloads BEFORE calling EmptyClipboard() so an unsupported
+    // item never wipes the user's existing clipboard contents.
     let f = formats();
-    let mut wrote_any = false;
+    let mut payloads: Vec<(u32, Vec<u8>)> = Vec::new();
     for item in items {
         for (ty, data) in item {
             match ty.as_str() {
-                "public.utf8-plain-text" | "text/plain" | "text/plain;charset=utf-8" | "public.plain-text" => {
+                "public.utf8-plain-text"
+                | "text/plain"
+                | "text/plain;charset=utf-8"
+                | "public.plain-text" => {
                     if let Ok(text) = std::str::from_utf8(data) {
-                        let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                        let utf16: Vec<u16> =
+                            text.encode_utf16().chain(std::iter::once(0)).collect();
                         let raw: Vec<u8> = utf16.iter().flat_map(|w| w.to_le_bytes()).collect();
-                        set_global_bytes(CF_UNICODETEXT, &raw)?;
-                        wrote_any = true;
+                        payloads.push((CF_UNICODETEXT, raw));
                     }
                 }
                 "public.png" | "image/png" => {
                     if f.png != 0 {
-                        set_global_bytes(f.png, data)?;
-                        wrote_any = true;
+                        payloads.push((f.png, data.clone()));
                     }
                 }
                 _ => {}
             }
         }
     }
-    if !wrote_any {
+    if payloads.is_empty() {
         return Err("No Windows-compatible clipboard format in item".into());
+    }
+
+    let _guard = ClipboardGuard::open()?;
+    unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
+    for (fmt, raw) in &payloads {
+        set_global_bytes(*fmt, raw)?;
     }
     if f.own_write != 0 {
         let _ = set_global_bytes(f.own_write, b"1");
@@ -425,8 +515,40 @@ pub(crate) fn write_files(paths: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
+fn token_is_elevated(process: HANDLE) -> Result<bool, windows::core::Error> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }?;
+    let token = OwnedHandle(token);
+    let mut elev = TOKEN_ELEVATION::default();
+    let mut returned = 0u32;
+    unsafe {
+        GetTokenInformation(
+            token.raw(),
+            TokenElevation,
+            Some((&mut elev as *mut TOKEN_ELEVATION).cast::<c_void>()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    }?;
+    Ok(elev.TokenIsElevated != 0)
+}
+
+fn target_process_is_elevated(pid: u32) -> bool {
+    let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(h) => OwnedHandle(h),
+        Err(_) => {
+            return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+        }
+    };
+    match token_is_elevated(handle.raw()) {
+        Ok(elevated) => elevated,
+        // Unelevated processes get ERROR_ACCESS_DENIED when opening an elevated process's token.
+        Err(_) => (unsafe { GetLastError() }) == ERROR_ACCESS_DENIED,
+    }
+}
+
 /// Refocus the previous external window and send `Ctrl+V` via `SendInput`.
-/// Detects elevated (Administrator) target windows where UIPI blocks synthetic input.
+/// Detects elevated (Administrator) target windows via `TokenElevation` where UIPI blocks synthetic input.
 pub(crate) fn paste() -> Result<(), String> {
     if let Some(target) = focus::last_foreground() {
         let mut pid = 0u32;
@@ -434,15 +556,12 @@ pub(crate) fn paste() -> Result<(), String> {
             GetWindowThreadProcessId(target, Some(&mut pid));
         }
         if pid != 0 {
-            let probe = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
-            if probe.is_err() && unsafe { GetLastError() } == ERROR_ACCESS_DENIED {
+            let self_elevated = token_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false);
+            if !self_elevated && target_process_is_elevated(pid) {
                 return Err(
                     "Copied to clipboard — Windows blocks pasting into elevated (Administrator) windows."
                         .into(),
                 );
-            }
-            if let Ok(h) = probe {
-                let _ = unsafe { windows::Win32::Foundation::CloseHandle(h) };
             }
         }
     }
@@ -500,18 +619,103 @@ pub(crate) fn paste() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn round_trips_windows_file_uris() {
-        let p = r"C:\Users\demo\my report #1.pdf";
-        let uri = path_to_file_uri(p);
-        assert_eq!(uri, "file:///C:/Users/demo/my%20report%20%231.pdf");
-        assert_eq!(file_uri_to_path(&uri), Some(PathBuf::from(p)));
-        assert_eq!(file_uri_to_path("file://remote/share/x.txt"), None);
+    fn make_dib_header(
+        bi_size: u32,
+        width: i32,
+        height: i32,
+        bpp: u16,
+        compression: u32,
+    ) -> Vec<u8> {
+        let hdr = BITMAPINFOHEADER {
+            biSize: bi_size,
+            biWidth: width,
+            biHeight: height,
+            biPlanes: 1,
+            biBitCount: bpp,
+            biCompression: compression,
+            ..Default::default()
+        };
+        let mut out = vec![0u8; size_of::<BITMAPINFOHEADER>()];
+        unsafe {
+            ptr::copy_nonoverlapping(
+                (&hdr as *const BITMAPINFOHEADER).cast::<u8>(),
+                out.as_mut_ptr(),
+                size_of::<BITMAPINFOHEADER>(),
+            );
+        }
+        out
+    }
+
+    fn decode_png_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        buf.truncate(info.buffer_size());
+        (info.width, info.height, buf)
     }
 
     #[test]
-    fn reads_windows_clipboard_sequence_number() {
-        // GetClipboardSequenceNumber is non-zero in an active Windows desktop session.
-        let _ = change_count();
+    fn dib_to_png_validates_headers_preserves_alpha_and_decodes_bitfields() {
+        // Reject biSize < 40.
+        let mut bad_size = make_dib_header(20, 1, 1, 32, BI_RGB.0);
+        bad_size.extend_from_slice(&[0, 0, 0, 255]);
+        assert!(dib_to_png(&bad_size).is_none());
+
+        // Reject unsupported compression (e.g. BI_RLE8 = 1).
+        let mut bad_comp = make_dib_header(40, 1, 1, 32, 1);
+        bad_comp.extend_from_slice(&[0, 0, 0, 255]);
+        assert!(dib_to_png(&bad_comp).is_none());
+
+        // 32-bit BI_RGB with non-zero alpha preserves alpha.
+        let mut argb = make_dib_header(40, 1, -1, 32, BI_RGB.0);
+        argb.extend_from_slice(&[10, 20, 30, 128]); // B=10, G=20, R=30, A=128
+        let png_bytes = dib_to_png(&argb).expect("valid 32-bit BI_RGB");
+        let (w, h, rgba) = decode_png_rgba(&png_bytes);
+        assert_eq!((w, h, rgba), (1, 1, vec![30, 20, 10, 128]));
+
+        // 32-bit BI_RGB with all-zero alpha promotes to opaque 255.
+        let mut xrgb = make_dib_header(40, 1, -1, 32, BI_RGB.0);
+        xrgb.extend_from_slice(&[10, 20, 30, 0]);
+        let png_xrgb = dib_to_png(&xrgb).expect("valid 32-bit XRGB");
+        assert_eq!(decode_png_rgba(&png_xrgb).2, vec![30, 20, 10, 255]);
+
+        // 32-bit BI_BITFIELDS with custom RGBA masks (R=0x000000FF, G=0x0000FF00, B=0x00FF0000).
+        let mut bf = make_dib_header(40, 1, -1, 32, BI_BITFIELDS.0);
+        bf.extend_from_slice(&0x0000_00FFu32.to_le_bytes());
+        bf.extend_from_slice(&0x0000_FF00u32.to_le_bytes());
+        bf.extend_from_slice(&0x00FF_0000u32.to_le_bytes());
+        bf.extend_from_slice(&[40, 50, 60, 0]); // R=40, G=50, B=60
+        let png_bf = dib_to_png(&bf).expect("valid 32-bit BI_BITFIELDS");
+        assert_eq!(decode_png_rgba(&png_bf).2, vec![40, 50, 60, 255]);
+
+        // 24-bit bottom-up DIB with row padding.
+        let mut bgr24 = make_dib_header(40, 1, 2, 24, BI_RGB.0);
+        // Bottom row (y=1): B=1, G=2, R=3 + 1 pad byte; Top row (y=0): B=4, G=5, R=6 + 1 pad byte
+        bgr24.extend_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0]);
+        let png_24 = dib_to_png(&bgr24).expect("valid 24-bit DIB");
+        assert_eq!(
+            decode_png_rgba(&png_24),
+            (1, 2, vec![6, 5, 4, 255, 3, 2, 1, 255])
+        );
+    }
+
+    #[test]
+    fn write_rejects_empty_and_unsupported_items_without_wiping_clipboard() {
+        assert!(write(&[]).is_err());
+        assert!(write(&[vec![("application/x-unknown-custom".into(), b"data".to_vec())]]).is_err());
+    }
+
+    #[test]
+    fn round_trips_windows_and_unc_file_uris_via_shared_util() {
+        let p = Path::new(r"C:\Users\demo\my report #1.pdf");
+        let uri = path_to_file_uri(p);
+        assert_eq!(uri, "file:///C:/Users/demo/my%20report%20%231.pdf");
+        assert_eq!(file_uri_to_path(&uri), Some(p.to_path_buf()));
+
+        let unc = Path::new(r"\\server\share\dir\file.txt");
+        let unc_uri = path_to_file_uri(unc);
+        assert_eq!(unc_uri, "file://server/share/dir/file.txt");
+        assert_eq!(file_uri_to_path(&unc_uri), Some(unc.to_path_buf()));
     }
 }

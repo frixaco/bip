@@ -1,4 +1,23 @@
 use super::*;
+
+#[test]
+fn header_and_extract_body_support_unix_and_windows_batch_comments() {
+    let sh = b"#!/bin/sh\n# bip.title = Hello\n# bip.mode = output\n\necho hi\n";
+    let parsed = header(sh, None).unwrap();
+    assert_eq!(parsed.title, "Hello");
+    assert_eq!(parsed.mode, "output");
+    assert_eq!(extract_body(sh), "echo hi");
+
+    let bat = b"@echo off\r\n:: bip.title = Win Build\r\nREM bip.mode = hud\r\n\r\necho built\r\n";
+    let parsed = header(bat, None).unwrap();
+    assert_eq!(parsed.title, "Win Build");
+    assert_eq!(parsed.mode, "hud");
+    assert_eq!(extract_body(bat), "echo built");
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+use super::*;
 use bip_platform::{Bundle, Mac};
 use serde_json::{Value, json};
 use std::{cell::RefCell, io, os::unix::fs::PermissionsExt};
@@ -617,7 +636,7 @@ fn script_crud_saves_lists_runs_with_cwd_and_deletes_safely() {
     assert_eq!(listed[0].cwd.as_deref(), work.to_str());
 
     // Executing the saved script runs in the declared `# bip.cwd` directory.
-    let db = StateDb::open(&root.join("state.sqlite")).unwrap();
+    let db = StateDb::open(root).unwrap();
     let settings = Settings::default();
     let confirmations = Confirmations::default();
     let ctx = context(root, &db, &settings, &confirmations);
@@ -649,4 +668,5 @@ fn script_crud_saves_lists_runs_with_cwd_and_deletes_safely() {
     // Valid delete removes the command cleanly.
     delete_script(root, "helium-mcp").unwrap();
     assert!(list_scripts(&Mac, root, &Settings::default()).is_empty());
+}
 }

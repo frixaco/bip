@@ -2,6 +2,7 @@ import { expect, test } from "nsh/test";
 import {
   checkForUpdates,
   configureUpdaterForTest,
+  consumeSelfUpdateEvent,
   installReadyUpdate,
   isLoopbackFeedUrl,
   readyUpdate,
@@ -33,6 +34,10 @@ test("OTA package update takes priority and persists restart snapshot before res
       return null;
     },
     request: async (payload) => {
+      if (payload.method === "updates.check") {
+        order.push(`rpc:updates.check:recorded=${String(payload.recorded)}:ready=${String(payload.ready_version ?? "")}`);
+        return { skipped: false };
+      }
       order.push(`rpc:${String(payload.method)}:force=${String(payload.force)}:vis=${String(payload.palette_visible)}:scripts=${String(payload.active_script_count)}`);
       return { ready: true };
     },
@@ -60,6 +65,7 @@ test("OTA package update takes priority and persists restart snapshot before res
 
   await installReadyUpdate({ force: true, paletteVisible: false, activeScriptCount: 0 });
   expect(order).toEqual([
+    "rpc:updates.check:recorded=true:ready=0.1.0",
     "rpc:updates.restart:force=true:vis=false:scripts=0",
     "restartToPackage",
   ]);
@@ -110,7 +116,7 @@ test("falls back to whole-app delta update and calls updates.restart before inst
   expect(updateStatus().phase).toBe("ready");
 
   await installReadyUpdate();
-  expect(order).toEqual(["rpc:updates.restart", "installAndRestart"]);
+  expect(order).toEqual(["rpc:updates.check", "rpc:updates.restart", "installAndRestart"]);
   expect(pkgRestarted).toBe(false);
 
   configureUpdaterForTest(null);
@@ -133,8 +139,8 @@ test("non-installable app update opens release URL without calling restart RPC",
     downloadUpdate: async () => {
       downloaded = true;
     },
-    request: async () => {
-      restarted = true;
+    request: async (payload) => {
+      if (payload.method === "updates.restart") restarted = true;
       return {};
     },
     openUrl: async (url) => {
@@ -275,6 +281,99 @@ test("isLoopbackFeedUrl detects local loopback feeds and forwards custom url to 
     "http://127.0.0.1:4199/latest.json",
     "http://127.0.0.1:4199/latest.json",
   ]);
+
+  configureUpdaterForTest(null);
+});
+
+test("checkForUpdates records last_checked_epoch, transitions kernel to ReadyToRestart, and enables quiet auto-install", async () => {
+  const recordedPayloads: Record<string, unknown>[] = [];
+  let kernelReadyVersion: string | null = null;
+  let lastCheckedRecorded = false;
+  let restartedQuietly = false;
+
+  configureUpdaterForTest({
+    checkForPackage: async () => null,
+    checkForUpdate: async () => null,
+    request: async (payload) => {
+      recordedPayloads.push(payload);
+      if (payload.method === "updates.status") {
+        return { mode: "install", checkDue: !lastCheckedRecorded };
+      }
+      if (payload.method === "updates.check") {
+        lastCheckedRecorded = true;
+        if (typeof payload.ready_version === "string" && payload.ready_version) {
+          kernelReadyVersion = payload.ready_version;
+        }
+        return { skipped: false };
+      }
+      if (payload.method === "updates.restart") {
+        if (!payload.force && !kernelReadyVersion) {
+          throw new Error("No verified update is ready to restart");
+        }
+        return { ready: true };
+      }
+      return {};
+    },
+    restartToPackage: async () => {
+      restartedQuietly = true;
+    },
+  });
+
+  // 1. Up-to-date check records last_checked_epoch so a follow-up quiet check sees checkDue=false.
+  expect(await checkForUpdates({ quiet: true, mode: "install" })).toBe(null);
+  expect(lastCheckedRecorded).toBe(true);
+  expect(recordedPayloads).toContainEqual({
+    method: "updates.check",
+    force: false,
+    recorded: true,
+  });
+  // Self-triggered update echo is consumed once; subsequent external events are not suppressed.
+  expect(consumeSelfUpdateEvent()).toBe(true);
+  expect(consumeSelfUpdateEvent()).toBe(false);
+
+  // Follow-up quiet check skips network because kernel now reports checkDue=false.
+  const countBefore = recordedPayloads.length;
+  expect(await checkForUpdates({ quiet: true, mode: "install" })).toBe(null);
+  expect(recordedPayloads.slice(countBefore)).toEqual([{ method: "updates.status" }]);
+
+  // 2. Forced check that downloads a package marks kernel ReadyToRestart so force=false succeeds!
+  configureUpdaterForTest({
+    checkForPackage: async () => ({ version: "0.2.1", build: 7, notes: "Quiet patch" }),
+    downloadPackage: async () => {},
+    request: async (payload) => {
+      recordedPayloads.push(payload);
+      if (payload.method === "updates.check") {
+        if (typeof payload.ready_version === "string" && payload.ready_version) {
+          kernelReadyVersion = payload.ready_version;
+        }
+        return { skipped: false };
+      }
+      if (payload.method === "updates.restart") {
+        if (!payload.force && !kernelReadyVersion) {
+          throw new Error("No verified update is ready to restart");
+        }
+        return { ready: true };
+      }
+      return {};
+    },
+    restartToPackage: async () => {
+      restartedQuietly = true;
+    },
+  });
+
+  const ready = await checkForUpdates({ quiet: true, mode: "install", force: true });
+  expect(ready?.version).toBe("0.2.1");
+  expect(kernelReadyVersion).toBe("0.2.1");
+  expect(recordedPayloads).toContainEqual({
+    method: "updates.check",
+    force: true,
+    recorded: true,
+    ready_version: "0.2.1",
+    ready_notes: "Quiet patch",
+  });
+
+  await installReadyUpdate({ force: false, paletteVisible: false, activeScriptCount: 0 });
+  expect(restartedQuietly).toBe(true);
 
   configureUpdaterForTest(null);
 });

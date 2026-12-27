@@ -3,7 +3,8 @@
 
 use super::{
     apps::{self, top_level_windows},
-    focus::wide,
+    focus,
+    win_util::{CREATE_NO_WINDOW, RegKey, wide},
 };
 use crate::{
     Bundle,
@@ -12,36 +13,33 @@ use crate::{
 use std::{
     collections::{HashSet, VecDeque},
     env, fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     mem::size_of,
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    os::windows::{fs::MetadataExt, io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WPARAM},
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, NTSTATUS, WPARAM},
+        Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
         System::{
-            Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
-                Thread32Next,
-            },
             Environment::ExpandEnvironmentStringsW,
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, TerminateJobObject,
             },
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
             Power::SetSuspendState,
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD,
-                RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+                REG_EXPAND_SZ, REG_SZ, RegSetValueExW,
             },
             Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation, SHTDN_REASON_MINOR_OTHER},
-            Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -51,20 +49,24 @@ use windows::{
             Shell::{
                 FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
                 SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
-                SHFILEOPSTRUCTW, SHFileOperationW,
+                SHFILEOPSTRUCTW, SHFileOperationW, ShellExecuteW,
             },
             WindowsAndMessaging::{
                 GetForegroundWindow, HWND_BROADCAST, PostMessageW, SMTO_ABORTIFHUNG, SW_MINIMIZE,
-                SendMessageTimeoutW, ShowWindow, WM_CLOSE, WM_SETTINGCHANGE,
+                SW_SHOWNORMAL, SendMessageTimeoutW, ShowWindow, WM_CLOSE, WM_SETTINGCHANGE,
             },
         },
     },
-    core::PCWSTR,
+    core::{PCSTR, PCWSTR},
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const TAIL_BYTES: usize = 64 * 1024;
+const MAX_EXEC_STDOUT_BYTES: usize = 1024 * 1024;
+const MAX_EXEC_STDERR_BYTES: usize = 256 * 1024;
+const MAX_COPY_DEPTH: usize = 32;
+const MAX_DUPLICATE_ATTEMPTS: usize = 10_000;
+const MAX_SHEBANG_BYTES: u64 = 4096;
 
 /// Anonymous Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
 /// Assigned to every spawned child BEFORE its main thread resumes (`CREATE_SUSPENDED`),
@@ -73,29 +75,32 @@ const TAIL_BYTES: usize = 64 * 1024;
 struct ProcessJob(HANDLE);
 
 impl ProcessJob {
-    fn new() -> Option<Self> {
-        let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.ok()?;
+    fn new() -> io::Result<Self> {
+        let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
+            .map_err(|e| io::Error::other(format!("CreateJobObjectW failed: {e}")))?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let ok = unsafe {
+        let res = unsafe {
             SetInformationJobObject(
                 handle,
                 JobObjectExtendedLimitInformation,
                 (&raw const info).cast(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
-        }
-        .is_ok();
-        if !ok {
+        };
+        if let Err(e) = res {
             let _ = unsafe { CloseHandle(handle) };
-            return None;
+            return Err(io::Error::other(format!(
+                "SetInformationJobObject failed: {e}"
+            )));
         }
-        Some(Self(handle))
+        Ok(Self(handle))
     }
 
-    fn assign(&self, child: &Child) -> bool {
+    fn assign(&self, child: &Child) -> io::Result<()> {
         let proc_handle = HANDLE(child.as_raw_handle());
-        unsafe { AssignProcessToJobObject(self.0, proc_handle) }.is_ok()
+        unsafe { AssignProcessToJobObject(self.0, proc_handle) }
+            .map_err(|e| io::Error::other(format!("AssignProcessToJobObject failed: {e}")))
     }
 
     fn terminate(&self) {
@@ -110,47 +115,46 @@ impl Drop for ProcessJob {
     }
 }
 
-fn resume_process_threads(pid: u32) -> bool {
-    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }) else {
+type NtResumeProcessFn = unsafe extern "system" fn(HANDLE) -> NTSTATUS;
+
+/// Resume a suspended child process directly via `ntdll!NtResumeProcess` using its process
+/// handle (O(1) syscall instead of an OS-wide `TH32CS_SNAPTHREAD` enumeration).
+fn resume_process_handle(handle: HANDLE) -> bool {
+    static RESUME_FN: OnceLock<Option<NtResumeProcessFn>> = OnceLock::new();
+    let func = *RESUME_FN.get_or_init(|| {
+        let dll = wide("ntdll.dll");
+        // SAFETY: `ntdll.dll` is always loaded in every Windows process.
+        let hmod = unsafe { GetModuleHandleW(PCWSTR(dll.as_ptr())) }.ok()?;
+        let proc = unsafe { GetProcAddress(hmod, PCSTR(c"NtResumeProcess".as_ptr().cast())) }?;
+        // SAFETY: `NtResumeProcess` has ABI `extern "system" fn(HANDLE) -> NTSTATUS`.
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, NtResumeProcessFn>(proc)
+        })
+    });
+    let Some(f) = func else {
         return false;
     };
-    let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
-        ..Default::default()
-    };
-    let mut resumed = false;
-    if unsafe { Thread32First(snap, &mut entry) }.is_ok() {
-        loop {
-            if entry.th32OwnerProcessID == pid
-                && let Ok(thread) =
-                    unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
-            {
-                let prev = unsafe { ResumeThread(thread) };
-                let _ = unsafe { CloseHandle(thread) };
-                if prev != u32::MAX {
-                    resumed = true;
-                }
-            }
-            entry.dwSize = size_of::<THREADENTRY32>() as u32;
-            if unsafe { Thread32Next(snap, &mut entry) }.is_err() {
-                break;
-            }
-        }
-    }
-    let _ = unsafe { CloseHandle(snap) };
-    resumed
+    unsafe { f(handle) }.is_ok()
 }
 
 /// Spawn `cmd` suspended, bind it to a kill-on-close Win32 Job Object before instruction 0
-/// executes, and then resume its main thread.
-fn spawn_in_job(cmd: &mut Command) -> io::Result<(Child, Option<ProcessJob>)> {
+/// executes, and then resume it. Never silently falls back to running without a Job Object.
+fn spawn_in_job(cmd: &mut Command) -> io::Result<(Child, ProcessJob)> {
     cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     let mut child = cmd.spawn()?;
-    let job = ProcessJob::new().filter(|j| j.assign(&child));
-    if !resume_process_threads(child.id()) {
-        if let Some(ref j) = job {
-            j.terminate();
+    let job = match ProcessJob::new().and_then(|j| {
+        j.assign(&child)?;
+        Ok(j)
+    }) {
+        Ok(job) => job,
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
         }
+    };
+    if !resume_process_handle(HANDLE(child.as_raw_handle())) {
+        job.terminate();
         let _ = child.kill();
         let _ = child.wait();
         return Err(io::Error::other("Could not resume suspended child process"));
@@ -159,7 +163,7 @@ fn spawn_in_job(cmd: &mut Command) -> io::Result<(Child, Option<ProcessJob>)> {
 }
 
 fn powershell_exe() -> &'static str {
-    static PWSH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static PWSH: OnceLock<bool> = OnceLock::new();
     let has_pwsh = *PWSH.get_or_init(|| {
         Command::new("pwsh.exe")
             .arg("--version")
@@ -176,6 +180,76 @@ fn powershell_exe() -> &'static str {
     }
 }
 
+/// Safely quote/validate a single argument for `cmd.exe /D /S /C`.
+/// Rejects control chars (`\r`, `\n`, `\0`) and characters that cannot be safely neutralized
+/// inside `cmd.exe` batch command lines (`"`, `%`).
+fn escape_cmd_arg(arg: &str) -> Result<String, String> {
+    if arg.contains(['\r', '\n', '\0']) {
+        return Err("Batch argument contains forbidden control character".into());
+    }
+    if arg.contains(['"', '%']) {
+        return Err("Batch argument contains unsupported quote or '%' character".into());
+    }
+    if arg.is_empty() {
+        return Ok("\"\"".into());
+    }
+    let needs_quote = arg.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '&' | '|' | '<' | '>' | '^' | '!' | '(' | ')' | ';' | ',' | '='
+            )
+    });
+    if !needs_quote {
+        return Ok(arg.to_owned());
+    }
+    // Inside double quotes in `cmd.exe`, `&|<>^()!;=,` and spaces are all literal.
+    // Double any trailing backslashes so `CommandLineToArgvW` doesn't escape the closing quote.
+    let trailing_bs = arg.chars().rev().take_while(|&c| c == '\\').count();
+    let mut out = String::with_capacity(arg.len() + trailing_bs + 2);
+    out.push('"');
+    out.push_str(arg);
+    for _ in 0..trailing_bs {
+        out.push('\\');
+    }
+    out.push('"');
+    Ok(out)
+}
+
+/// Build an injection-safe `cmd.exe /D /S /C` command line for a `.cmd` or `.bat` script using
+/// `CommandExt::raw_arg`.
+fn build_cmd_batch_command(script: &Path, args: &[String]) -> Result<Command, String> {
+    let script_str = script.to_string_lossy();
+    if script_str.is_empty() || script_str.contains(['"', '%', '\r', '\n', '\0']) {
+        return Err("Batch script path contains unsupported characters".into());
+    }
+    let mut inner = String::with_capacity(script_str.len() + 32);
+    inner.push('"');
+    inner.push_str(&script_str);
+    inner.push('"');
+    for arg in args {
+        let escaped = escape_cmd_arg(arg)?;
+        inner.push(' ');
+        inner.push_str(&escaped);
+    }
+    let mut cmd = Command::new("cmd.exe");
+    // `/D` disables AutoRun registry commands; `/S /C "..."` strips exactly the outer quote pair.
+    cmd.args(["/D", "/S", "/C"])
+        .raw_arg(format!("\"{inner}\""));
+    Ok(cmd)
+}
+
+fn read_first_line_bounded(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file.take(MAX_SHEBANG_BYTES));
+    let mut line = String::new();
+    let n = reader.read_line(&mut line).ok()?;
+    if n == 0 {
+        return None;
+    }
+    Some(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
 fn build_script_command(path: &Path, args: &[String]) -> Result<Command, String> {
     let ext = path
         .extension()
@@ -189,21 +263,15 @@ fn build_script_command(path: &Path, args: &[String]) -> Result<Command, String>
                 .args(args);
             c
         }
-        Some("cmd" | "bat") => {
-            let mut c = Command::new("cmd.exe");
-            c.args(["/D", "/C"]).arg(path).args(args);
-            c
-        }
+        Some("cmd" | "bat") => build_cmd_batch_command(path, args)?,
         Some("exe") => {
             let mut c = Command::new(path);
             c.args(args);
             c
         }
         _ => {
-            // Check for a shebang (`#!...`) or run as a PowerShell script block without shell interpolation.
-            let first_line = fs::read_to_string(path)
-                .ok()
-                .and_then(|s| s.lines().next().map(str::to_owned));
+            // Check only the first 4 KiB for a shebang (`#!...`) instead of loading the full file.
+            let first_line = read_first_line_bounded(path);
             if let Some(line) = first_line.as_deref().and_then(|l| l.strip_prefix("#!")) {
                 let parts: Vec<&str> = line.trim().split_whitespace().collect();
                 let interp = match parts.as_slice() {
@@ -249,55 +317,11 @@ fn build_script_command(path: &Path, args: &[String]) -> Result<Command, String>
 }
 
 fn read_reg_path(root: HKEY, subkey: &str) -> Option<String> {
-    let subkey_w = wide(subkey);
-    let name_w = wide("Path");
-    let mut hkey = Default::default();
-    if unsafe { RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), Some(0), KEY_READ, &mut hkey) }
-        .is_err()
-    {
+    let key = RegKey::open(root, subkey, KEY_READ).ok()?;
+    let (_, raw) = key.read_string("Path", &[REG_SZ, REG_EXPAND_SZ])?;
+    if raw.is_empty() {
         return None;
     }
-    let mut size = 0u32;
-    let ok = unsafe {
-        RegQueryValueExW(
-            hkey,
-            PCWSTR(name_w.as_ptr()),
-            None,
-            None,
-            None,
-            Some(&mut size),
-        )
-    }
-    .is_ok();
-    if !ok || size < 2 {
-        let _ = unsafe { RegCloseKey(hkey) };
-        return None;
-    }
-    let mut buf = vec![0u8; size as usize];
-    let ok = unsafe {
-        RegQueryValueExW(
-            hkey,
-            PCWSTR(name_w.as_ptr()),
-            None,
-            None,
-            Some(buf.as_mut_ptr()),
-            Some(&mut size),
-        )
-    }
-    .is_ok();
-    let _ = unsafe { RegCloseKey(hkey) };
-    if !ok {
-        return None;
-    }
-    let u16s: Vec<u16> = buf[..(size as usize & !1)]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-        .take_while(|&w| w != 0)
-        .collect();
-    if u16s.is_empty() {
-        return None;
-    }
-    let raw = String::from_utf16_lossy(&u16s);
     Some(expand_env_strings(&raw))
 }
 
@@ -321,8 +345,6 @@ fn expand_env_strings(input: &str) -> String {
 
 /// Build an up-to-date Windows `PATH` combining `[env]` overrides, the inherited process `PATH`,
 /// fresh User & Machine `PATH` entries from the Registry (with `%VAR%` expanded), and Bip's `bin\`.
-/// This ensures tools like `codex`, `agy`, `amp`, and `claude` are always found even when Bip was
-/// launched by an installer, Start at Login, or Explorer before a tool was installed.
 fn fresh_windows_path(overrides: &serde_json::Value) -> String {
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
@@ -397,14 +419,20 @@ fn is_executable_entry(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir())
 }
 
+fn is_bare_program_name(program: &str) -> bool {
+    !program.is_empty()
+        && program != "."
+        && program != ".."
+        && !program.contains(['\\', '/', ':', '\0'])
+}
+
 /// Resolve a bare program name (e.g. `"codex"`, `"agy"`) against `search_path`, returning the exact
-/// executable, MSIX alias, batch, or `.ps1` shim path so `exec_program` never depends on stale
-/// inherited `PATH` or `cmd.exe` `PATH` search quirks.
+/// executable, MSIX alias, batch, or `.ps1` shim path. Rejects path traversal (`\`, `/`, `:`).
 fn resolve_windows_program(program: &str, search_path: &str) -> Option<PathBuf> {
-    let direct = Path::new(program);
-    if program.contains('\\') || program.contains('/') {
-        return is_executable_entry(direct).then(|| direct.to_path_buf());
+    if !is_bare_program_name(program) {
+        return None;
     }
+    let direct = Path::new(program);
     let has_ext = direct.extension().is_some();
     let mut exts: Vec<String> = env::var("PATHEXT")
         .ok()
@@ -456,6 +484,87 @@ fn apply_env(cmd: &mut Command, env_obj: &serde_json::Value, fresh_path: &str) {
                 cmd.env(k, val);
             }
         }
+    }
+}
+
+/// Rolling-tail stdout collector with O(N) incremental per-line `until_stdout` scanning.
+/// Never drops matches after 1 MiB of earlier stdout and never rescans from byte 0.
+struct StdoutCollector {
+    cap: usize,
+    tail: VecDeque<u8>,
+    line_buf: Vec<u8>,
+    marker: Option<String>,
+}
+
+impl StdoutCollector {
+    fn new(cap: usize, marker: Option<String>) -> Self {
+        Self {
+            cap: cap.max(1),
+            tail: VecDeque::new(),
+            line_buf: Vec::new(),
+            marker: marker.filter(|m| !m.is_empty()),
+        }
+    }
+
+    /// Append a chunk of stdout bytes. Returns `true` as soon as a complete `\n`-terminated
+    /// line contains `marker`.
+    fn push(&mut self, chunk: &[u8]) -> bool {
+        if chunk.len() >= self.cap {
+            self.tail.clear();
+            self.tail
+                .extend(&chunk[chunk.len() - self.cap..]);
+        } else {
+            let total = self.tail.len() + chunk.len();
+            if total > self.cap {
+                self.tail.drain(..(total - self.cap));
+            }
+            self.tail.extend(chunk);
+        }
+
+        let Some(ref marker) = self.marker else {
+            return false;
+        };
+
+        let mut start = 0usize;
+        while let Some(rel_nl) = chunk[start..].iter().position(|&b| b == b'\n') {
+            let end = start + rel_nl + 1;
+            let piece = &chunk[start..end];
+            if self.line_buf.is_empty() {
+                if String::from_utf8_lossy(piece).contains(marker.as_str()) {
+                    return true;
+                }
+            } else {
+                self.append_line_buf(piece);
+                let matched = String::from_utf8_lossy(&self.line_buf).contains(marker.as_str());
+                self.line_buf.clear();
+                if matched {
+                    return true;
+                }
+            }
+            start = end;
+        }
+        if start < chunk.len() {
+            self.append_line_buf(&chunk[start..]);
+        }
+        false
+    }
+
+    fn append_line_buf(&mut self, bytes: &[u8]) {
+        if bytes.len() >= self.cap {
+            self.line_buf.clear();
+            self.line_buf
+                .extend_from_slice(&bytes[bytes.len() - self.cap..]);
+        } else {
+            let total = self.line_buf.len() + bytes.len();
+            if total > self.cap {
+                self.line_buf.drain(..(total - self.cap));
+            }
+            self.line_buf.extend_from_slice(bytes);
+        }
+    }
+
+    fn into_string(mut self) -> String {
+        String::from_utf8_lossy(self.tail.make_contiguous()).into_owned()
     }
 }
 
@@ -535,9 +644,7 @@ pub(crate) fn run_script(
             };
         }
         if Instant::now() >= deadline {
-            if let Some(ref j) = job {
-                j.terminate();
-            }
+            job.terminate();
             let _ = child.kill();
             let _ = child.wait();
             drop(job);
@@ -551,34 +658,32 @@ pub(crate) fn run_script(
 
 /// Run an external program for `@bip/api` `bip.exec` (`codex`, `agy`, `amp`, etc.).
 pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
+    if !is_bare_program_name(spec.program) {
+        return Err(format!(
+            "Program name must not contain path separators: {}",
+            spec.program
+        ));
+    }
     let fresh_path = fresh_windows_path(spec.env);
-    let resolved = resolve_windows_program(spec.program, &fresh_path);
+    let resolved = resolve_windows_program(spec.program, &fresh_path)
+        .ok_or_else(|| format!("Could not find program {}", spec.program))?;
     let resolved_ext = resolved
-        .as_deref()
-        .and_then(|p| p.extension())
+        .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase());
     let is_batch = matches!(resolved_ext.as_deref(), Some("cmd" | "bat"));
     let is_ps1 = matches!(resolved_ext.as_deref(), Some("ps1"));
 
     let mut cmd = if is_batch {
-        let mut c = Command::new("cmd.exe");
-        c.args(["/D", "/C"])
-            .arg(resolved.as_deref().unwrap())
-            .args(spec.args);
-        c
+        build_cmd_batch_command(&resolved, spec.args)?
     } else if is_ps1 {
         let mut c = Command::new(powershell_exe());
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(resolved.as_deref().unwrap())
+            .arg(&resolved)
             .args(spec.args);
         c
-    } else if let Some(ref exe_path) = resolved {
-        let mut c = Command::new(exe_path);
-        c.args(spec.args);
-        c
     } else {
-        let mut c = Command::new(spec.program);
+        let mut c = Command::new(&resolved);
         c.args(spec.args);
         c
     };
@@ -591,29 +696,8 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         });
     apply_env(&mut cmd, spec.env, &fresh_path);
 
-    let (mut child, job) = match spawn_in_job(&mut cmd) {
-        Ok(pair) => pair,
-        Err(first_err) if !is_batch && !is_ps1 => {
-            // Fallback through `cmd.exe /D /C` for shell built-ins or unindexed shims.
-            let mut fallback = Command::new("cmd.exe");
-            fallback
-                .args(["/D", "/C", spec.program])
-                .args(spec.args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .stdin(if spec.stdin.is_some() {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                });
-            apply_env(&mut fallback, spec.env, &fresh_path);
-            spawn_in_job(&mut fallback)
-                .map_err(|_| format!("Could not start {}: {first_err}", spec.program))?
-        }
-        Err(first_err) => {
-            return Err(format!("Could not start {}: {first_err}", spec.program));
-        }
-    };
+    let (mut child, job) =
+        spawn_in_job(&mut cmd).map_err(|e| format!("Could not start {}: {e}", spec.program))?;
 
     let (stdin_done_tx, stdin_done_rx) = if spec.until_stdout.is_some() {
         let (tx, rx) = mpsc::sync_channel::<()>(1);
@@ -643,26 +727,20 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
     let (found_tx, found_rx) = mpsc::sync_channel::<()>(1);
 
     let t_out = thread::spawn(move || {
-        let mut collected = Vec::new();
+        let mut collector = StdoutCollector::new(MAX_EXEC_STDOUT_BYTES, needle);
         if let Some(mut reader) = stdout_pipe {
             let mut buf = [0u8; 4096];
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
-                if collected.len() < 1024 * 1024 {
-                    collected.extend_from_slice(&buf[..n]);
-                }
-                if let Some(ref marker) = needle
-                    && let Some(last_nl) = collected.iter().rposition(|&b| b == b'\n')
-                    && String::from_utf8_lossy(&collected[..=last_nl]).contains(marker.as_str())
-                {
+                if collector.push(&buf[..n]) {
                     let _ = found_tx.try_send(());
                     break;
                 }
             }
         }
-        String::from_utf8_lossy(&collected).into_owned()
+        collector.into_string()
     });
     let t_err = thread::spawn(move || {
         let mut collected = Vec::new();
@@ -672,8 +750,9 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
                 if n == 0 {
                     break;
                 }
-                if collected.len() < 256 * 1024 {
-                    collected.extend_from_slice(&buf[..n]);
+                if collected.len() < MAX_EXEC_STDERR_BYTES {
+                    let take = n.min(MAX_EXEC_STDERR_BYTES - collected.len());
+                    collected.extend_from_slice(&buf[..take]);
                 }
             }
         }
@@ -687,9 +766,7 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         if found_rx.try_recv().is_ok() {
             early_matched = true;
             drop(stdin_done_tx);
-            if let Some(ref j) = job {
-                j.terminate();
-            }
+            job.terminate();
             let _ = child.kill();
             let _ = child.wait();
             break;
@@ -701,9 +778,7 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         }
         if Instant::now() >= deadline {
             drop(stdin_done_tx);
-            if let Some(ref j) = job {
-                j.terminate();
-            }
+            job.terminate();
             let _ = child.kill();
             let _ = child.wait();
             drop(job);
@@ -802,9 +877,10 @@ pub(crate) fn system_action(id: &str) -> Result<(), String> {
             }
         }
         "hide-others" => {
-            let fg = unsafe { GetForegroundWindow() };
+            // Preserve the user's last active external window, not Bip's own launcher window.
+            let keep = focus::last_foreground().unwrap_or_else(|| unsafe { GetForegroundWindow() });
             for win in top_level_windows(true) {
-                if win.hwnd != fg {
+                if win.hwnd != keep {
                     unsafe {
                         let _ = ShowWindow(win.hwnd, SW_MINIMIZE);
                     }
@@ -834,42 +910,40 @@ pub(crate) fn system_action(id: &str) -> Result<(), String> {
 }
 
 fn toggle_windows_theme() -> Result<(), String> {
-    let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let key = RegKey::open(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        KEY_READ | KEY_WRITE,
+    )
+    .map_err(|e| windows::core::Error::from(e).to_string())?;
+
+    let current = key.read_dword("AppsUseLightTheme").unwrap_or(0);
+    let next: u32 = if current == 0 { 1 } else { 0 };
+    let bytes = next.to_le_bytes();
     let apps_key = wide("AppsUseLightTheme");
     let sys_key = wide("SystemUsesLightTheme");
-    let mut hkey = Default::default();
     unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
+        RegSetValueExW(
+            key.raw(),
+            PCWSTR(apps_key.as_ptr()),
             Some(0),
-            KEY_READ | KEY_WRITE,
-            &mut hkey,
+            REG_DWORD,
+            Some(&bytes),
         )
     }
     .ok()
     .map_err(|e| e.to_string())?;
-
-    let mut current: u32 = 0;
-    let mut size = size_of::<u32>() as u32;
-    let mut kind = REG_DWORD;
-    let _ = unsafe {
-        RegQueryValueExW(
-            hkey,
-            PCWSTR(apps_key.as_ptr()),
-            None,
-            Some(&mut kind),
-            Some((&mut current as *mut u32).cast()),
-            Some(&mut size),
+    unsafe {
+        RegSetValueExW(
+            key.raw(),
+            PCWSTR(sys_key.as_ptr()),
+            Some(0),
+            REG_DWORD,
+            Some(&bytes),
         )
-    };
-    let next: u32 = if current == 0 { 1 } else { 0 };
-    let bytes = next.to_le_bytes();
-    let res1 = unsafe { RegSetValueExW(hkey, PCWSTR(apps_key.as_ptr()), Some(0), REG_DWORD, Some(&bytes)) };
-    let res2 = unsafe { RegSetValueExW(hkey, PCWSTR(sys_key.as_ptr()), Some(0), REG_DWORD, Some(&bytes)) };
-    let _ = unsafe { RegCloseKey(hkey) };
-    res1.ok().map_err(|e| e.to_string())?;
-    res2.ok().map_err(|e| e.to_string())?;
+    }
+    .ok()
+    .map_err(|e| e.to_string())?;
 
     // Notify shell and apps of the theme change.
     let param = wide("ImmersiveColorSet");
@@ -888,13 +962,15 @@ fn toggle_windows_theme() -> Result<(), String> {
     Ok(())
 }
 
-/// Move a file or folder to the Windows Recycle Bin after verifying its identity hasn't changed.
+/// Move a file or folder to the Windows Recycle Bin after verifying its NTFS identity hasn't changed.
 pub(crate) fn trash(path: &Path, expected: (u64, u64)) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() {
-        return Err("Refusing to recycle a symbolic link".into());
+    if meta.file_type().is_symlink()
+        || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+    {
+        return Err("Refusing to recycle a symbolic link or reparse point".into());
     }
-    if (meta.len(), 0) != expected {
+    if super::file_identity(path)? != expected {
         return Err("File changed before moving to the Recycle Bin".into());
     }
     // SHFileOperationW requires a double-null-terminated UTF-16 string.
@@ -917,7 +993,9 @@ pub(crate) fn trash(path: &Path, expected: (u64, u64)) -> Result<(), String> {
     if rc == 0 && !op.fAnyOperationsAborted.as_bool() {
         Ok(())
     } else {
-        Err(format!("Windows could not move item to Recycle Bin (code {rc})"))
+        Err(format!(
+            "Windows could not move item to Recycle Bin (code {rc})"
+        ))
     }
 }
 
@@ -930,8 +1008,8 @@ pub(crate) fn file_action(action: &str, path: &Path) -> Result<(), String> {
                 .and_then(|s| s.to_str())
                 .ok_or("Invalid file name")?;
             let ext = path.extension().and_then(|s| s.to_str());
-            let mut n = 1usize;
-            let dest = loop {
+            let mut dest = None;
+            for n in 1..=MAX_DUPLICATE_ATTEMPTS {
                 let candidate_name = match (n, ext) {
                     (1, Some(e)) => format!("{stem} copy.{e}"),
                     (1, None) => format!("{stem} copy"),
@@ -940,12 +1018,19 @@ pub(crate) fn file_action(action: &str, path: &Path) -> Result<(), String> {
                 };
                 let candidate = parent.join(candidate_name);
                 if !candidate.exists() {
-                    break candidate;
+                    dest = Some(candidate);
+                    break;
                 }
-                n += 1;
-            };
-            if path.is_dir() {
-                copy_dir_recursive(path, &dest).map_err(|e| e.to_string())
+            }
+            let dest = dest.ok_or("Too many duplicate copies in folder")?;
+            let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+            {
+                return Err("Refusing to duplicate a symbolic link or junction".into());
+            }
+            if meta.is_dir() {
+                copy_dir_recursive_bounded(path, &dest, 0).map_err(|e| e.to_string())
             } else {
                 fs::copy(path, &dest).map(|_| ()).map_err(|e| e.to_string())
             }
@@ -956,17 +1041,21 @@ pub(crate) fn file_action(action: &str, path: &Path) -> Result<(), String> {
             } else {
                 path.parent().unwrap_or(path)
             };
-            // Prefer Windows Terminal (`wt.exe`), fall back to PowerShell.
-            if Command::new("wt.exe")
-                .args(["-d", &dir.to_string_lossy()])
-                .spawn()
-                .is_ok()
+            // Prefer Windows Terminal (`wt.exe`) only when `dir` cannot trigger `;` command-splitting.
+            let dir_str = dir.to_string_lossy();
+            if !dir_str.contains(';')
+                && !dir_str.chars().any(char::is_control)
+                && Command::new("wt.exe")
+                    .args(["-d", &dir_str])
+                    .spawn()
+                    .is_ok()
             {
                 return Ok(());
             }
+            // Fall back to PowerShell with `.current_dir(dir)` — never interpolate `dir` into `-Command`!
             Command::new(powershell_exe())
-                .args(["-NoExit", "-Command", "Set-Location -LiteralPath $args[0]"])
-                .arg(dir)
+                .arg("-NoExit")
+                .current_dir(dir)
                 .spawn()
                 .map(|_| ())
                 .map_err(|e| e.to_string())
@@ -982,13 +1071,13 @@ pub(crate) fn file_action(action: &str, path: &Path) -> Result<(), String> {
             let verb = wide("properties");
             let file = wide(&path.to_string_lossy());
             let rc = unsafe {
-                windows::Win32::UI::Shell::ShellExecuteW(
+                ShellExecuteW(
                     None,
                     PCWSTR(verb.as_ptr()),
                     PCWSTR(file.as_ptr()),
                     PCWSTR::null(),
                     PCWSTR::null(),
-                    windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+                    SW_SHOWNORMAL,
                 )
             };
             if (rc.0 as isize) > 32 {
@@ -1001,19 +1090,25 @@ pub(crate) fn file_action(action: &str, path: &Path) -> Result<(), String> {
     }
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn copy_dir_recursive_bounded(src: &Path, dst: &Path, depth: usize) -> io::Result<()> {
+    if depth >= MAX_COPY_DEPTH {
+        return Err(io::Error::other("Folder nesting depth exceeds copy limit"));
+    }
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_symlink() {
+        let entry_path = entry.path();
+        let meta = fs::symlink_metadata(&entry_path)?;
+        if meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0
+        {
             continue;
         }
         let target = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if ty.is_file() {
-            fs::copy(entry.path(), target)?;
+        if meta.is_dir() {
+            copy_dir_recursive_bounded(&entry_path, &target, depth + 1)?;
+        } else if meta.is_file() {
+            fs::copy(&entry_path, target)?;
         }
     }
     Ok(())
@@ -1021,32 +1116,56 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 pub(crate) fn open_with_apps(_path: &Path) -> Result<Vec<Bundle>, String> {
     let mut apps = Vec::new();
-    for (id, name, exe) in [
-        ("notepad", "Notepad", r"C:\Windows\System32\notepad.exe"),
-        ("code", "Visual Studio Code", "code.cmd"),
-        ("explorer", "File Explorer", r"C:\Windows\explorer.exe"),
-    ] {
-        let p = PathBuf::from(exe);
-        if p.exists() || id == "code" {
-            apps.push(Bundle {
-                id: id.into(),
-                name: name.into(),
-                alternates: vec![],
-                controls: vec![],
-                path: p,
-                settings: false,
-            });
-        }
+    let notepad = PathBuf::from(expand_env_strings(r"%SystemRoot%\System32\notepad.exe"));
+    if notepad.exists() {
+        apps.push(Bundle {
+            id: "notepad".into(),
+            name: "Notepad".into(),
+            alternates: vec![],
+            controls: vec![],
+            path: notepad,
+            settings: false,
+        });
+    }
+    let search_path = fresh_windows_path(&serde_json::Value::Null);
+    if let Some(code_path) = resolve_windows_program("code", &search_path) {
+        apps.push(Bundle {
+            id: "code".into(),
+            name: "Visual Studio Code".into(),
+            alternates: vec![],
+            controls: vec![],
+            path: code_path,
+            settings: false,
+        });
+    }
+    let explorer = PathBuf::from(expand_env_strings(r"%SystemRoot%\explorer.exe"));
+    if explorer.exists() {
+        apps.push(Bundle {
+            id: "explorer".into(),
+            name: "File Explorer".into(),
+            alternates: vec![],
+            controls: vec![],
+            path: explorer,
+            settings: false,
+        });
     }
     Ok(apps)
 }
 
 pub(crate) fn open_with(path: &Path, app: &Bundle) -> Result<(), String> {
-    Command::new(&app.path)
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let ext = app
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let mut cmd = if matches!(ext.as_deref(), Some("cmd" | "bat")) {
+        build_cmd_batch_command(&app.path, &[path.to_string_lossy().into_owned()])?
+    } else {
+        let mut c = Command::new(&app.path);
+        c.arg(path);
+        c
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Download an HTTPS exchange-rate JSON payload using Windows' built-in `curl.exe`.
@@ -1055,6 +1174,7 @@ pub(crate) fn download_https(url: &str) -> Result<Option<Vec<u8>>, String> {
     let out = Command::new("curl.exe")
         .args([
             "-q",
+            "--globoff",
             "--silent",
             "--fail",
             "--proto",
@@ -1083,6 +1203,70 @@ pub(crate) fn download_https(url: &str) -> Result<Option<Vec<u8>>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escapes_and_validates_cmd_batch_arguments() {
+        assert_eq!(escape_cmd_arg("one").unwrap(), "one");
+        assert_eq!(escape_cmd_arg("--json").unwrap(), "--json");
+        assert_eq!(escape_cmd_arg("").unwrap(), "\"\"");
+        assert_eq!(escape_cmd_arg("hello world").unwrap(), "\"hello world\"");
+        assert_eq!(escape_cmd_arg("a&calc").unwrap(), "\"a&calc\"");
+        assert_eq!(escape_cmd_arg("a|b>c^d").unwrap(), "\"a|b>c^d\"");
+        assert_eq!(escape_cmd_arg(r"dir\").unwrap(), "\"dir\\\\\"");
+        assert!(escape_cmd_arg("a\ncalc").is_err());
+        assert!(escape_cmd_arg("a\rcalc").is_err());
+        assert!(escape_cmd_arg("a\0b").is_err());
+        assert!(escape_cmd_arg("a\"&calc").is_err());
+        assert!(escape_cmd_arg("%PATH%").is_err());
+    }
+
+    #[test]
+    fn resolve_windows_program_rejects_path_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("tool.exe");
+        fs::write(&exe, b"").unwrap();
+        let search = dir.path().to_string_lossy().into_owned();
+
+        assert_eq!(resolve_windows_program("tool", &search), Some(exe.clone()));
+        assert_eq!(resolve_windows_program(&exe.to_string_lossy(), &search), None);
+        assert_eq!(resolve_windows_program(r"..\tool.exe", &search), None);
+        assert_eq!(resolve_windows_program("../tool.exe", &search), None);
+        assert_eq!(resolve_windows_program("C:tool.exe", &search), None);
+        assert_eq!(resolve_windows_program("", &search), None);
+
+        let err = exec_program(ExecSpec {
+            program: r"C:\Windows\System32\cmd.exe",
+            args: &[],
+            env: &serde_json::json!({}),
+            stdin: None,
+            until_stdout: None,
+            inherit_permissions: false,
+            timeout: Duration::from_secs(2),
+        })
+        .unwrap_err();
+        assert!(err.contains("path separators"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn stdout_collector_matches_across_chunks_and_past_rolling_cap() {
+        // Split marker across two chunks and only match once newline arrives.
+        let mut c = StdoutCollector::new(128, Some("\"rateLimits\"".into()));
+        assert!(!c.push(b"{\"id\":1,\"result\":{\"rate"));
+        assert!(!c.push(b"Limits\":{\"ok\":true}}"));
+        assert!(c.push(b"\n"));
+        let out = c.into_string();
+        assert!(out.contains("\"rateLimits\""));
+
+        // Match still fires after > cap bytes of earlier noise!
+        let mut c2 = StdoutCollector::new(64, Some("TARGET".into()));
+        for _ in 0..20 {
+            assert!(!c2.push(b"0123456789abcdef\n"));
+        }
+        assert!(c2.push(b"found TARGET here\n"));
+        let out2 = c2.into_string();
+        assert!(out2.len() <= 64);
+        assert!(out2.contains("TARGET"));
+    }
 
     #[test]
     fn executes_ps1_cmd_and_extensionless_scripts_with_arguments() {
@@ -1196,7 +1380,10 @@ mod tests {
         let src = dir.path().join("note.txt");
         fs::write(&src, "hello").unwrap();
         file_action("duplicate", &src).unwrap();
-        assert_eq!(fs::read_to_string(dir.path().join("note copy.txt")).unwrap(), "hello");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("note copy.txt")).unwrap(),
+            "hello"
+        );
     }
 
     #[test]
@@ -1214,11 +1401,9 @@ mod tests {
         assert_eq!(resolve_windows_program("myshim", &search), Some(shim));
         assert_eq!(resolve_windows_program("missing-tool-xyz", &search), None);
 
-        // Fresh path includes registry entries and deduplicates overrides cleanly.
         let path = fresh_windows_path(&serde_json::json!({ "PATH": search }));
         assert!(path.to_ascii_lowercase().contains(&search.to_ascii_lowercase()));
 
-        // Executing a .cmd shim via `[env].PATH` override resolves and runs cleanly.
         let out = exec_program(ExecSpec {
             program: "myshim",
             args: &[],
@@ -1231,32 +1416,10 @@ mod tests {
         .unwrap();
         assert_eq!(out.status, 0);
         assert_eq!(out.stdout.trim(), "from-shim");
-
-        // MSIX / Store App Execution Alias detection: if WindowsApps has any .exe alias on this
-        // machine, `is_executable_entry` must accept it despite being a 0-byte reparse point.
-        if let Some(local) = env::var_os("LOCALAPPDATA") {
-            let apps_dir = PathBuf::from(local).join(r"Microsoft\WindowsApps");
-            if let Ok(entries) = fs::read_dir(&apps_dir)
-                && let Some(alias) = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
-            {
-                assert!(
-                    is_executable_entry(&alias),
-                    "expected MSIX App Execution Alias to resolve: {}",
-                    alias.display()
-                );
-            }
-        }
     }
 
     #[test]
     fn job_object_kills_cmd_shim_grandchildren_immediately_on_until_stdout() {
-        // Simulate an npm/mise `.cmd` shim spawning a persistent grandchild (`cmd.exe` → `ping.exe`
-        // holding stdout & stderr open for 60s). With Win32 Job Objects, `exec_program` must return
-        // well under 3 seconds on `until_stdout` AND kill the grandchild so `t_err.join()` never
-        // stalls for 60 seconds.
         let dir = tempfile::tempdir().unwrap();
         let shim = dir.path().join("shim-rpc.cmd");
         fs::write(

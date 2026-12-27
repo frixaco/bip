@@ -202,10 +202,15 @@ impl Clipboard {
         kind: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Entry>, String> {
-        self.lock()?
-            .store
-            .search(query, kind, limit)
-            .map_err(message)
+        let mut entries = {
+            self.lock()?
+                .store
+                .search_raw(query, kind, limit)
+                .map_err(message)?
+        };
+        // Check filesystem existence outside the Clipboard mutex to avoid stalling on slow mounts.
+        store::populate_missing(&mut entries);
+        Ok(entries)
     }
 
     pub fn pin(&self, id: i64, pinned: bool) -> Result<(), String> {

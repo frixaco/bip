@@ -12,6 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./scripts/check-boundaries
+      - name: Validate bundled extensions
+        run: ./scripts/prove --extensions-only
 
   macos:
     name: macOS build & test
@@ -19,18 +21,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
+      - name: Cache NSH SDK
+        uses: actions/cache@v4
+        with:
+          path: target/nsh-0.11.0
+          key: nsh-sdk-${{ runner.os }}-${{ runner.arch }}-0.11.0
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Check NSH bridge & TSX
         run: scripts/nsh check
+      - name: Validate bundled extensions
+        run: ./scripts/prove --extensions-only
       - name: Run NSH UI tests
+        shell: bash
         run: |
-          set -e
-          for f in tests/*.test.tsx; do
-            scripts/nsh test "$f"
-          done
+          set -euo pipefail
+          suites=(tests/*.test.tsx)
+          # Warm up the headless runner once so parallel suites do not contend on compilation.
+          ./scripts/nsh test "${suites[0]}"
+          if [ "${#suites[@]}" -gt 1 ]; then
+            printf '%s\0' "${suites[@]:1}" | xargs -0 -n 1 -P 4 ./scripts/nsh test
+          fi
 
   windows:
     name: Windows build & test
@@ -40,8 +57,44 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
+      - name: Cache NSH SDK
+        uses: actions/cache@v4
+        with:
+          path: target/nsh-0.11.0
+          key: nsh-sdk-${{ runner.os }}-${{ runner.arch }}-0.11.0
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked
       - name: Check NSH bridge & TSX
         shell: pwsh
         run: ./scripts/nsh.ps1 check
+      - name: Run NSH UI tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $nshScript = (Resolve-Path "./scripts/nsh.ps1").Path
+          $suites = @(Get-ChildItem -Path tests -Filter "*.test.tsx" | Sort-Object Name | ForEach-Object { $_.FullName })
+          if ($suites.Count -eq 0) {
+            throw "No UI test suites found in tests/"
+          }
+          # Warm up the headless runner once so parallel suites do not contend on compilation.
+          & $nshScript test $suites[0]
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($suites.Count -gt 1) {
+            $failed = @($suites[1..($suites.Count - 1)] | ForEach-Object -ThrottleLimit 4 -Parallel {
+              $ErrorActionPreference = "Continue"
+              $output = & $using:nshScript test $_ 2>&1
+              $code = $LASTEXITCODE
+              [pscustomobject]@{
+                Suite = Split-Path -Leaf $_
+                Code = $code
+                Output = ($output | Out-String)
+              }
+            } | ForEach-Object {
+              Write-Host $_.Output
+              if ($_.Code -ne 0) { $_ }
+            })
+            if ($failed.Count -gt 0) {
+              Write-Error ("UI test failures: " + (($failed | ForEach-Object { $_.Suite }) -join ", "))
+              exit 1
+            }
+          }

@@ -13,8 +13,16 @@ struct BipWindow: Codable {
 
 private func trustedForWindows() -> Bool {
     if #available(macOS 27.3, *) {
-        let target = kAXTrustedCheckOptionTargetBundleIdentifier as String
-        return AXIsProcessTrustedWithOptions([target: kAXTrustedCheckTargetAllApplications] as CFDictionary)
+        // Dynamically resolve macOS 27.3+ constants so compilation succeeds on the macOS 26 SDK.
+        let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let keySym = dlsym(rtldDefault, "kAXTrustedCheckOptionTargetBundleIdentifier"),
+              let allSym = dlsym(rtldDefault, "kAXTrustedCheckTargetAllApplications"),
+              let key = keySym.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee?.takeUnretainedValue(),
+              let all = allSym.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee?.takeUnretainedValue()
+        else {
+            return false
+        }
+        return AXIsProcessTrustedWithOptions([key as String: all] as CFDictionary)
     }
     return AXIsProcessTrusted()
 }

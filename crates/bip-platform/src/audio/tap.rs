@@ -14,6 +14,7 @@ use std::{
     cell::UnsafeCell,
     ffi::c_void,
     mem::transmute,
+    panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
         Arc,
@@ -74,16 +75,19 @@ struct Format {
     reserved: u32,
 }
 
+fn is_stereo_format(f: Format, rate: f64) -> bool {
+    (8_000.0..=384_000.0).contains(&rate)
+        && f.rate == rate
+        && f.kind.to_be_bytes() == *b"lpcm"
+        && f.flags & 0x23 == 1
+        && f.stride == 8
+        && f.channels == 2
+        && f.bits == 32
+}
+
 pub fn stereo(stream: u32, rate: f64) -> bool {
-    global(b"sfmt").read::<Format>(stream).is_ok_and(|f| {
-        (8_000.0..=384_000.0).contains(&rate)
-            && f.rate == rate
-            && f.kind.to_be_bytes() == *b"lpcm"
-            && f.flags & 0x23 == 1
-            && f.stride == 8
-            && f.channels == 2
-            && f.bits == 32
-    })
+    // SAFETY: kAudioStreamPropertyVirtualFormat returns an AudioStreamBasicDescription (Format).
+    unsafe { global(b"sfmt").read::<Format>(stream) }.is_ok_and(|f| is_stereo_format(f, rate))
 }
 
 #[repr(C)]
@@ -109,6 +113,7 @@ struct Usage {
 struct Controls {
     volume: AtomicU16,
     signal: AtomicBool,
+    callback_seen: AtomicBool,
     invalid: AtomicBool,
 }
 
@@ -153,6 +158,7 @@ unsafe fn render(
     if signal {
         controls.signal.store(true, Relaxed);
     }
+    controls.callback_seen.store(true, Relaxed);
     true
 }
 
@@ -176,7 +182,7 @@ struct Tap {
     device: u32,
     proc: usize,
     controls: Arc<Controls>,
-    last_signal: Instant,
+    last_callback: Instant,
 }
 
 impl Drop for Tap {
@@ -205,10 +211,14 @@ impl Stream for Tap {
         self.controls.volume.store(percent, Relaxed);
     }
     fn healthy(&mut self) -> bool {
-        if self.controls.signal.swap(false, Relaxed) {
-            self.last_signal = Instant::now();
+        // Normal playback silence (quiet passages or paused media) still receives
+        // CoreAudio IO callbacks; only mark unhealthy if callbacks stop arriving
+        // or the callback reported an invalid layout/sample/reentry/panic.
+        if self.controls.callback_seen.swap(false, Relaxed) {
+            self.last_callback = Instant::now();
         }
-        !self.controls.invalid.load(Relaxed) && self.last_signal.elapsed() < Duration::from_secs(2)
+        !self.controls.invalid.load(Relaxed)
+            && self.last_callback.elapsed() < Duration::from_secs(2)
     }
 }
 
@@ -237,7 +247,7 @@ pub fn start(app: &Process, device: &Output, percent: u16) -> Result<Box<dyn Str
         device: 0,
         proc: 0,
         controls: Arc::default(),
-        last_signal: Instant::now(),
+        last_callback: Instant::now(),
     };
     route.set_volume(percent);
     let class = AnyClass::get(c"CATapDescription").ok_or("Process taps unavailable")?;
@@ -250,7 +260,9 @@ pub fn start(app: &Process, device: &Output, percent: u16) -> Result<Box<dyn Str
     );
     let description: Retained<AnyObject> = unsafe {
         let alloc: Allocated<AnyObject> = msg_send![class, alloc];
-        let desc: Retained<AnyObject> = msg_send![alloc, initStereoMixdownOfProcesses: &*ids];
+        let desc: Option<Retained<AnyObject>> =
+            msg_send![alloc, initStereoMixdownOfProcesses: &*ids];
+        let desc = desc.ok_or("Could not create process tap description")?;
         let _: () = msg_send![&*desc, setPrivate: true];
         // CATapMutedWhenTapped: the original plays until our reader actually starts.
         let _: () = msg_send![&*desc, setMuteBehavior: 2isize];
@@ -319,15 +331,23 @@ pub fn start(app: &Process, device: &Output, percent: u16) -> Result<Box<dyn Str
               _: *const c_void,
               dst: *mut c_void,
               _: *const c_void| {
-            // Reject reentry rather than waiting or aliasing the limiter during a device change.
-            if busy.swap(true, std::sync::atomic::Ordering::Acquire) {
+            // Never unwind across CoreAudio's C++ IO thread frame.
+            let ok = catch_unwind(AssertUnwindSafe(|| {
+                // Reject reentry rather than waiting or aliasing the limiter during a device change.
+                if busy.swap(true, std::sync::atomic::Ordering::Acquire) {
+                    controls.invalid.store(true, Relaxed);
+                    return;
+                }
+                let rendered = unsafe { render(src.cast(), dst.cast(), &controls, &mut *limiter.get()) };
+                busy.store(false, std::sync::atomic::Ordering::Release);
+                if !rendered {
+                    controls.invalid.store(true, Relaxed);
+                }
+            }));
+            if ok.is_err() {
+                busy.store(false, std::sync::atomic::Ordering::Release);
                 controls.invalid.store(true, Relaxed);
-                return;
             }
-            if !unsafe { render(src.cast(), dst.cast(), &controls, &mut *limiter.get()) } {
-                controls.invalid.store(true, Relaxed);
-            }
-            busy.store(false, std::sync::atomic::Ordering::Release);
         },
     );
     check(
@@ -351,7 +371,8 @@ pub fn start(app: &Process, device: &Output, percent: u16) -> Result<Box<dyn Str
     };
     input(b"suse").write(id, usage)?;
     usage.enabled = 0;
-    input(b"suse").read_into(id, &mut usage)?;
+    // SAFETY: kAudioDevicePropertyIOProcStreamUsage uses AudioHardwareIOProcStreamUsage (Usage).
+    unsafe { input(b"suse").read_into(id, &mut usage) }?;
     if usage.count != 1 || usage.enabled == 0 || !input(b"stm#").ids(device.id)?.is_empty() {
         return Err("Cannot verify tap-only input".into());
     }
@@ -370,7 +391,7 @@ pub fn start(app: &Process, device: &Output, percent: u16) -> Result<Box<dyn Str
     }
     current(device.id)?;
     preflight()?;
-    route.last_signal = Instant::now();
+    route.last_callback = Instant::now();
     Ok(Box::new(route))
 }
 
@@ -396,6 +417,7 @@ mod tests {
         let mut limiter = Limiter::new(48_000.0);
         controls.volume.store(50, Relaxed);
         assert!(unsafe { render(&src, &mut dst, &controls, &mut limiter) });
+        assert!(controls.callback_seen.load(Relaxed));
         assert_eq!(output[299], [0.005, -0.005]);
         controls.volume.store(0, Relaxed);
         controls.signal.store(false, Relaxed);
@@ -407,5 +429,56 @@ mod tests {
         dst.buffer.channels = 2;
         dst.buffer.bytes -= 8;
         assert!(!unsafe { render(&src, &mut dst, &controls, &mut limiter) });
+    }
+
+    #[test]
+    fn silent_playback_keeps_callback_alive_and_non_finite_samples_fail() {
+        let mut silent = [[0.0, 0.0]; 16];
+        let mut output = [[0.0, 0.0]; 16];
+        let make_list = |data: *mut [f32; 2]| List {
+            count: 1,
+            buffer: Buffer {
+                channels: 2,
+                bytes: (16 * 8) as u32,
+                data,
+            },
+        };
+        let src = make_list(silent.as_mut_ptr());
+        let mut dst = make_list(output.as_mut_ptr());
+        let controls = Controls::default();
+        let mut limiter = Limiter::new(48_000.0);
+        controls.volume.store(80, Relaxed);
+        assert!(unsafe { render(&src, &mut dst, &controls, &mut limiter) });
+        assert!(!controls.signal.load(Relaxed));
+        assert!(controls.callback_seen.load(Relaxed));
+
+        // Non-finite samples (NaN / Inf) must be rejected immediately.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            silent[0] = [bad, 0.0];
+            assert!(!unsafe { render(&src, &mut dst, &controls, &mut limiter) });
+        }
+    }
+
+    #[test]
+    fn stereo_format_checks_rate_pcm_flags_and_geometry() {
+        let valid = Format {
+            rate: 48_000.0,
+            kind: u32::from_be_bytes(*b"lpcm"),
+            flags: 0x09, // float + packed (non-interleaved bit 0x20 clear, big-endian 0x02 clear)
+            packet: 8,
+            frames: 1,
+            stride: 8,
+            channels: 2,
+            bits: 32,
+            reserved: 0,
+        };
+        assert!(is_stereo_format(valid, 48_000.0));
+        assert!(!is_stereo_format(valid, 44_100.0));
+        assert!(!is_stereo_format(Format { rate: 4_000.0, ..valid }, 4_000.0));
+        assert!(!is_stereo_format(Format { flags: 0x29, ..valid }, 48_000.0)); // non-interleaved
+        assert!(!is_stereo_format(Format { flags: 0x03, ..valid }, 48_000.0)); // big-endian
+        assert!(!is_stereo_format(Format { channels: 1, ..valid }, 48_000.0));
+        assert!(!is_stereo_format(Format { bits: 16, ..valid }, 48_000.0));
+        assert!(!is_stereo_format(Format { stride: 4, ..valid }, 48_000.0));
     }
 }

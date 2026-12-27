@@ -85,8 +85,7 @@ pub(super) fn describe(
     {
         let path = std::str::from_utf8(bytes)
             .ok()
-            .and_then(|s| Url::parse(s).ok())
-            .and_then(|url| url.to_file_path().ok())
+            .and_then(|s| bip_platform::util::file_uri_to_path(s.trim()))
             .ok_or("Invalid clipboard file reference")?;
         files.push(path);
     }

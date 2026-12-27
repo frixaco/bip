@@ -17,14 +17,26 @@ const HELP: &str = "Usage: bip --version
        bip keep-awake [2h | until HH:MM | extend 30m | stop | toggle | status]
        bip ext new <name> | reload <name>
        bip config check | schema
-       bip island push --id ID --title TITLE [--progress 0..1] [--when BUNDLE_ID]
-       bip island end --id ID [--title RESULT]
+       bip island push --id ID --title TITLE [--progress 0..1] [--when BUNDLE_ID] [--sound done|attention]
+       bip island end --id ID [--title RESULT] [--sound done|attention]
        bip island list
        bip servers list | open ID | stop ID [--force]
 
 Use a server ID from `bip servers list`. Stops require confirmation in Bip.";
 
+fn is_help_request(args: &[&str]) -> bool {
+    match args {
+        ["--help" | "-h"] => true,
+        [_, "--help" | "-h", ..] => true,
+        [sub, rest @ ..] if *sub != "run" => rest.iter().any(|&a| a == "--help" || a == "-h"),
+        _ => false,
+    }
+}
+
 fn request(args: &[&str]) -> Result<Value, String> {
+    if is_help_request(args) {
+        return Err(HELP.into());
+    }
     Ok(match args {
         ["run", id, args @ ..] if !id.trim().is_empty() => {
             json!({"method":"run","id":id,"args":args})
@@ -61,6 +73,10 @@ fn request(args: &[&str]) -> Result<Value, String> {
                 }
                 req[key] = match key {
                     "id" | "title" => json!(value),
+                    "sound" if matches!(*value, "done" | "attention") => json!(value),
+                    "sound" => {
+                        return Err("Sound must be \"done\" or \"attention\"".into());
+                    }
                     "when" if *action == "push" => json!(value),
                     "progress" if *action == "push" => json!(
                         value
@@ -132,13 +148,16 @@ fn events(args: &[&str]) -> Result<(), String> {
 }
 
 fn run(args: &[&str]) -> Result<(), String> {
+    if is_help_request(args) {
+        println!("{HELP}");
+        return Ok(());
+    }
     match args {
         ["--lid-guard"] => bip_platform::lid::run_guard()?,
         ["ext", "new", name] => scaffold::create(name)?,
         ["config", "check"] => config_check()?,
         ["config", "schema"] => config_schema()?,
         ["events", rest @ ..] => events(rest)?,
-        ["--help" | "-h"] => println!("{HELP}"),
         ["--version" | "-V" | "version"] => println!(
             "bip {} (protocol {})",
             env!("CARGO_PKG_VERSION"),
@@ -222,5 +241,87 @@ mod tests {
         assert!(parse_events_count(&["--count", "-1"]).is_err());
         assert!(parse_events_count(&["--count"]).is_err());
         assert!(parse_events_count(&["--extra", "1"]).is_err());
+    }
+
+    #[test]
+    fn subcommand_parsing_and_help_interception() {
+        assert_eq!(
+            request(&["search", "hello", "world"]).unwrap(),
+            json!({"method":"search","query":"hello world"})
+        );
+        assert_eq!(
+            request(&["keep-awake"]).unwrap(),
+            json!({"method":"power.start","value":""})
+        );
+        assert_eq!(
+            request(&["keep-awake", "2h"]).unwrap(),
+            json!({"method":"power.start","value":"2h"})
+        );
+        assert_eq!(
+            request(&["keep-awake", "until", "18:00"]).unwrap(),
+            json!({"method":"power.start","value":"until 18:00"})
+        );
+        assert_eq!(
+            request(&["keep-awake", "extend", "30m"]).unwrap(),
+            json!({"method":"power.extend","value":"30m"})
+        );
+        assert_eq!(
+            request(&["keep-awake", "stop"]).unwrap(),
+            json!({"method":"power.stop"})
+        );
+        assert_eq!(
+            request(&["ext", "reload", "amp"]).unwrap(),
+            json!({"method":"ext.reload","name":"amp"})
+        );
+        assert_eq!(
+            request(&["servers", "list"]).unwrap(),
+            json!({"method":"servers.list"})
+        );
+        assert_eq!(
+            request(&["servers", "open", "srv-1"]).unwrap(),
+            json!({"method":"servers.open","id":"srv-1"})
+        );
+        assert_eq!(
+            request(&["island", "list"]).unwrap(),
+            json!({"method":"island.list"})
+        );
+
+        // --sound flag on island push and end
+        assert_eq!(
+            request(&[
+                "island", "push", "--id", "t1", "--title", "Approval", "--sound", "attention"
+            ])
+            .unwrap(),
+            json!({"method":"island.push","id":"t1","title":"Approval","sound":"attention"})
+        );
+        assert_eq!(
+            request(&["island", "end", "--id", "t1", "--sound", "done"]).unwrap(),
+            json!({"method":"island.end","id":"t1","sound":"done"})
+        );
+        assert!(request(&["island", "end", "--id", "t1", "--sound", "beep"]).is_err());
+
+        // --help / -h must be intercepted and never sent as RPC payloads.
+        for help_args in [
+            vec!["--help"],
+            vec!["-h"],
+            vec!["run", "--help"],
+            vec!["search", "--help"],
+            vec!["keep-awake", "--help"],
+            vec!["keep-awake", "-h"],
+            vec!["island", "push", "--help"],
+            vec!["ext", "reload", "--help"],
+            vec!["servers", "--help"],
+        ] {
+            assert!(is_help_request(&help_args), "{help_args:?}");
+            assert!(request(&help_args).is_err(), "{help_args:?}");
+            assert!(run(&help_args).is_ok(), "{help_args:?}");
+        }
+
+        // `bip run <id> --help` forwards `--help` as an argument to the target command.
+        assert!(!is_help_request(&["run", "cmd:demo", "--help"]));
+        assert_eq!(
+            request(&["run", "cmd:demo", "--help"]).unwrap(),
+            json!({"method":"run","id":"cmd:demo","args":["--help"]})
+        );
     }
 }

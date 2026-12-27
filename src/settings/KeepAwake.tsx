@@ -3,8 +3,13 @@ import { Button } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { power, runPower } from "../state/power";
-import { capabilities, configPathFor, message, profile, save } from "../state/profile";
+import { capabilities, configPathFor, message, parseDurationMs, profile, save } from "../state/profile";
 import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
+
+export function parseUnplugDelaySeconds(value: string | undefined): number {
+  const ms = parseDurationMs(value, 0);
+  return Math.max(0, Math.round(ms / 1000));
+}
 import { cardSurface } from "../ui/tokens";
 import { Accessibility } from "./Accessibility";
 
@@ -206,7 +211,7 @@ function Session() {
   );
 }
 
-function Steps(p: { id: string; title: string; note?: string; value: number; max: number; unit: string; set: (n: number) => Promise<void> }) {
+function Steps(p: { id: string; title: string; note?: string; value: number; max: number; unit: string; set: (n: number) => Promise<unknown> }) {
   const saving = signal(false);
   async function step(delta: number) {
     if (saving()) return;
@@ -304,11 +309,17 @@ export function KeepAwake() {
     setupError.set("");
     try {
       await runPower("setup");
-      if (!lid()) await save("keep_awake", "lid_closed", true);
+      if (!lid()) {
+        const ok = await save("keep_awake", "lid_closed", true);
+        if (!ok) setupError.set(message() || "Could not save closed-lid preference.");
+      }
     }
     catch (e) {
       setupError.set(String(e));
-      if (!power().lidReady && lid()) await save("keep_awake", "lid_closed", false);
+      if (!power().lidReady && lid()) {
+        const ok = await save("keep_awake", "lid_closed", false);
+        if (!ok) setupError.set(message() || String(e));
+      }
     }
     finally {
       authorizing.set(false);
@@ -405,8 +416,8 @@ export function KeepAwake() {
         <Steps
           id="unplug_delay"
           title="Delay after unplugging"
-          value={parseInt(prefs()?.unplug_delay ?? "0s")}
-          max={60}
+          value={parseUnplugDelaySeconds(prefs()?.unplug_delay)}
+          max={Math.max(60, parseUnplugDelaySeconds(prefs()?.unplug_delay))}
           unit="s"
           set={n => save("keep_awake", "unplug_delay", `${n}s`)}
         />

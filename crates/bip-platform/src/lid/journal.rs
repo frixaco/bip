@@ -106,3 +106,66 @@ impl Journal {
         File::open(&self.data)?.sync_all()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn journal_round_trips_and_removes_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::lock(dir.path(), false).unwrap();
+        assert_eq!(journal.read().unwrap(), None);
+
+        let marker = Marker {
+            sleep: true,
+            brightness: Some(0.5),
+        };
+        journal.write(Some(marker)).unwrap();
+        assert_eq!(journal.read().unwrap(), Some(marker));
+
+        journal.write(None).unwrap();
+        assert_eq!(journal.read().unwrap(), None);
+    }
+
+    #[test]
+    fn journal_rejects_corrupt_json_wrong_version_bad_permissions_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::lock(dir.path(), false).unwrap();
+        let state = dir.path().join(STATE);
+
+        // Corrupt JSON
+        fs::write(&state, b"{not json").unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(journal.read().is_err());
+
+        // Version != 1
+        fs::write(&state, b"[2,true,null]").unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(journal.read().is_err());
+
+        // Brightness out of range
+        fs::write(&state, b"[1,true,1.5]").unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(journal.read().is_err());
+
+        // Overly permissive file mode (0o644)
+        fs::write(&state, b"[1,true,0.5]").unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(journal.read().is_err());
+
+        // Oversized file (> 128 bytes)
+        fs::write(&state, vec![b' '; 200]).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(journal.read().is_err());
+
+        // Symlink rejected via O_NOFOLLOW
+        fs::remove_file(&state).unwrap();
+        let target = dir.path().join("real.json");
+        fs::write(&target, b"[1,true,0.5]").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&target, &state).unwrap();
+        assert!(journal.read().is_err());
+    }
+}

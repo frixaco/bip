@@ -127,13 +127,11 @@ test("Keep Awake card disables +30m when Off, enables and extends when active, a
   ]);
 });
 
-test("extension launcher card mounts via ExtensionSurface and pushes dynamic ⌘K card actions", async () => {
+test("extension launcher card mounts via ExtensionSurface in App and pushes dynamic ⌘K card actions + shortcuts", async () => {
   const triggered: Array<{ widget: string; actionId: string }> = [];
 
-  const app = await open("./WidgetsHarness.tsx", {
+  const app = await open("../App.tsx", {
     platform: "macos",
-    width: 748,
-    height: 476,
     host: {},
     modules: {
       "bip-native": {
@@ -171,8 +169,13 @@ test("extension launcher card mounts via ExtensionSurface and pushes dynamic ⌘
   await app.waitUntil(() => triggered.length === 1);
   expect(triggered).toEqual([{ widget: "ai-usage/limits", actionId: "refresh" }]);
 
+  // Pressing mod+2 while the card is selected triggers Antigravity directly.
+  await app.keyboard.press("mod+2");
+  await app.waitUntil(() => triggered.length === 2);
+  expect(triggered[1]).toEqual({ widget: "ai-usage/limits", actionId: "antigravity" });
+
   // Pressing Enter while the card is selected triggers its primary action.
   await app.keyboard.press("enter");
-  await app.waitUntil(() => triggered.length === 2);
-  expect(triggered[1]).toEqual({ widget: "ai-usage/limits", actionId: "codex" });
+  await app.waitUntil(() => triggered.length === 3);
+  expect(triggered[2]).toEqual({ widget: "ai-usage/limits", actionId: "codex" });
 });

@@ -36,6 +36,15 @@
 #define AppPublisher "frixaco"
 #define AppURL "https://github.com/frixaco/bip"
 
+; Strip any semver -prerelease or +build suffix for numeric Windows VersionInfoVersion.
+#define NumericVersion AppVersion
+#if Pos("-", NumericVersion) > 0
+  #define NumericVersion Copy(NumericVersion, 1, Pos("-", NumericVersion) - 1)
+#endif
+#if Pos("+", NumericVersion) > 0
+  #define NumericVersion Copy(NumericVersion, 1, Pos("+", NumericVersion) - 1)
+#endif
+
 [Setup]
 ; Stable GUID for Bip on Windows so upgrades cleanly replace in place.
 AppId={{8E9E4C53-6C2B-4E1A-A6D7-2C7C3B1F09E1}
@@ -46,7 +55,7 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
-VersionInfoVersion={#AppVersion}.{#AppBuild}
+VersionInfoVersion={#NumericVersion}.{#AppBuild}
 VersionInfoProductName={#AppName}
 VersionInfoProductVersion={#AppVersion}
 VersionInfoDescription={#AppName} Installer
@@ -114,8 +123,8 @@ Root: HKA; Subkey: "Software\Classes\bip\shell\open\command"; ValueType: string;
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppExeName}"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExeName}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#AppExeName}"; ValueType: string; ValueName: "Path"; ValueData: "{app};{app}\bin"
 
-; Start at Login (matches crates/bip-platform/src/windows/login.rs exact key & format)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
+; Start at Login (matches HKA install scope: HKCU per-user, HKLM machine-wide)
+Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#AppName}"; ValueData: """{app}\{#AppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
@@ -145,17 +154,11 @@ end;
 function NormalizeDir(const S: string): string;
 begin
   Result := Trim(S);
+  while (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') do
+    Result := Trim(Copy(Result, 2, Length(Result) - 2));
   while (Length(Result) > 1) and (Result[Length(Result)] = '\') do
     Delete(Result, Length(Result), 1);
   Result := Lowercase(Result);
-end;
-
-procedure StopRunningBip;
-var
-  ResultCode: Integer;
-begin
-  Exec('taskkill.exe', '/IM {#AppExeName} /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(250);
 end;
 
 procedure AddDirToPath(const DirToAdd: string);
@@ -244,35 +247,31 @@ begin
     RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', NewPath);
 end;
 
-procedure RemoveOwnedLoginEntry;
+procedure RemoveOwnedLoginEntryFrom(const RootKey: Integer);
 var
-  Existing, Expected: string;
+  Existing, Expected, ExpectedUnquoted: string;
 begin
-  if RegQueryStringValue(HKEY_CURRENT_USER, RunSubkey, '{#AppName}', Existing) then
+  if RegQueryStringValue(RootKey, RunSubkey, '{#AppName}', Existing) then
   begin
-    Expected := Lowercase('"' + ExpandConstant('{app}\{#AppExeName}') + '"');
+    ExpectedUnquoted := Lowercase(ExpandConstant('{app}\{#AppExeName}'));
+    Expected := '"' + ExpectedUnquoted + '"';
     if (Lowercase(Trim(Existing)) = Expected) or
-       (Lowercase(Trim(Existing)) = Lowercase(ExpandConstant('{app}\{#AppExeName}'))) then
-      RegDeleteValue(HKEY_CURRENT_USER, RunSubkey, '{#AppName}');
+       (Lowercase(Trim(Existing)) = ExpectedUnquoted) then
+      RegDeleteValue(RootKey, RunSubkey, '{#AppName}');
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): string;
+procedure RemoveOwnedLoginEntry;
 begin
-  StopRunningBip;
-  Result := '';
+  RemoveOwnedLoginEntryFrom(EnvRootKey);
+  if IsAdminInstallMode then
+    RemoveOwnedLoginEntryFrom(HKEY_CURRENT_USER);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('addpath') then
     AddDirToPath(ExpandConstant('{app}\bin'));
-end;
-
-function InitializeUninstall: Boolean;
-begin
-  StopRunningBip;
-  Result := True;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

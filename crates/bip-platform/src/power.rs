@@ -164,23 +164,28 @@ fn warning(settings: &str) -> Option<String> {
     ))
 }
 
-#[test]
-fn only_never_display_timers_name_their_power_sources() {
-    let timers = |battery, ac| {
-        warning(&format!(
-            "Battery Power:\n sleep 0\n displaysleep   {battery}\nAC Power:\n displaysleep\t{ac}\nUPS Power:\n displaysleep 0"
-        ))
-    };
-    assert_eq!(timers(30, 20), None);
-    assert_eq!(
-        timers(30, 0).unwrap(),
-        "macOS never turns the screen off on the charger. Set a time in Lock Screen settings."
-    );
-    assert!(timers(0, 20).unwrap().contains("on battery."));
-    assert!(
-        timers(0, 0)
-            .unwrap()
-            .contains("on battery or on the charger.")
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_never_display_timers_name_their_power_sources() {
+        let timers = |battery, ac| {
+            warning(&format!(
+                "Battery Power:\n sleep 0\n displaysleep   {battery}\nAC Power:\n displaysleep\t{ac}\nUPS Power:\n displaysleep 0"
+            ))
+        };
+        assert_eq!(timers(30, 20), None);
+        assert_eq!(
+            timers(30, 0).unwrap(),
+            "macOS never turns the screen off on the charger. Set a time in Lock Screen settings."
+        );
+        assert!(timers(0, 20).unwrap().contains("on battery."));
+        assert!(
+            timers(0, 0)
+                .unwrap()
+                .contains("on battery or on the charger.")
+        );
+    }
 }
 }

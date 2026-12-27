@@ -254,7 +254,7 @@ fn inline_translation_requires_a_language_name_and_preserves_the_phrase() {
     let mut c = load(dir.path());
     for (input, text, language) in [
         ("今は今 in english", "今は今", "English"),
-        ("\"Good Night!\" INTO fre", "Good Night!", "French"),
+        ("\"Good Night!\" INTO fren", "Good Night!", "French"),
         ("What’s in a Name? in germ", "What’s in a Name?", "German"),
     ] {
         let rows = c.search(input);
@@ -272,15 +272,17 @@ fn inline_translation_requires_a_language_name_and_preserves_the_phrase() {
         "gh cat in french",
         "1 usd in eur",
         "hello in de",
+        "dinner in spa",
         "hello in spa ce",
         "我 in ja",
         "\"\" in german",
     ] {
         assert!(!c.search(q).iter().any(|r| r.group == "Translate"), "{q}");
     }
+    // Disabling [calculator] must not disable inline translation.
     c.edit("calculator", "enabled", false.into()).unwrap();
     assert!(
-        !c.search("今は今 in english")
+        c.search("今は今 in english")
             .iter()
             .any(|r| r.group == "Translate")
     );

@@ -44,6 +44,19 @@ impl DragGesture {
         }
     }
 
+    fn on_press_down(&mut self, pos: (f64, f64), clicks: u32, disabled: bool) {
+        if disabled {
+            *self = Self::default();
+            return;
+        }
+        if clicks == 0 {
+            return;
+        }
+        self.origin = Some(pos);
+        self.started = false;
+        self.entered_pressed = false;
+    }
+
     fn on_move(&mut self, pos: (f64, f64), left_pressed: bool, disabled: bool) -> bool {
         if disabled {
             *self = Self::default();
@@ -102,16 +115,24 @@ fn event_point(event: &MouseEvent) -> (f64, f64) {
     )
 }
 
+fn press_point(event: &PressEvent) -> (f64, f64) {
+    (
+        f64::from(event.page_position.x.0),
+        f64::from(event.page_position.y.0),
+    )
+}
+
 fn launch_drag(paths: &Prop<Vec<String>>) {
     let list = paths.get();
     if list.is_empty() {
         return;
     }
     spawn(async move {
-        let _ = run_on_main_thread(move || {
-            let _ = bip_platform::island::drag::begin_file_drag(&list);
-        })
-        .await;
+        match run_on_main_thread(move || bip_platform::island::drag::begin_file_drag(&list)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => eprintln!("bip: file drag failed: {error}"),
+            Err(error) => eprintln!("bip: file drag dispatch failed: {error}"),
+        }
     });
 }
 
@@ -126,6 +147,8 @@ pub fn FileDragSource(props: FileDragSourceProps) -> impl IntoElement {
 
     let enter_gesture = Rc::clone(&gesture);
     let enter_disabled = disabled;
+    let down_gesture = Rc::clone(&gesture);
+    let down_disabled = disabled;
     let move_gesture = Rc::clone(&gesture);
     let move_paths = paths;
     let move_disabled = disabled;
@@ -143,6 +166,11 @@ pub fn FileDragSource(props: FileDragSourceProps) -> impl IntoElement {
                 enter_disabled.get(),
             );
             enter_gesture.set(state);
+        })
+        .on_press_down(move |event: &PressEvent| {
+            let mut state = down_gesture.get();
+            state.on_press_down(press_point(event), event.clicks, down_disabled.get());
+            down_gesture.set(state);
         })
         .on_mouse_move(move |event: &MouseEvent| {
             let mut state = move_gesture.get();
@@ -222,7 +250,20 @@ mod tests {
     fn disabled_source_never_starts_drag() {
         let mut g = DragGesture::default();
         g.on_enter((10.0, 10.0), false, true);
+        g.on_press_down((10.0, 10.0), 1, true);
         assert!(!g.on_move((30.0, 10.0), true, true));
         assert!(!g.on_leave((60.0, 10.0), true, true));
+    }
+
+    #[test]
+    fn press_down_captures_fresh_origin_instead_of_stale_hover() {
+        let mut g = DragGesture::default();
+        // Hover at (10, 10), then pointer jumps and presses down at (100, 100).
+        g.on_enter((10.0, 10.0), false, false);
+        g.on_press_down((100.0, 100.0), 1, false);
+        // Tiny 1pt jitter from press point must NOT falsely exceed threshold against stale (10, 10).
+        assert!(!g.on_move((101.0, 101.0), true, false));
+        // Dragging past threshold from (100, 100) starts cleanly.
+        assert!(g.on_move((106.0, 100.0), true, false));
     }
 }

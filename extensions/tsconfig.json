@@ -7,5 +7,5 @@
       "nsh/*": ["../.nsh/types/nsh/*.d.ts"]
     }
   },
-  "include": ["**/*.tsx"]
+  "include": ["**/*.ts", "**/*.tsx"]
 }

@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from "nsh";
+import { Storage, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { History } from "../src/features/clipboard";
 import { Emoji } from "../src/features/emoji";
@@ -8,12 +8,27 @@ import { ManageExtensions } from "../src/features/extensions";
 import { profile } from "../src/state/profile";
 import { Control } from "../src/ui";
 
-type Tab = "clipboard" | "emoji" | "mixer" | "cleaning" | "extensions";
+export type HarnessTab = "clipboard" | "emoji" | "mixer" | "cleaning" | "extensions";
 
-mount(() => {
-  const tab = signal<Tab>("clipboard");
+const VALID_TABS = new Set<string>(["clipboard", "emoji", "mixer", "cleaning", "extensions"]);
+
+export function FeatureViewsHarness(p: { initialTab?: HarnessTab } = {}) {
+  const tab = signal<HarnessTab | null>(p.initialTab ?? null);
   const lastEvent = signal("");
-  const cleaningOpen = signal(false);
+  const cleaningOpen = signal(p.initialTab === "cleaning");
+
+  if (!p.initialTab) {
+    void Storage.getItem("harness.tab")
+      .then(raw => {
+        if (tab() !== null) return;
+        const chosen: HarnessTab = raw && VALID_TABS.has(raw) ? (raw as HarnessTab) : "clipboard";
+        if (chosen === "cleaning") cleaningOpen.set(true);
+        tab.set(chosen);
+      })
+      .catch(() => {
+        if (tab() === null) tab.set("clipboard");
+      });
+  }
 
   // Seed a minimal profile for ManageExtensions & Mixer opt-in tests.
   profile.set({
@@ -25,16 +40,21 @@ mount(() => {
     values: {},
   });
 
+  function selectTab(next: HarnessTab) {
+    cleaningOpen.set(next === "cleaning");
+    tab.set(next);
+  }
+
   return (
     <>
       <Window id="main" title="Feature Views Harness">
         <View class="flex-1 bg-background">
           <View class="flex-row items-center gap-1.5 px-3 py-1.5 border-b border-divider">
-            <Control id="tab-clipboard" label="Clipboard" selected={tab() === "clipboard"} press={() => { cleaningOpen.set(false); tab.set("clipboard"); }} />
-            <Control id="tab-emoji" label="Emoji" selected={tab() === "emoji"} press={() => { cleaningOpen.set(false); tab.set("emoji"); }} />
-            <Control id="tab-mixer" label="Mixer" selected={tab() === "mixer"} press={() => { cleaningOpen.set(false); tab.set("mixer"); }} />
-            <Control id="tab-cleaning" label="Cleaning" selected={tab() === "cleaning"} press={() => { tab.set("cleaning"); cleaningOpen.set(true); }} />
-            <Control id="tab-extensions" label="Extensions" selected={tab() === "extensions"} press={() => { cleaningOpen.set(false); tab.set("extensions"); }} />
+            <Control id="tab-clipboard" label="Clipboard" selected={tab() === "clipboard"} press={() => selectTab("clipboard")} />
+            <Control id="tab-emoji" label="Emoji" selected={tab() === "emoji"} press={() => selectTab("emoji")} />
+            <Control id="tab-mixer" label="Mixer" selected={tab() === "mixer"} press={() => selectTab("mixer")} />
+            <Control id="tab-cleaning" label="Cleaning" selected={tab() === "cleaning"} press={() => selectTab("cleaning")} />
+            <Control id="tab-extensions" label="Extensions" selected={tab() === "extensions"} press={() => selectTab("extensions")} />
             <Text testID="harness-event" class="ml-auto text-[11px] text-muted-foreground">{lastEvent()}</Text>
           </View>
 
@@ -77,4 +97,6 @@ mount(() => {
       </If>
     </>
   );
-});
+}
+
+mount(() => <FeatureViewsHarness />);

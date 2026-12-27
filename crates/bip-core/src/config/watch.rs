@@ -28,8 +28,10 @@ fn manifests(root: &Path) -> Manifests {
 }
 
 fn directories(path: &Path, files: &[Layer], extensions: &Manifests) -> HashSet<PathBuf> {
-    let root = path.parent().unwrap();
     let mut dirs = HashSet::new();
+    let Some(root) = path.parent() else {
+        return dirs;
+    };
     let mut add = |dir: &Path| {
         if let Some(parent) = dir.ancestors().find(|p| p.is_dir()) {
             dirs.insert(
@@ -42,8 +44,10 @@ fn directories(path: &Path, files: &[Layer], extensions: &Manifests) -> HashSet<
     // Include empty config.d and the logical parents, not just the files in
     // the current merge. Editors and stow can replace either end of a link.
     add(root);
-    if root.is_symlink() {
-        add(root.parent().unwrap());
+    if root.is_symlink()
+        && let Some(parent) = root.parent()
+    {
+        add(parent);
     }
     add(&root.join("config.d"));
     add(&root.join("commands"));
@@ -52,8 +56,12 @@ fn directories(path: &Path, files: &[Layer], extensions: &Manifests) -> HashSet<
         add(dir);
     }
     for layer in files {
-        add(layer.path.parent().unwrap());
-        add(layer.target.parent().unwrap());
+        if let Some(parent) = layer.path.parent() {
+            add(parent);
+        }
+        if let Some(parent) = layer.target.parent() {
+            add(parent);
+        }
     }
     dirs
 }
@@ -91,11 +99,15 @@ impl Config {
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Box<dyn Send>, String> {
         let path = std::path::absolute(&self.path).map_err(|e| e.to_string())?;
+        let root = path
+            .parent()
+            .ok_or_else(|| "Expected a config.toml path with a parent directory".to_owned())?
+            .to_path_buf();
         let host = self.host.clone();
         let mut previous = layers(&path, &host);
-        let mut theme_layer = Layer::read(path.parent().unwrap().join("theme.toml"));
-        let mut commands = crate::commands::rows(&platform, path.parent().unwrap());
-        let mut extensions = manifests(path.parent().unwrap());
+        let mut theme_layer = Layer::read(root.join("theme.toml"));
+        let mut commands = crate::commands::rows(&platform, &root);
+        let mut extensions = manifests(&root);
         let mut dirs = directories(&path, previous.as_deref().unwrap_or_default(), &extensions);
         let (tx, rx) = async_channel::bounded(1);
         let mut watcher = listen(&dirs, tx.clone())?;
@@ -113,8 +125,8 @@ impl Config {
                         break;
                     }
                     let current = layers(&path, &host);
-                    let current_theme = Layer::read(path.parent().unwrap().join("theme.toml"));
-                    let entries = manifests(path.parent().unwrap());
+                    let current_theme = Layer::read(root.join("theme.toml"));
+                    let entries = manifests(&root);
                     if let Ok(files) = &current {
                         let mut watched = files.clone();
                         if let Ok(theme) = &current_theme {
@@ -129,7 +141,7 @@ impl Config {
                             let _ = tx.try_send(());
                         }
                     }
-                    let next = crate::commands::rows(&platform, path.parent().unwrap());
+                    let next = crate::commands::rows(&platform, &root);
                     if (previous != current
                         || theme_layer != current_theme
                         || commands != next

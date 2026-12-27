@@ -14,9 +14,13 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs,
     io::Read,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
     process::{Command as ProcessCommand, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -24,6 +28,21 @@ const INSTALL_MAX_FILES: usize = 128;
 const INSTALL_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const INSTALL_MAX_DEPTH: usize = 16;
 const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(60);
+const GIT_OUTPUT_CAP: usize = 64 * 1024;
+
+static SECRET_PRESENCE_CACHE: Mutex<BTreeMap<(String, String), bool>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn invalidate_secret_cache(owner: &str, key: Option<&str>) {
+    let mut cache = crate::lock_mutex(&SECRET_PRESENCE_CACHE);
+    match key {
+        Some(k) => {
+            cache.remove(&(owner.to_owned(), k.to_owned()));
+        }
+        None => {
+            cache.retain(|(o, _), _| o != owner);
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SurfaceMeta {
@@ -146,12 +165,16 @@ struct SettingDef {
     placeholder: Option<String>,
 }
 
-fn valid_entry(path: &str) -> bool {
-    path.ends_with(".tsx") && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
+pub(super) fn valid_entry(path: &str) -> bool {
+    path.ends_with(".tsx")
+        && !path.contains('\\')
+        && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
 }
 
-fn valid_task(path: &str) -> bool {
-    path.ends_with(".ts") && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
+pub(super) fn valid_task(path: &str) -> bool {
+    path.ends_with(".ts")
+        && !path.contains('\\')
+        && !path.split('/').any(|s| matches!(s, "" | "." | ".."))
 }
 
 pub(super) use bip_core::extensions::valid_key as slug;
@@ -340,20 +363,25 @@ pub(super) fn bundled_root_from_exe(exe: &Path) -> Option<PathBuf> {
         let mac_dir = contents.join("Resources").join("Extensions");
         return mac_dir.is_dir().then_some(mac_dir);
     }
-    for candidate in [dir.join("Extensions"), dir.join("resources").join("Extensions")] {
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
+    [
+        dir.join("Extensions"),
+        dir.join("resources").join("Extensions"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_dir())
+}
+
+pub(super) fn bundled_root_from(env: Option<PathBuf>, exe: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = env.filter(|v| !v.as_os_str().is_empty()) {
+        return path.is_dir().then_some(path);
     }
-    None
+    bundled_root_from_exe(exe?)
 }
 
 pub fn bundled_root() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("BIP_BUNDLED_EXTENSIONS_DIR").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(dir);
-        return path.is_dir().then_some(path);
-    }
-    bundled_root_from_exe(&std::env::current_exe().ok()?)
+    let env = std::env::var_os("BIP_BUNDLED_EXTENSIONS_DIR").map(PathBuf::from);
+    let exe = std::env::current_exe().ok();
+    bundled_root_from(env, exe.as_deref())
 }
 
 pub(super) fn read(dir: &Dir, path: &str) -> Result<String, String> {
@@ -433,11 +461,6 @@ pub(super) fn read_access_with_bundled(
     Ok((manifest(&dir, Some(name))?.access, is_bundled))
 }
 
-#[cfg(test)]
-pub(super) fn read_access(root: &Path, name: &str) -> Result<Access, String> {
-    read_access_in(root, bundled_root().as_deref(), name)
-}
-
 pub(super) fn validate_setting_value(
     user_root: &Path,
     bundled_root: Option<&Path>,
@@ -493,6 +516,21 @@ pub(super) fn validate_secret_setting(
         .ok_or_else(|| format!("Unknown secret setting `{key}`"))?;
     let _ = def;
     Ok(())
+}
+
+/// Read all declared `type = "secret"` setting keys from `<user_root>/<name>/extension.toml`.
+pub(super) fn secret_setting_keys(user_root: &Path, name: &str) -> Vec<String> {
+    let Ok(dir) = open_dir(user_root, name) else {
+        return Vec::new();
+    };
+    let Ok(m) = manifest(&dir, Some(name)) else {
+        return Vec::new();
+    };
+    m.setting
+        .into_iter()
+        .filter(|s| s.kind == "secret")
+        .map(|s| s.key)
+        .collect()
 }
 
 fn exists_in_bundled(bundled_root: Option<&Path>, name: &str) -> bool {
@@ -556,9 +594,11 @@ pub(super) fn remove_dir(root: &Path, name: &str) -> Result<(), String> {
     remove_dir_in(root, bundled_root().as_deref(), name)
 }
 
+pub(super) type StateLookup<'a> = &'a dyn Fn(&str) -> Option<(bool, Option<String>)>;
+
 pub(super) struct ListContext<'a> {
     pub approved: &'a dyn Fn(&str, &Access) -> bool,
-    pub state: &'a dyn Fn(&str) -> Option<(bool, Option<String>)>,
+    pub state: StateLookup<'a>,
     pub settings: &'a dyn Fn(&str) -> BTreeMap<String, JsonValue>,
     pub has_secret: &'a dyn Fn(&str, &str) -> bool,
 }
@@ -602,12 +642,18 @@ fn is_effective_approved(
     db_source: Option<&str>,
     approved_check: &dyn Fn(&str, &Access) -> bool,
 ) -> bool {
-    if bundled || access.is_empty() {
+    if access.is_empty() {
+        return true;
+    }
+    if bundled {
+        if db_source == Some("bundled:revoked") {
+            return approved_check(name, access);
+        }
         return true;
     }
     // A user override replacing a previously auto-approved bundled extension
     // must be explicitly approved again before gaining [access].
-    if db_source == Some("bundled") {
+    if matches!(db_source, Some("bundled") | Some("bundled:revoked")) {
         return false;
     }
     approved_check(name, access)
@@ -817,15 +863,19 @@ pub(super) fn list(path: &Path) -> Vec<ExtensionInfo> {
             .unwrap_or_default()
     };
     let has_secret = |name: &str, key: &str| {
-        crate::kernel()
+        let cache_key = (name.to_owned(), key.to_owned());
+        if let Some(&present) = crate::lock_mutex(&SECRET_PRESENCE_CACHE).get(&cache_key) {
+            return present;
+        }
+        let present = crate::kernel()
             .ok()
             .and_then(|k| {
-                k.platform
-                    .secret_get(&format!("com.frixaco.bip.ext.{name}"), key)
-                    .ok()
-                    .flatten()
+                let service = bip_core::extensions::secret_service_for(&k.data, name);
+                k.platform.secret_get(&service, key).ok().flatten()
             })
-            .is_some()
+            .is_some();
+        crate::lock_mutex(&SECRET_PRESENCE_CACHE).insert(cache_key, present);
+        present
     };
     let ctx = ListContext {
         approved: &approved,
@@ -1196,14 +1246,7 @@ fn expand_tilde(raw: &str) -> Result<PathBuf, String> {
     if trimmed.is_empty() {
         return Err("Expected a non-empty path".into());
     }
-    if trimmed == "~" {
-        return std::env::home_dir().ok_or_else(|| "Home folder unavailable".into());
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        let home = std::env::home_dir().ok_or("Home folder unavailable")?;
-        return Ok(home.join(rest));
-    }
-    Ok(PathBuf::from(trimmed))
+    bip_platform::util::expand_tilde(trimmed)
 }
 
 pub(super) fn verify_target(
@@ -1261,19 +1304,88 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn validate_git_url(url: &str) -> Result<&str, String> {
-    if !url.starts_with("https://")
-        || url.len() > 1024
-        || url.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    let is_cgnat = a == 100 && (b & 0xc0) == 64;
+    !ip.is_loopback()
+        && !ip.is_private()
+        && !ip.is_link_local()
+        && !ip.is_unspecified()
+        && !ip.is_broadcast()
+        && !ip.is_multicast()
+        && !is_cgnat
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !is_unique_local
+        && !is_link_local
+}
+
+pub(super) fn validate_git_url(url: &str) -> Result<&str, String> {
+    if url.len() > 1024 || !bip_platform::util::valid_https_url(url) {
         return Err("Git source must be a valid https:// URL".into());
     }
-    let after = &url["https://".len()..];
-    let host = after.split('/').next().unwrap_or("");
-    if host.is_empty() || host.starts_with('.') || host.contains("..") {
-        return Err("Git source must include a valid hostname".into());
+    let rest = &url["https://".len()..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((v6, _)) = after_open.split_once(']') else {
+            return Err("Git source must include a valid hostname".into());
+        };
+        let ip: Ipv6Addr = v6
+            .parse()
+            .map_err(|_| "Git source must include a valid IPv6 address".to_string())?;
+        if !is_public_ipv6(ip) {
+            return Err("Git source must use a public host".into());
+        }
+        return Ok(url);
+    } else {
+        match authority.split_once(':') {
+            Some((h, _)) => h,
+            None => authority,
+        }
+    };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") || !lower.contains('.') {
+        return Err("Git source must use a public host".into());
+    }
+    if let Ok(ip) = lower.parse::<IpAddr>() {
+        let public = match ip {
+            IpAddr::V4(v4) => is_public_ipv4(v4),
+            IpAddr::V6(v6) => is_public_ipv6(v6),
+        };
+        if !public {
+            return Err("Git source must use a public host".into());
+        }
     }
     Ok(url)
+}
+
+fn drain_capped(mut reader: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut captured = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if captured.len() < GIT_OUTPUT_CAP {
+                        let take = n.min(GIT_OUTPUT_CAP - captured.len());
+                        captured.extend_from_slice(&buf[..take]);
+                    }
+                }
+            }
+        }
+        captured
+    })
 }
 
 fn git_clone_into(url: &str, dest: &Path) -> Result<(), String> {
@@ -1281,9 +1393,14 @@ fn git_clone_into(url: &str, dest: &Path) -> Result<(), String> {
         .args([
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.file.allow=never",
+            "-c",
+            "core.fsmonitor=false",
             "clone",
             "--depth",
             "1",
+            "--no-recurse-submodules",
             "--",
             url,
         ])
@@ -1295,15 +1412,23 @@ fn git_clone_into(url: &str, dest: &Path) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("Failed to start git: {e}"))?;
 
+    let stdout_handle = child.stdout.take().map(drain_capped);
+    let stderr_handle = child.stderr.take().map(drain_capped);
+
     let deadline = Instant::now() + GIT_CLONE_TIMEOUT;
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => {
-                let output = child.wait_with_output().map_err(|e| e.to_string())?;
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                let stderr_bytes = stderr_handle
+                    .and_then(|h| h.join().ok())
+                    .unwrap_or_default();
                 if status.success() {
                     return Ok(());
                 }
-                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stderr = String::from_utf8_lossy(&stderr_bytes);
                 let msg = stderr.trim();
                 return Err(if msg.is_empty() {
                     format!("git clone exited with status {status}")
@@ -1314,6 +1439,12 @@ fn git_clone_into(url: &str, dest: &Path) -> Result<(), String> {
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = stdout_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 return Err("git clone timed out".into());
             }
             None => std::thread::sleep(Duration::from_millis(50)),
@@ -1321,14 +1452,28 @@ fn git_clone_into(url: &str, dest: &Path) -> Result<(), String> {
     }
 }
 
-fn copy_dir_bounded(
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CopyLimits {
+    pub max_depth: usize,
+    pub max_files: usize,
+    pub max_bytes: u64,
+}
+
+const DEFAULT_COPY_LIMITS: CopyLimits = CopyLimits {
+    max_depth: INSTALL_MAX_DEPTH,
+    max_files: INSTALL_MAX_FILES,
+    max_bytes: INSTALL_MAX_BYTES,
+};
+
+pub(super) fn copy_dir_bounded_with(
     src: &Path,
     dst: &Path,
     depth: usize,
+    limits: CopyLimits,
     files: &mut usize,
     bytes: &mut u64,
 ) -> Result<(), String> {
-    if depth > INSTALL_MAX_DEPTH {
+    if depth > limits.max_depth {
         return Err("Extension directory nesting exceeds limit".into());
     }
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
@@ -1345,23 +1490,31 @@ fn copy_dir_bounded(
         let from = entry.path();
         let to = dst.join(&file_name);
         if ft.is_dir() {
-            copy_dir_bounded(&from, &to, depth + 1, files, bytes)?;
+            copy_dir_bounded_with(&from, &to, depth + 1, limits, files, bytes)?;
         } else if ft.is_file() {
             let meta = entry.metadata().map_err(|e| e.to_string())?;
             *files += 1;
-            if *files > INSTALL_MAX_FILES {
-                return Err(format!(
-                    "Extension exceeds {INSTALL_MAX_FILES} files limit"
-                ));
+            if *files > limits.max_files {
+                return Err(format!("Extension exceeds {} files limit", limits.max_files));
             }
             *bytes = bytes.saturating_add(meta.len());
-            if *bytes > INSTALL_MAX_BYTES {
+            if *bytes > limits.max_bytes {
                 return Err("Extension exceeds 8 MiB size limit".into());
             }
             fs::copy(&from, &to).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
+}
+
+pub(super) fn copy_dir_bounded(
+    src: &Path,
+    dst: &Path,
+    depth: usize,
+    files: &mut usize,
+    bytes: &mut u64,
+) -> Result<(), String> {
+    copy_dir_bounded_with(src, dst, depth, DEFAULT_COPY_LIMITS, files, bytes)
 }
 
 fn swap_staged_into(user_root: &Path, name: &str, staged: TempDirGuard) -> Result<(), String> {
@@ -1407,12 +1560,12 @@ fn maybe_revoke_on_replace(
             // Replacing a bundled extension with a user copy must require explicit approval.
             bip_core::extensions::revoke(db, name)?;
         }
-        Some((old_access, false)) => {
-            if old_access.digest(platform) != new_access.digest(platform) {
-                bip_core::extensions::revoke(db, name)?;
-            }
+        Some((old_access, false))
+            if old_access.digest(platform) != new_access.digest(platform) =>
+        {
+            bip_core::extensions::revoke(db, name)?;
         }
-        None => {}
+        Some((_, false)) | None => {}
     }
     Ok(())
 }
@@ -1423,10 +1576,15 @@ fn stage_git(
     expected_name: Option<&str>,
 ) -> Result<(String, Access, TempDirGuard), String> {
     let url = validate_git_url(url)?;
+    let raw_clone = TempDirGuard::create_in(user_root, "git-raw")?;
+    // `git clone` needs the target directory to be empty or absent; raw_clone is empty.
+    git_clone_into(url, raw_clone.path())?;
     let staging = TempDirGuard::create_in(user_root, "git")?;
-    // `git clone` needs the target directory to be empty or absent; staging is empty.
-    git_clone_into(url, staging.path())?;
-    let _ = fs::remove_dir_all(staging.path().join(".git"));
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    // Copy through copy_dir_bounded to enforce file/byte/depth caps and strip symlinks + .git.
+    copy_dir_bounded(raw_clone.path(), staging.path(), 0, &mut files, &mut bytes)?;
+    drop(raw_clone);
     let verification = verify_dir_named(staging.path(), expected_name);
     if !verification.ok {
         return Err(verification

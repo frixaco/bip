@@ -74,14 +74,20 @@ pub fn check(status: i32, op: &str) -> Result<(), String> {
 }
 
 impl Address {
-    // Callers use only HAL scalars, pointers and C structs with all bit patterns valid.
-    pub fn read<T: Copy + Default>(self, id: u32) -> Result<T, String> {
+    /// # Safety
+    /// Callers must pass a `T` whose exact byte layout and all bit patterns match the
+    /// CoreAudio HAL property identified by `self`.
+    pub unsafe fn read<T: Copy + Default>(self, id: u32) -> Result<T, String> {
         let mut value = T::default();
-        self.read_into(id, &mut value)?;
+        // SAFETY: caller upholds property ABI match for `T`.
+        unsafe { self.read_into(id, &mut value)? };
         Ok(value)
     }
 
-    pub fn read_into<T>(self, id: u32, value: &mut T) -> Result<(), String> {
+    /// # Safety
+    /// Callers must pass a `T` whose exact byte layout and all bit patterns match the
+    /// CoreAudio HAL property identified by `self`.
+    pub unsafe fn read_into<T: Copy>(self, id: u32, value: &mut T) -> Result<(), String> {
         let mut size = size_of::<T>() as u32;
         let data = ptr::from_mut(value).cast();
         check(
@@ -121,7 +127,8 @@ impl Address {
 
     pub fn string(self, id: u32) -> Option<String> {
         // These CFString properties return +1 references. NSString is toll-free bridged.
-        let value: *mut NSString = self.read(id).ok()?;
+        // SAFETY: string selectors return one CFStringRef pointer.
+        let value: *mut NSString = unsafe { self.read(id) }.ok()?;
         unsafe { Retained::from_raw(value) }.map(|s| s.to_string())
     }
 

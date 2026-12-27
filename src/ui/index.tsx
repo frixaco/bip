@@ -1,9 +1,9 @@
-import { Image, Text, View, keymap, resource, signal, type JSX } from "nsh";
+import { Text, View, signal, type JSX } from "nsh";
 import { Button, Command, type CommandItem, type CommandProps, type CommandRef } from "nsh/base";
 import { profile } from "../state/profile";
 import { frosted, windowMaterial } from "./glass";
 import { Icon, type IconName } from "./Icons";
-import { actionRow, compactRow, popoverSurface, row, searchBar, searchText, sectionHeader } from "./tokens";
+import { actionRow, popoverSurface, sectionHeader } from "./tokens";
 
 export type { CommandRef };
 export * from "./Icons";
@@ -152,18 +152,6 @@ export function BackButton(p: { id: string; back: () => void }) {
   );
 }
 
-function ItemIcon(p: { id: string; kind: string; loadIcon?: (id: string) => Promise<string | null> }) {
-  const image = resource(
-    () => (p.loadIcon && (p.kind === "Application" || p.kind === "System Settings") ? p.id : null),
-    id => p.loadIcon!(id),
-  );
-  return (
-    <If when={image.state() === "ready" ? image() : null}>
-      {src => <Image src={src()} class="size-5" />}
-    </If>
-  );
-}
-
 export function Surface(p: { focused?: boolean; opaque?: boolean; children: JSX.Element }) {
   if (p.opaque) {
     return <View class="flex-1 overflow-hidden bg-background border border-border rounded-[18px]">{p.children}</View>;
@@ -174,88 +162,6 @@ export function Surface(p: { focused?: boolean; opaque?: boolean; children: JSX.
       class="flex-1 overflow-hidden border border-border rounded-[22px]"
     >
       {p.children}
-    </View>
-  );
-}
-
-export function Results(p: CommandProps & { loadIcon?: (id: string) => Promise<string | null> }) {
-  return (
-    <Command
-      {...p}
-      autoFocus
-      filterable={false}
-      separator={false}
-      testID="palette"
-      accessibilityLabel="Bip results"
-      searchAccessibilityLabel={p.placeholder}
-      class="flex-1"
-      searchBarClass={searchBar}
-      searchClass={searchText}
-      listClass="flex-1 px-2 py-1"
-      itemClass={p.itemClass ?? (!p.query ? compactRow : row)}
-      groupClass={sectionHeader}
-      empty={
-        p.empty ?? (
-          <View class="pt-16 items-center">
-            <Text class="text-[14px] text-muted-foreground">No results</Text>
-          </View>
-        )
-      }
-      renderItem={entry => (
-        <View class="flex-1 flex-row items-center gap-2">
-          <ItemIcon id={entry.id === "translating" ? "translate" : entry.id} kind={entry.keywords[0]} loadIcon={p.loadIcon} />
-          <If
-            when={entry.group === "Files"}
-            else={<Text style={{ numberOfLines: 1 }} class="flex-1 text-[14px] text-foreground">{entry.label}</Text>}
-          >
-            <View class="flex-1">
-              <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="flex-1 text-[14px] text-foreground">
-                {entry.label}
-              </Text>
-              <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="text-[11px] text-muted-foreground">
-                {entry.keywords[1]}
-              </Text>
-            </View>
-          </If>
-          <If when={entry.keywords[0] === "Application" && entry.keywords[1] === "Running"}>
-            <Text class="text-[11px] text-muted-foreground" accessibilityLabel="Running">•</Text>
-          </If>
-          <If when={entry.checked}><Text class="text-[11px] text-muted-foreground">★</Text></If>
-          <If when={entry.group !== "Suggestions" && entry.group !== "Favorites" && entry.group !== "Files"}>
-            <Text class="max-w-[180px] line-clamp-1 text-[12px] text-muted-foreground">{entry.keywords[0]}</Text>
-          </If>
-        </View>
-      )}
-    />
-  );
-}
-
-export function Footer(p: { primary?: string; onRun: () => void; onActions: () => void; message: string }) {
-  return (
-    <View class="h-10 px-3 flex-row items-center gap-2 border-t border-divider">
-      <View class="h-full flex-1 flex-row items-center" desktop={{ windowDrag: true }}>
-        <Text class="flex-1 line-clamp-1 text-[12px] text-muted-foreground">{p.message || "Bip"}</Text>
-      </View>
-      <If when={p.primary}>
-        <Button
-          onPress={p.onRun}
-          testID="primary"
-          accessibilityLabel={p.primary}
-          class="h-7 flex-row gap-1.5 items-center px-2.5 rounded-[8px] border border-border focus-visible:bg-accent"
-        >
-          <Text class="text-[12px] text-foreground">{p.primary}</Text>
-          <Text class="text-[11px] text-muted-foreground">↵</Text>
-        </Button>
-        <Button
-          onPress={p.onActions}
-          testID="actions"
-          accessibilityLabel="Actions"
-          class="h-7 flex-row items-center gap-1.5 px-2.5 rounded-[8px] border border-border focus-visible:bg-accent"
-        >
-          <Text class="text-[12px] text-muted-foreground">Actions</Text>
-          <Text class="text-[11px] text-muted-foreground">{keymap.label("mod+k")}</Text>
-        </Button>
-      </If>
     </View>
   );
 }

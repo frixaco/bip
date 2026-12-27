@@ -83,9 +83,10 @@ pub trait Audio: Send + Sync + 'static {
 
 #[cfg(target_os = "macos")]
 fn device(id: u32) -> Option<Output> {
+    // SAFETY: CoreAudio scalar selectors return UInt32 / Float64 values.
     if id == 0
-        || global(b"livn").read::<u32>(id).ok()? == 0
-        || output(b"dflt").read::<u32>(id).ok()? == 0
+        || unsafe { global(b"livn").read::<u32>(id) }.ok()? == 0
+        || unsafe { output(b"dflt").read::<u32>(id) }.ok()? == 0
     {
         return None;
     }
@@ -93,11 +94,10 @@ fn device(id: u32) -> Option<Output> {
     if streams.is_empty() {
         return None;
     }
-    let transport = global(b"tran")
-        .read::<u32>(id)
+    let transport = unsafe { global(b"tran").read::<u32>(id) }
         .unwrap_or_default()
         .to_be_bytes();
-    let rate = global(b"nsrt").read::<f64>(id).unwrap_or_default();
+    let rate = unsafe { global(b"nsrt").read::<f64>(id) }.unwrap_or_default();
     // Do not guess which input belongs to a microphone on a duplex endpoint.
     let mixable = matches!(
         &transport,
@@ -116,7 +116,8 @@ fn device(id: u32) -> Option<Output> {
 
 #[cfg(target_os = "macos")]
 fn current(id: u32) -> Result<(), String> {
-    if id != 0 && DEFAULT.read::<u32>(SYSTEM)? == id {
+    // SAFETY: kAudioHardwarePropertyDefaultOutputDevice is an AudioDeviceID (u32).
+    if id != 0 && unsafe { DEFAULT.read::<u32>(SYSTEM) }? == id {
         Ok(())
     } else {
         Err("The audio output changed. Refresh the mixer.".into())
@@ -144,7 +145,8 @@ fn volume(id: u32) -> Option<(Address, u16)> {
     [output(b"vmvc"), output(b"volm")]
         .into_iter()
         .filter_map(|prop| {
-            let level = prop.read::<f32>(id).ok()?;
+            // SAFETY: volume scalar selectors return Float32.
+            let level = unsafe { prop.read::<f32>(id) }.ok()?;
             (0.0..=1.0)
                 .contains(&level)
                 .then_some((prop, (level * 100.0).round() as u16))
@@ -161,13 +163,13 @@ impl Audio for Mac {
                 .into_iter()
                 .filter_map(device)
                 .collect();
-            let selected = DEFAULT
-                .read::<u32>(SYSTEM)
+            // SAFETY: default output and mute selectors return UInt32.
+            let selected = unsafe { DEFAULT.read::<u32>(SYSTEM) }
                 .ok()
                 .filter(|id| devices.iter().any(|d| d.id == *id));
             let slider = selected.and_then(volume);
             let muted = selected
-                .and_then(|id| MUTE.read::<u32>(id).ok())
+                .and_then(|id| unsafe { MUTE.read::<u32>(id) }.ok())
                 .map(|n| n != 0);
             Ok(Outputs {
                 devices,
@@ -187,7 +189,7 @@ impl Audio for Mac {
             return Err("Audio output unavailable".into());
         }
         DEFAULT.write(SYSTEM, id)?;
-        confirm(|| DEFAULT.read::<u32>(SYSTEM) == Ok(id))
+        confirm(|| unsafe { DEFAULT.read::<u32>(SYSTEM) } == Ok(id))
     }
 
     fn set_volume(&self, id: u32, percent: u16) -> Result<(), String> {
@@ -207,9 +209,10 @@ impl Audio for Mac {
 
     fn set_muted(&self, id: u32, muted: bool) -> Result<(), String> {
         current(id)?;
-        MUTE.read::<u32>(id)?;
+        // SAFETY: kAudioDevicePropertyMute is a UInt32.
+        unsafe { MUTE.read::<u32>(id) }?;
         MUTE.write(id, u32::from(muted))?;
-        confirm(|| MUTE.read::<u32>(id).is_ok_and(|n| (n != 0) == muted))
+        confirm(|| unsafe { MUTE.read::<u32>(id) }.is_ok_and(|n| (n != 0) == muted))
     }
 
     fn processes(&self) -> Result<Vec<Process>, String> {

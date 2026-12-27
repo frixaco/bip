@@ -2,6 +2,7 @@ mod accessibility;
 pub mod audio;
 pub mod cleaning;
 pub mod commands;
+pub mod crypto;
 pub mod island;
 pub mod launcher;
 pub mod lid;
@@ -16,6 +17,7 @@ pub mod secrets;
 pub mod shell_env;
 pub mod switcher;
 pub mod translation;
+pub mod util;
 pub mod widgets;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -30,7 +32,8 @@ pub use windows::{Windows, Windows as Native};
 
 /// Static and runtime platform capabilities exposed by the kernel to UI surfaces
 /// so views adapt cleanly without branching on the operating system.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Capabilities {
     pub os: &'static str,
     pub config_display_dir: &'static str,
@@ -250,18 +253,126 @@ pub trait Desktop {
     fn system_settings_bundle_id(&self) -> Option<&'static str> {
         Some("com.apple.systempreferences")
     }
-    /// OS-specific default confirmation wording for destructive system actions.
-    fn system_action_confirm_prompt(&self, id: &str) -> Option<&'static str> {
-        match id {
-            "restart" => Some("Restart this Mac?"),
-            "shut-down" => Some("Shut down this Mac?"),
-            "log-out" => Some("Log out of this Mac?"),
-            "empty-trash" => Some("Permanently delete everything in the Trash?"),
-            "quit-all" => Some("Quit all applications except Finder and bip?"),
-            _ => None,
-        }
+    /// Apps permanently excluded from per-app audio mixing on this OS (DAWs, live call apps, etc.).
+    fn hard_excluded_audio_apps(&self) -> &'static [&'static str] {
+        MACOS_HARD_EXCLUDED_AUDIO_APPS
+    }
+    /// Call/chat apps excluded from per-app audio mixing unless opted in (Discord, Teams, etc.).
+    fn opt_in_excluded_audio_apps(&self) -> &'static [&'static str] {
+        MACOS_OPT_IN_EXCLUDED_AUDIO_APPS
+    }
+    /// Default password managers / sensitive apps excluded from clipboard capture on this OS.
+    fn default_clipboard_ignore_apps(&self) -> &'static [&'static str] {
+        MACOS_DEFAULT_CLIPBOARD_IGNORE_APPS
+    }
+    /// Default media player app identifiers for Dynamic Island Now Playing detection.
+    fn default_media_players(&self) -> &'static [&'static str] {
+        MACOS_DEFAULT_MEDIA_PLAYERS
+    }
+    /// Default suggested applications shown on a fresh home palette.
+    fn default_home_apps(&self) -> &'static [&'static str] {
+        MACOS_DEFAULT_HOME_APPS
     }
 }
+
+pub const MACOS_HARD_EXCLUDED_AUDIO_APPS: &[&str] = &[
+    "com.apple.logic10",
+    "com.apple.garageband10",
+    "com.ableton.live",
+    "com.cockos.reaper",
+    "com.avid.ProTools",
+    "com.steinberg.cubase",
+    "com.bitwig.studio",
+    "com.image-line.flstudio",
+    "com.presonus.studioone2",
+    "com.apple.FaceTime",
+    "us.zoom.xos",
+    "com.cisco.webexmeetingsapp",
+    "com.obsproject.obs-studio",
+    "com.rogueamoeba.AudioHijack",
+];
+
+pub const MACOS_OPT_IN_EXCLUDED_AUDIO_APPS: &[&str] = &[
+    "com.hnc.Discord",
+    "com.hnc.DiscordPTB",
+    "com.hnc.DiscordCanary",
+    "com.microsoft.teams2",
+    "com.microsoft.teams",
+];
+
+pub const MACOS_DEFAULT_CLIPBOARD_IGNORE_APPS: &[&str] = &[
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.bitwarden.desktop",
+    "com.apple.Passwords",
+    "com.apple.keychainaccess",
+];
+
+pub const MACOS_DEFAULT_MEDIA_PLAYERS: &[&str] = &[
+    "com.apple.Music",
+    "com.spotify.client",
+    "com.apple.TV",
+    "com.apple.podcasts",
+    "com.apple.Safari",
+    "com.google.Chrome",
+];
+
+pub const MACOS_DEFAULT_HOME_APPS: &[&str] = &[
+    "com.apple.Safari",
+    "com.apple.finder",
+    "com.apple.Terminal",
+    "com.apple.Notes",
+    "com.apple.systempreferences",
+];
+
+pub const WINDOWS_HARD_EXCLUDED_AUDIO_APPS: &[&str] = &[
+    "ableton live",
+    "reaper",
+    "protools",
+    "cubase",
+    "bitwig studio",
+    "fl64",
+    "fl",
+    "studio one",
+    "zoom",
+    "webex",
+    "obs64",
+    "obs32",
+];
+
+pub const WINDOWS_OPT_IN_EXCLUDED_AUDIO_APPS: &[&str] = &[
+    "discord",
+    "discordptb",
+    "discordcanary",
+    "ms-teams",
+    "teams",
+];
+
+pub const WINDOWS_DEFAULT_CLIPBOARD_IGNORE_APPS: &[&str] = &[
+    "1password",
+    "bitwarden",
+    "keepass",
+    "keepassxc",
+    "enpass",
+    "dashlane",
+];
+
+pub const WINDOWS_DEFAULT_MEDIA_PLAYERS: &[&str] = &[
+    "spotify",
+    "applemusic",
+    "vlc",
+    "msedge",
+    "chrome",
+    "firefox",
+];
+
+pub const WINDOWS_DEFAULT_HOME_APPS: &[&str] = &[
+    "explorer",
+    "windowsterminal",
+    "notepad",
+    "msedge",
+    "calc",
+];
 
 pub trait Region {
     fn zone(&self) -> String;
@@ -281,5 +392,56 @@ impl Region for Mac {
             .currencyCode()
             .map(|s| s.to_string())
             .unwrap_or_else(|| "USD".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bundle, Capabilities, Desktop};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct StubDesktop(Arc<Mutex<Vec<(String, bool)>>>);
+
+    impl Desktop for StubDesktop {
+        fn bundles(&self) -> Vec<Bundle> {
+            Vec::new()
+        }
+        fn icon(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn open(&self, target: &str, reveal: bool) -> Result<(), String> {
+            self.0.lock().unwrap().push((target.to_owned(), reveal));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn capabilities_serialize_with_expected_camel_case_fields() {
+        let mac = serde_json::to_value(Capabilities::macos()).unwrap();
+        assert_eq!(mac["os"], "macos");
+        assert_eq!(mac["fileManagerName"], "Finder");
+        assert_eq!(mac["audioMaxVolume"], 200);
+        assert_eq!(mac["supportsIsland"], true);
+
+        let win = serde_json::to_value(Capabilities::windows()).unwrap();
+        assert_eq!(win["os"], "windows");
+        assert_eq!(win["fileManagerName"], "Explorer");
+        assert_eq!(win["trashName"], "Recycle Bin");
+        assert_eq!(win["audioMaxVolume"], 100);
+        assert_eq!(win["supportsIsland"], false);
+    }
+
+    #[test]
+    fn open_system_pane_routes_known_providers_and_rejects_unknown() {
+        let stub = StubDesktop::default();
+        assert!(stub.open_system_pane("lock-screen").is_ok());
+        assert!(stub.open_system_pane("keyboard").is_ok());
+        assert!(stub.open_system_pane("unknown").is_err());
+        let calls = stub.0.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].0.contains("Lock-Screen"));
+        assert!(calls[1].0.contains("Keyboard"));
     }
 }

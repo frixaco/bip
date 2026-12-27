@@ -1,32 +1,28 @@
-import { List, Scroll, cleanup, computed, effect, resource, signal, Text, View } from "nsh";
+import { List, cleanup, computed, effect, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Extensions, ExtensionSurface, type ExtensionCommand, type ResultRow } from "bip-native";
 import { commands } from "../../state/commands";
 import {
-  guests,
-  message,
-  profile,
-  type ExtensionSettingMeta,
-  type ExtensionVerifyResult,
-  type GuestExtension,
-} from "../../state/profile";
-import { Chip, Choices, Control, DialogBox, Icon, IconButton, Toggle, type IconName } from "../../ui";
+  RELOAD_FEEDBACK_MS,
+  clampBackgroundIntervalSeconds,
+  extensionDiagnostic,
+  extensionSourceLabel,
+  useExtensionManager,
+} from "../../state/extensions";
+import { guests, profile, type GuestExtension } from "../../state/profile";
+import { Chip, Choices, Control, Icon, IconButton, Toggle, type IconName } from "../../ui";
+import {
+  ExtensionLogsDrawer,
+  ExtensionRemoveDialog,
+  ExtensionVerifyBanner,
+} from "../../ui/ExtensionParts";
 import { cardSurface, inputBase } from "../../ui/tokens";
-
-type ExtensionsHost = typeof Extensions & {
-  verify?: (target: string) => Promise<ExtensionVerifyResult>;
-  install?: (source: string) => Promise<unknown>;
-  update?: (name: string) => Promise<unknown>;
-  setSetting?: (name: string, key: string, value: unknown) => Promise<void>;
-  setSecret?: (name: string, key: string, value: string | null) => Promise<void>;
-};
-
-const host = Extensions as unknown as ExtensionsHost;
 
 // One timer per manifest entry, independent of the number of visible widgets.
 export function backgroundTasks() {
   const jobs = computed(() => guests().flatMap(g => g.background.map((seconds, i) => ({
-    route: `background:${g.name}/${i}`, seconds,
+    route: `background:${g.name}/${i}`,
+    seconds: clampBackgroundIntervalSeconds(seconds),
   }))), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   effect(() => {
     const stop = jobs().map(({ route, seconds }) => {
@@ -54,6 +50,8 @@ export function backgroundTasks() {
 
 type Hit = { id: string; title: string; value: string };
 
+const PROVIDER_DEBOUNCE_MS = 120;
+
 export function providerResults(query: () => string) {
   const text = computed(query);
   const active = computed(() => !!text());
@@ -68,28 +66,33 @@ export function providerResults(query: () => string) {
     const req = key();
     if (!req) return;
     let current = true;
-    const rows: ResultRow[] = [];
-    req.providers.forEach(async g => {
-      const route = `search:${g.name}/search`;
-      try {
-        const hits = await Extensions.invoke(route, req.text) as Hit[];
-        if (!current || !hits.length) return;
-        for (const hit of hits) {
-          rows.push({
+    // Per-provider slots guarantee deterministic ordering regardless of resolution timing.
+    const slots: ResultRow[][] = req.providers.map(() => []);
+    const debounce = setTimeout(() => {
+      if (!current) return;
+      req.providers.forEach(async (g, index) => {
+        const route = `search:${g.name}/search`;
+        try {
+          const hits = await Extensions.invoke(route, req.text) as Hit[];
+          if (!current || !Array.isArray(hits) || !hits.length) return;
+          slots[index] = hits.map(hit => ({
             id: `${route}/${hit.id}`,
             label: hit.title,
             kind: g.title,
             group: "Extensions",
             target: hit.value,
             actions: ["insert"],
-          });
+          }));
+          data.set({ req, hits: slots.flat() });
+        } catch (e) {
+          if (current) console.warn(route, String(e));
         }
-        data.set({ req, hits: [...rows] });
-      } catch (e) {
-        if (current) console.warn(route, String(e));
-      }
-    });
-    return () => { current = false; };
+      });
+    }, PROVIDER_DEBOUNCE_MS);
+    return () => {
+      current = false;
+      clearTimeout(debounce);
+    };
   });
   return computed(() => {
     const result = data();
@@ -112,14 +115,6 @@ function contributions(row: GuestExtension) {
   ].filter(Boolean).join(" · ");
 }
 
-function sourceLabel(source: string) {
-  const lower = source.toLowerCase();
-  if (lower === "bundled") return "Built-in";
-  if (lower === "git") return "Git";
-  if (lower === "local") return "Local";
-  return source;
-}
-
 function telemetrySummary(row: GuestExtension) {
   const calls = row.calls ?? 0;
   const heapLimitMb = row.heapLimitMb ?? 256;
@@ -134,10 +129,6 @@ function telemetrySummary(row: GuestExtension) {
   return parts.join(" · ");
 }
 
-function diagnostic(error: unknown) {
-  return String(error).replace(/^(Error: )+/, "");
-}
-
 function capabilityIcon(permission: string): IconName {
   const lower = permission.toLowerCase();
   if (lower.startsWith("exec")) return "terminal";
@@ -148,49 +139,35 @@ function capabilityIcon(permission: string): IconName {
   return "sliders";
 }
 
-// The host accepts a reload request synchronously. Only the surface can report a build failure.
-function Reload(p: { name: string; disabled?: boolean }) {
-  const requested = signal("");
-  let timer: ReturnType<typeof setTimeout>;
-  cleanup(() => clearTimeout(timer));
-  function reload() {
-    Extensions.reload(p.name);
-    requested.set(p.name);
-    clearTimeout(timer);
-    timer = setTimeout(() => requested.set(""), 1500);
-  }
+function ReloadButton(p: { name: string; disabled?: boolean; reloading?: boolean; onReload: () => void }) {
   return (
     <Control
       id={`reload-${p.name}`}
-      label={requested() === p.name ? "Reloading…" : "Reload"}
+      label={p.reloading ? "Reloading…" : "Reload"}
       subject={p.name}
-      press={reload}
-      disabled={p.disabled || requested() === p.name}
+      press={p.onReload}
+      disabled={p.disabled || p.reloading}
     />
   );
 }
 
 /** The palette owns navigation; discovery never starts an extension. */
 export function ManageExtensions(p: {
-  onOpen: (command: string) => void | Promise<void>;
-  onChange?: () => void | Promise<void>;
+  onOpen: (command: string) => unknown | Promise<unknown>;
+  onChange?: () => unknown | Promise<unknown>;
 }) {
-  const catalog = resource(profile, async () => (await Extensions.list()) as GuestExtension[]);
-  const pending = signal(false);
+  const mgr = useExtensionManager({
+    onSync: p.onChange,
+    prefixedErrors: true,
+  });
+
   const running = signal("");
-  const failure = signal("");
   const expandedLogs = signal<Record<string, boolean>>({});
   const expandedSettings = signal<Record<string, boolean>>({});
-  const verifyResults = signal<Record<string, ExtensionVerifyResult>>({});
-  const settingDrafts = signal<Record<string, string>>({});
   const installOpen = signal(false);
-  const installSource = signal("");
-  const sourceVerify = signal<ExtensionVerifyResult>();
-  const removing = signal<GuestExtension>();
-  const busy = () => pending() || catalog.loading() || !!running();
-  const error = () => failure() || (catalog.error() ? `Couldn’t read extensions: ${diagnostic(catalog.error())}` : "");
-  const blocked = () => busy() || !!error();
-  const availableBundled = computed(() => (catalog() ?? []).filter(row => row.installed === false));
+
+  const busy = () => mgr.busy() || !!running();
+  const blocked = () => busy() || !!mgr.error();
   let disposed = false;
   cleanup(() => { disposed = true; });
 
@@ -202,231 +179,18 @@ export function ManageExtensions(p: {
     expandedSettings.update(prev => ({ ...prev, [name]: !prev[name] }));
   }
 
-  function draftKey(extName: string, key: string) {
-    return `${extName}:${key}`;
-  }
-
-  function draftFor(extName: string, setting: ExtensionSettingMeta) {
-    const key = draftKey(extName, setting.key);
-    const drafts = settingDrafts();
-    if (key in drafts) return drafts[key];
-    if (setting.kind === "secret") return "";
-    return String(setting.value ?? setting.defaultValue ?? "");
-  }
-
-  function setDraft(extName: string, key: string, value: string) {
-    settingDrafts.update(prev => ({ ...prev, [draftKey(extName, key)]: value }));
-  }
-
-  function clearDraft(extName: string, key: string) {
-    settingDrafts.update(prev => {
-      const k = draftKey(extName, key);
-      if (!(k in prev)) return prev;
-      const next = { ...prev };
-      delete next[k];
-      return next;
-    });
-  }
-
   async function open(command: ExtensionCommand) {
     if (blocked()) return;
     if (command.action) running.set(command.id);
     try {
       await p.onOpen(command.id);
     } catch (e) {
-      if (!disposed) failure.set(`Command unavailable: ${diagnostic(e)}`);
+      if (!disposed) mgr.failure.set(`Command unavailable: ${extensionDiagnostic(e)}`);
     } finally {
-      // The palette stays here on action failure. Read the host's last error.
       if (command.action && !disposed) {
         running.set("");
-        catalog.refetch();
+        mgr.catalog.refetch();
       }
-    }
-  }
-
-  async function refresh(row?: GuestExtension) {
-    if (busy()) return;
-    const previous = profile();
-    pending.set(true);
-    failure.set("");
-    try {
-      if (row) Extensions.setEnabled(row.name, !row.enabled);
-      // The palette updates the catalog and publishes a new profile. Wait for it
-      // before offering commands, especially ones that have just been enabled.
-      await p.onChange?.();
-      if (!disposed && previous === profile()) {
-        if (p.onChange && message()) failure.set(`Couldn’t refresh extensions: ${diagnostic(message())}`);
-        catalog.refetch();
-      }
-    } catch (e) {
-      if (!disposed) failure.set(`Couldn’t refresh extensions: ${diagnostic(e)}`);
-    } finally {
-      if (!disposed) pending.set(false);
-    }
-  }
-
-  async function changeAccess(row: GuestExtension, allow: boolean) {
-    if (busy()) return;
-    pending.set(true);
-    failure.set("");
-    try {
-      if (allow) await Extensions.approve(row.name);
-      else await Extensions.revoke(row.name);
-      await p.onChange?.();
-      if (!disposed) catalog.refetch();
-    } catch (e) {
-      if (!disposed) failure.set(`Couldn’t update permissions: ${diagnostic(e)}`);
-    } finally {
-      if (!disposed) pending.set(false);
-    }
-  }
-
-  async function verifySource() {
-    const source = installSource().trim();
-    if (!source || busy()) return;
-    pending.set(true);
-    failure.set("");
-    sourceVerify.set(undefined);
-    try {
-      if (typeof host.verify !== "function") throw new Error("Verification unavailable");
-      const result = await host.verify(source);
-      if (!disposed) sourceVerify.set(result);
-    } catch (e) {
-      if (!disposed) {
-        sourceVerify.set({ ok: false, permissions: [], entries: 0, error: diagnostic(e) });
-      }
-    } finally {
-      if (!disposed) pending.set(false);
-    }
-  }
-
-  async function installExtension(source: string, clearPanel = false) {
-    const trimmed = source.trim();
-    if (!trimmed || busy()) return;
-    pending.set(true);
-    failure.set("");
-    try {
-      if (typeof host.install !== "function") throw new Error("Install unavailable");
-      await host.install(trimmed);
-      if (!disposed && clearPanel) {
-        installSource.set("");
-        sourceVerify.set(undefined);
-        installOpen.set(false);
-      }
-      await p.onChange?.();
-      if (!disposed) catalog.refetch();
-    } catch (e) {
-      if (!disposed) failure.set(`Couldn’t install extension: ${diagnostic(e)}`);
-    } finally {
-      if (!disposed) pending.set(false);
-    }
-  }
-
-  async function verifyExtension(name: string) {
-    if (busy()) return;
-    pending.set(true);
-    failure.set("");
-    try {
-      if (typeof host.verify !== "function") throw new Error("Verification unavailable");
-      const result = await host.verify(name);
-      if (!disposed) verifyResults.update(prev => ({ ...prev, [name]: result }));
-    } catch (e) {
-      if (!disposed) {
-        verifyResults.update(prev => ({
-          ...prev,
-          [name]: { ok: false, permissions: [], entries: 0, error: diagnostic(e) },
-        }));
-      }
-    } finally {
-      if (!disposed) pending.set(false);
-    }
-  }
-
-  async function updateExtension(name: string) {
-    if (busy()) return;
-    pending.set(true);
-    failure.set("");
-    try {
-      if (typeof host.update !== "function") throw new Error("Update unavailable");
-      await host.update(name);
-      await p.onChange?.();
-      if (!disposed) catalog.refetch();
-    } catch (e) {
-      if (!disposed) failure.set(`Couldn’t update extension: ${diagnostic(e)}`);
-    } finally {
-      if (!disposed) pending.set(false);
-    }
-  }
-
-  async function saveSetting(name: string, key: string, value: unknown) {
-    if (busy()) return;
-    pending.set(true);
-    failure.set("");
-    try {
-      if (typeof host.setSetting !== "function") throw new Error("Settings unavailable");
-      await host.setSetting(name, key, value);
-      clearDraft(name, key);
-      await p.onChange?.();
-      if (!disposed) catalog.refetch();
-    } catch (e) {
-      if (!disposed) failure.set(`Couldn’t save setting: ${diagnostic(e)}`);
-    } finally {
-      if (!disposed) pending.set(false);
-    }
-  }
-
-  async function saveSecret(name: string, key: string, value: string | null) {
-    if (busy()) return;
-    pending.set(true);
-    failure.set("");
-    try {
-      if (typeof host.setSecret !== "function") throw new Error("Secrets unavailable");
-      await host.setSecret(name, key, value);
-      clearDraft(name, key);
-      await p.onChange?.();
-      if (!disposed) catalog.refetch();
-    } catch (e) {
-      if (!disposed) failure.set(`Couldn’t update secret: ${diagnostic(e)}`);
-    } finally {
-      if (!disposed) pending.set(false);
-    }
-  }
-
-  async function confirmRemove() {
-    const target = removing();
-    if (!target || busy()) return;
-    pending.set(true);
-    failure.set("");
-    try {
-      await Extensions.remove(target.name);
-      removing.set(undefined);
-      expandedLogs.update(prev => {
-        if (!(target.name in prev)) return prev;
-        const next = { ...prev };
-        delete next[target.name];
-        return next;
-      });
-      expandedSettings.update(prev => {
-        if (!(target.name in prev)) return prev;
-        const next = { ...prev };
-        delete next[target.name];
-        return next;
-      });
-      verifyResults.update(prev => {
-        if (!(target.name in prev)) return prev;
-        const next = { ...prev };
-        delete next[target.name];
-        return next;
-      });
-      await p.onChange?.();
-      if (!disposed) catalog.refetch();
-    } catch (e) {
-      if (!disposed) {
-        removing.set(undefined);
-        failure.set(`Couldn’t remove extension: ${diagnostic(e)}`);
-      }
-    } finally {
-      if (!disposed) pending.set(false);
     }
   }
 
@@ -445,7 +209,13 @@ export function ManageExtensions(p: {
             disabled={busy()}
             press={() => installOpen.update(v => !v)}
           />
-          <Control id="extensions-refresh" label="Refresh" subject="extensions" disabled={busy()} press={() => void refresh()} />
+          <Control
+            id="extensions-refresh"
+            label="Refresh"
+            subject="extensions"
+            disabled={busy()}
+            press={() => void mgr.refreshAll()}
+          />
         </View>
       </View>
 
@@ -456,31 +226,31 @@ export function ManageExtensions(p: {
               testID="extensions-install-input"
               accessibilityLabel="Extension source path or git URL"
               placeholder="Local folder path or https://… git URL"
-              value={installSource()}
+              value={mgr.installSource()}
               onChange={e => {
-                installSource.set(e.value);
-                sourceVerify.set(undefined);
+                mgr.installSource.set(e.value);
+                mgr.sourceVerify.set(undefined);
               }}
-              onSubmit={() => void installExtension(installSource(), true)}
+              onSubmit={() => void mgr.installExtension(mgr.installSource(), () => installOpen.set(false))}
               class={`flex-1 ${inputBase}`}
             />
             <Control
               id="extensions-verify-source"
               label="Verify"
               subject="extension source"
-              disabled={busy() || !installSource().trim()}
-              press={() => void verifySource()}
+              disabled={busy() || !mgr.installSource().trim()}
+              press={() => void mgr.verifySource()}
             />
             <Control
               id="extensions-install-submit"
               label="Install"
               subject="extension"
-              disabled={busy() || !installSource().trim()}
-              press={() => void installExtension(installSource(), true)}
+              disabled={busy() || !mgr.installSource().trim()}
+              press={() => void mgr.installExtension(mgr.installSource(), () => installOpen.set(false))}
             />
           </View>
 
-          <If when={sourceVerify()}>
+          <If when={mgr.sourceVerify()}>
             {res => (
               <View
                 testID="extensions-verify-result"
@@ -510,11 +280,11 @@ export function ManageExtensions(p: {
             )}
           </If>
 
-          <If when={availableBundled().length > 0}>
+          <If when={mgr.available().length > 0}>
             <View class="pt-2 border-t border-divider gap-1.5">
               <Text class="text-[11px] font-medium text-muted-foreground">Available Built-in Extensions</Text>
               <View class="flex-row flex-wrap items-center gap-2">
-                <Each of={availableBundled()} key={item => item.name}>
+                <Each of={mgr.available()} key={item => item.name}>
                   {item => (
                     <Chip
                       id={`panel-install-${item().name}`}
@@ -522,7 +292,7 @@ export function ManageExtensions(p: {
                       icon="download"
                       tone="primary"
                       disabled={busy()}
-                      press={() => void installExtension(`bundled:${item().name}`)}
+                      press={() => void mgr.installExtension(`bundled:${item().name}`)}
                     />
                   )}
                 </Each>
@@ -532,23 +302,23 @@ export function ManageExtensions(p: {
         </View>
       </If>
 
-      <If when={error()}>
+      <If when={mgr.error()}>
         <View class="mx-4 mt-3 px-3 py-2 rounded-[10px] bg-secondary border border-destructive flex-row items-center gap-2">
           <Icon name="alert" size={14} tone="destructive" />
-          <Text role="alert" class="flex-1 text-[12px] text-destructive select-text">{error()}</Text>
+          <Text role="alert" class="flex-1 text-[12px] text-destructive select-text">{mgr.error()}</Text>
         </View>
       </If>
 
       <List
         testID="extensions"
         accessibilityLabel="Extensions"
-        each={catalog() ?? []}
+        each={mgr.catalog() ?? []}
         keyExtractor={row => row.name}
         estimatedItemSize={124}
         class="flex-1"
         contentClass="p-4 gap-3"
         empty={
-          <If when={!error() && !busy()}>
+          <If when={!mgr.error() && !busy()}>
             <View class="pt-16 items-center gap-2">
               <Icon name="puzzle" size={22} tone="muted" />
               <Text class="text-center text-[13px] text-muted-foreground">
@@ -565,7 +335,7 @@ export function ManageExtensions(p: {
           const settingsList = computed(() => row().settings ?? []);
           const logsOpen = computed(() => !!expandedLogs()[row().name]);
           const settingsOpen = computed(() => !!expandedSettings()[row().name]);
-          const verifyBanner = computed(() => verifyResults()[row().name]);
+          const verifyBanner = computed(() => mgr.verifyResults()[row().name]);
           const engineRunning = computed(() => Boolean(row().running));
           const statusChip = computed(() => {
             if (!isInstalled()) return { label: "Available", icon: "download" as IconName, tone: "muted" as const };
@@ -598,7 +368,7 @@ export function ManageExtensions(p: {
                       tone={statusChip().tone}
                     />
                     <If when={row().source}>
-                      {src => <Chip id={`source-${row().name}`} label={sourceLabel(src())} tone="muted" />}
+                      {src => <Chip id={`source-${row().name}`} label={extensionSourceLabel(src())} tone="muted" />}
                     </If>
                   </View>
                   <Text class="text-[11px] text-muted-foreground line-clamp-1">
@@ -617,7 +387,7 @@ export function ManageExtensions(p: {
                         tone="primary"
                         accessibilityLabel={`Install ${row().title}`}
                         disabled={busy()}
-                        press={() => void installExtension(`bundled:${row().name}`)}
+                        press={() => void mgr.installExtension(`bundled:${row().name}`)}
                       />
                     }
                   >
@@ -626,7 +396,7 @@ export function ManageExtensions(p: {
                       label="Verify"
                       subject={row().title}
                       disabled={busy()}
-                      press={() => void verifyExtension(row().name)}
+                      press={() => void mgr.verifyExtension(row().name)}
                     />
                     <If when={row().canUpdate}>
                       <Control
@@ -634,7 +404,7 @@ export function ManageExtensions(p: {
                         label="Update"
                         subject={row().title}
                         disabled={busy()}
-                        press={() => void updateExtension(row().name)}
+                        press={() => void mgr.updateExtension(row().name)}
                       />
                     </If>
                     <If when={details()}>
@@ -648,18 +418,23 @@ export function ManageExtensions(p: {
                                 label="Revoke"
                                 subject={row().title}
                                 disabled={blocked()}
-                                press={() => void changeAccess(row(), false)}
+                                press={() => void mgr.changeAccess(row(), false)}
                               />
                             </If>
                             <If when={row().enabled}>
-                              <Reload name={row().name} disabled={blocked()} />
+                              <ReloadButton
+                                name={row().name}
+                                disabled={blocked()}
+                                reloading={!!mgr.reloading()[row().name]}
+                                onReload={() => mgr.reloadExtension(row().name)}
+                              />
                             </If>
                             <Toggle
                               id={`toggle-${row().name}`}
                               label={`${row().enabled ? "Disable" : "Enable"} ${row().title}`}
                               checked={row().enabled}
                               disabled={blocked()}
-                              set={() => void refresh(row())}
+                              set={() => void mgr.refreshAll(row())}
                             />
                           </>
                         }
@@ -671,7 +446,7 @@ export function ManageExtensions(p: {
                           tone="primary"
                           accessibilityLabel={`Approve ${row().title}`}
                           disabled={blocked()}
-                          press={() => void changeAccess(row(), true)}
+                          press={() => void mgr.changeAccess(row(), true)}
                         />
                       </If>
                     </If>
@@ -684,7 +459,7 @@ export function ManageExtensions(p: {
                         tone="destructive"
                         label={`Remove ${row().title}`}
                         disabled={blocked()}
-                        press={() => removing.set(row())}
+                        press={() => mgr.removing.set(row())}
                       />
                     </If>
                   </If>
@@ -693,34 +468,14 @@ export function ManageExtensions(p: {
 
               <If when={verifyBanner()}>
                 {res => (
-                  <View
-                    testID={`verify-result-${row().name}`}
-                    class={`px-2.5 py-1.5 rounded-[8px] bg-secondary border flex-row items-center gap-2 ${
-                      res().ok ? "border-primary-border" : "border-destructive"
-                    }`}
-                  >
-                    <Icon name={res().ok ? "check" : "alert"} size={13} tone={res().ok ? "primary" : "destructive"} />
-                    <Text class={`flex-1 text-[11px] select-text ${res().ok ? "text-foreground" : "text-destructive"}`}>
-                      {res().ok
-                        ? `Verified · ${res().entries} ${res().entries === 1 ? "entry" : "entries"}${
-                          res().permissions.length > 0 ? ` · ${res().permissions.length} ${res().permissions.length === 1 ? "permission" : "permissions"}` : ""
-                        }`
-                        : (res().error || "Verification failed")}
-                    </Text>
-                    <IconButton
-                      id={`verify-dismiss-${row().name}`}
-                      icon="x"
-                      size={11}
-                      tone="muted"
-                      label={`Dismiss verification for ${row().title}`}
-                      class="size-5"
-                      press={() => verifyResults.update(prev => {
-                        const next = { ...prev };
-                        delete next[row().name];
-                        return next;
-                      })}
-                    />
-                  </View>
+                  <ExtensionVerifyBanner
+                    id={`verify-result-${row().name}`}
+                    dismissId={`verify-dismiss-${row().name}`}
+                    dismissLabel={`Dismiss verification for ${row().title}`}
+                    result={res()}
+                    includePermissions
+                    onDismiss={() => mgr.dismissVerify(row().name)}
+                  />
                 )}
               </If>
 
@@ -800,7 +555,7 @@ export function ManageExtensions(p: {
                                 label={setting().title}
                                 checked={Boolean(setting().value ?? setting().defaultValue)}
                                 disabled={busy()}
-                                set={val => void saveSetting(extName(), setting().key, val)}
+                                set={val => void mgr.saveSetting(extName(), setting().key, val)}
                               />
                             </If>
 
@@ -809,7 +564,7 @@ export function ManageExtensions(p: {
                                 id={`ext-setting-${extName()}-${setting().key}`}
                                 options={choiceOptions()}
                                 value={String(setting().value ?? setting().defaultValue ?? setting().options?.[0] ?? "")}
-                                set={val => void saveSetting(extName(), setting().key, val)}
+                                set={val => void mgr.saveSetting(extName(), setting().key, val)}
                               />
                             </If>
                           </View>
@@ -820,9 +575,9 @@ export function ManageExtensions(p: {
                                 testID={`ext-setting-${extName()}-${setting().key}`}
                                 accessibilityLabel={setting().title}
                                 placeholder={setting().placeholder ?? setting().title}
-                                value={draftFor(extName(), setting())}
-                                onChange={e => setDraft(extName(), setting().key, e.value)}
-                                onSubmit={() => void saveSetting(extName(), setting().key, draftFor(extName(), setting()))}
+                                value={mgr.draftFor(extName(), setting())}
+                                onChange={e => mgr.setDraft(extName(), setting().key, e.value)}
+                                onSubmit={() => void mgr.saveSetting(extName(), setting().key, mgr.draftFor(extName(), setting()))}
                                 class={`flex-1 ${inputBase}`}
                               />
                               <Control
@@ -830,7 +585,7 @@ export function ManageExtensions(p: {
                                 label="Save"
                                 subject={setting().title}
                                 disabled={busy()}
-                                press={() => void saveSetting(extName(), setting().key, draftFor(extName(), setting()))}
+                                press={() => void mgr.saveSetting(extName(), setting().key, mgr.draftFor(extName(), setting()))}
                               />
                             </View>
                           </If>
@@ -841,11 +596,11 @@ export function ManageExtensions(p: {
                                 testID={`ext-setting-${extName()}-${setting().key}`}
                                 accessibilityLabel={setting().title}
                                 placeholder={setting().placeholder ?? "Enter secret…"}
-                                value={draftFor(extName(), setting())}
-                                onChange={e => setDraft(extName(), setting().key, e.value)}
+                                value={mgr.draftFor(extName(), setting())}
+                                onChange={e => mgr.setDraft(extName(), setting().key, e.value)}
                                 onSubmit={() => {
-                                  const next = draftFor(extName(), setting()).trim();
-                                  if (next) void saveSecret(extName(), setting().key, next);
+                                  const next = mgr.draftFor(extName(), setting()).trim();
+                                  if (next) void mgr.saveSecret(extName(), setting().key, next);
                                 }}
                                 class={`flex-1 ${inputBase}`}
                               />
@@ -853,8 +608,8 @@ export function ManageExtensions(p: {
                                 id={`ext-setting-save-${extName()}-${setting().key}`}
                                 label="Save"
                                 subject={setting().title}
-                                disabled={busy() || !draftFor(extName(), setting()).trim()}
-                                press={() => void saveSecret(extName(), setting().key, draftFor(extName(), setting()).trim())}
+                                disabled={busy() || !mgr.draftFor(extName(), setting()).trim()}
+                                press={() => void mgr.saveSecret(extName(), setting().key, mgr.draftFor(extName(), setting()).trim())}
                               />
                               <If when={setting().hasSecret}>
                                 <Control
@@ -862,7 +617,7 @@ export function ManageExtensions(p: {
                                   label="Remove"
                                   subject={setting().title}
                                   disabled={busy()}
-                                  press={() => void saveSecret(extName(), setting().key, null)}
+                                  press={() => void mgr.saveSecret(extName(), setting().key, null)}
                                 />
                               </If>
                             </View>
@@ -875,28 +630,12 @@ export function ManageExtensions(p: {
               </If>
 
               <If when={isInstalled() && logsOpen()}>
-                <View
-                  testID={`logs-drawer-${row().name}`}
-                  class="px-2.5 py-2 rounded-[8px] bg-secondary border border-divider"
-                >
-                  <If
-                    when={logs().length > 0}
-                    else={<Text class="text-[11px] text-muted-foreground">No runtime logs yet</Text>}
-                  >
-                    <Scroll class="max-h-36" contentClass="gap-1">
-                      <Each of={logs()}>
-                        {(line, idx) => (
-                          <Text
-                            testID={`log-line-${row().name}-${idx()}`}
-                            class="text-[11px] text-secondary-foreground select-text"
-                          >
-                            {line()}
-                          </Text>
-                        )}
-                      </Each>
-                    </Scroll>
-                  </If>
-                </View>
+                <ExtensionLogsDrawer
+                  id={`logs-drawer-${row().name}`}
+                  extName={row().name}
+                  logs={logs()}
+                  lineTestIdPrefix="log-line"
+                />
               </If>
 
               <If when={row().permissions.length}>
@@ -921,7 +660,7 @@ export function ManageExtensions(p: {
                 >
                   <Icon name="alert" size={13} tone="destructive" />
                   <Text class="flex-1 text-[12px] text-destructive select-text">
-                    {details() ? `Last error: ${diagnostic(row().error)}` : row().error}
+                    {details() ? `Last error: ${extensionDiagnostic(row().error)}` : row().error}
                   </Text>
                 </View>
               </If>
@@ -955,32 +694,30 @@ export function ManageExtensions(p: {
         }}
       </List>
 
-      <DialogBox
+      <ExtensionRemoveDialog
         id="remove-extension-dialog"
-        open={!!removing()}
-        title={`Remove ${removing()?.title ?? "extension"}?`}
-        description={`This permanently deletes "${removing()?.name ?? ""}" from your extensions folder, stops its runtime, and revokes its permissions.`}
-        destructive
-        onClose={() => { if (!pending()) removing.set(undefined); }}
-        actions={
-          <>
-            <Control
-              id="remove-extension-cancel"
-              label="Cancel"
-              disabled={busy()}
-              press={() => removing.set(undefined)}
-            />
-            <Button
-              testID="remove-extension-confirm"
-              accessibilityLabel={`Confirm remove ${removing()?.title ?? "extension"}`}
-              disabled={busy()}
-              onPress={() => void confirmRemove()}
-              class="h-7 px-2.5 rounded-[8px] border border-destructive bg-secondary hover:bg-accent focus-visible:bg-accent items-center justify-center disabled:opacity-50"
-            >
-              <Text class="text-[12px] font-medium text-destructive">Remove</Text>
-            </Button>
-          </>
-        }
+        cancelId="remove-extension-cancel"
+        confirmId="remove-extension-confirm"
+        verb="Remove"
+        target={mgr.removing()}
+        description={`This permanently deletes "${mgr.removing()?.name ?? ""}" from your extensions folder, stops its runtime, and revokes its permissions.`}
+        busy={busy()}
+        pending={mgr.pending()}
+        onCancel={() => mgr.removing.set(undefined)}
+        onConfirm={() => void mgr.confirmRemove(name => {
+          expandedLogs.update(prev => {
+            if (!(name in prev)) return prev;
+            const next = { ...prev };
+            delete next[name];
+            return next;
+          });
+          expandedSettings.update(prev => {
+            if (!(name in prev)) return prev;
+            const next = { ...prev };
+            delete next[name];
+            return next;
+          });
+        })}
       />
     </View>
   );
@@ -988,11 +725,20 @@ export function ManageExtensions(p: {
 
 export function ExtensionView(p: { command: string }) {
   const name = () => p.command.slice(4).split("/")[0];
+  const reloading = signal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => { if (timer) clearTimeout(timer); });
+  function reload() {
+    Extensions.reload(name());
+    reloading.set(true);
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => reloading.set(false), RELOAD_FEEDBACK_MS);
+  }
   return (
     <View class="flex-1" testID="extension-view">
       <ExtensionSurface command={p.command} class="flex-1" />
       <View class="absolute right-3 bottom-3">
-        <Reload name={name()} />
+        <ReloadButton name={name()} reloading={reloading()} onReload={reload} />
       </View>
     </View>
   );

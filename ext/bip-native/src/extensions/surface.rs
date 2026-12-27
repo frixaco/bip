@@ -2,47 +2,58 @@
 //! the process registry synchronously in AppView::load, including the shell's
 //! privileged Rust modules unless we exclude them.
 
-use super::{manifest, runtime};
+use super::{
+    runtime,
+    surface_common::{
+        self, EmbeddingGuard, dispatch_activation, enter_guest_ui_sets, is_embedding,
+        parse_program, register_live_card, unregister_live_card,
+    },
+};
 use nsh_core::{JsonValue, prelude::*};
 use nsh_platform_macos::{
     AppOptions, AppView, Components, NativeComponent,
     objc2::{MainThreadMarker, rc::Retained},
     objc2_app_kit::{NSAutoresizingMaskOptions, NSView},
-    set_ui_sets,
 };
-use serde_json::json;
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
-    rc::{Rc, Weak},
-    sync::atomic::{AtomicUsize, Ordering},
+    rc::Rc,
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
+
+/// Maximum warm island `AppView`s retained in memory (each engine caps at 256 MiB).
+const MAX_ISLAND_CACHE: usize = 4;
 
 struct CachedIsland {
     program: JsonValue,
     view: Rc<AppView>,
     owner: String,
+    parked_seq: u64,
 }
 
 static ISLAND_CACHE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static PARK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
-    static EMBEDDING: Cell<bool> = const { Cell::new(false) };
     static ISLAND_CACHE: RefCell<BTreeMap<String, CachedIsland>> = const { RefCell::new(BTreeMap::new()) };
-    static LIVE_CARDS: RefCell<BTreeMap<String, Vec<Weak<AppView>>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 pub(crate) fn register(components: &Components) {
     // AppView::new calls the shell's registrar even for embedded views. Do
     // not let a guest construct more AppViews or provide their programs.
-    if EMBEDDING.get() {
+    if is_embedding() {
         return;
     }
     components.register("bip.extension", Rc::new(|_| Box::new(Surface::new())));
 }
 
+pub(super) fn send_card_action(widget_route: &str, action_id: &str) -> Result<(), String> {
+    surface_common::send_card_action(widget_route, action_id)
+}
+
 fn create_app_view(mtm: MainThreadMarker, theme_json: &str) -> Rc<AppView> {
-    EMBEDDING.set(true);
+    let _embedding = EmbeddingGuard::enter();
     let view = AppView::new(
         mtm,
         AppOptions {
@@ -51,7 +62,6 @@ fn create_app_view(mtm: MainThreadMarker, theme_json: &str) -> Rc<AppView> {
             ..Default::default()
         },
     );
-    EMBEDDING.set(false);
     view.view()
         .setAutoresizingMask(NSAutoresizingMaskOptions::empty());
     let _ = view.set_theme_overrides(Some(theme_json));
@@ -68,85 +78,37 @@ fn attach_subview(container: &NSView, app_view: &AppView) {
     container.addSubview(&child);
 }
 
-fn register_live_card(widget_route: &str, app_view: &Rc<AppView>) {
-    LIVE_CARDS.with_borrow_mut(|cards| {
-        let list = cards.entry(widget_route.to_owned()).or_default();
-        list.retain(|w| w.upgrade().is_some());
-        if !list
-            .iter()
-            .any(|w| w.upgrade().is_some_and(|existing| Rc::ptr_eq(&existing, app_view)))
-        {
-            list.push(Rc::downgrade(app_view));
-        }
-    });
-}
-
-fn unregister_live_card(widget_route: &str, app_view: &Rc<AppView>) {
-    LIVE_CARDS.with_borrow_mut(|cards| {
-        if let Some(list) = cards.get_mut(widget_route) {
-            list.retain(|w| {
-                w.upgrade()
-                    .is_some_and(|existing| !Rc::ptr_eq(&existing, app_view))
-            });
-            if list.is_empty() {
-                cards.remove(widget_route);
-            }
-        }
-    });
-}
-
-/// Deliver a contextual ⌘K card action directly to the mounted launcher widget(s).
-/// Must be called on the main thread.
-pub(super) fn send_card_action(widget_route: &str, action_id: &str) -> Result<(), String> {
-    let mut sent = 0usize;
-    LIVE_CARDS.with_borrow_mut(|cards| {
-        if let Some(list) = cards.get_mut(widget_route) {
-            list.retain(|weak| match weak.upgrade() {
-                Some(av) => {
-                    if av
-                        .host()
-                        .send("bip.card_action", json!({ "id": action_id }))
-                        .is_ok()
-                    {
-                        sent += 1;
-                    }
-                    true
-                }
-                None => false,
-            });
-            if list.is_empty() {
-                cards.remove(widget_route);
-            }
-        }
-    });
-    if sent == 0 {
-        return Err("Launcher widget is not mounted".into());
-    }
-    Ok(())
+fn stop_cached_island(entry: CachedIsland) {
+    entry.view.view().removeFromSuperview();
+    entry.view.stop();
+    super::view_stopped(&entry.owner);
 }
 
 /// Stop and drop warm cached island AppViews for `owner` (or all when `None`).
 /// Must be called on the main thread.
 pub(super) fn evict_island_cache(owner: Option<&str>) {
-    let evicted: Vec<CachedIsland> = ISLAND_CACHE.with_borrow_mut(|cache| {
-        let keys: Vec<String> = cache
-            .iter()
-            .filter(|(_, entry)| owner.is_none_or(|o| entry.owner == o))
-            .map(|(k, _)| k.clone())
-            .collect();
-        let mut removed = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some(entry) = cache.remove(&key) {
-                removed.push(entry);
+    let evicted: Vec<CachedIsland> = ISLAND_CACHE
+        .try_with(|cell| {
+            let Ok(mut cache) = cell.try_borrow_mut() else {
+                return Vec::new();
+            };
+            let keys: Vec<String> = cache
+                .iter()
+                .filter(|(_, entry)| owner.is_none_or(|o| entry.owner == o))
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut removed = Vec::with_capacity(keys.len());
+            for key in keys {
+                if let Some(entry) = cache.remove(&key) {
+                    removed.push(entry);
+                }
             }
-        }
-        ISLAND_CACHE_COUNT.store(cache.len(), Ordering::Release);
-        removed
-    });
+            ISLAND_CACHE_COUNT.store(cache.len(), Ordering::Release);
+            removed
+        })
+        .unwrap_or_default();
     for entry in evicted {
-        entry.view.view().removeFromSuperview();
-        entry.view.stop();
-        super::view_stopped(&entry.owner);
+        stop_cached_island(entry);
     }
 }
 
@@ -160,9 +122,11 @@ pub(super) fn evict_island_cache_later(owner: Option<String>) {
         evict_island_cache(owner.as_deref());
         return;
     }
-    spawn(async move {
-        let _ = run_on_main_thread(move || evict_island_cache(owner.as_deref())).await;
-    });
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        spawn(async move {
+            let _ = run_on_main_thread(move || evict_island_cache(owner.as_deref())).await;
+        });
+    }));
 }
 
 pub(super) struct Surface {
@@ -178,14 +142,16 @@ pub(super) struct Surface {
 
 impl Surface {
     pub(super) fn new() -> Self {
-        let mtm = MainThreadMarker::new().expect("AppViews are created on the main thread");
-        let container = NSView::new(mtm);
-        // The native component host sets this frame itself. AppKit's second
-        // resize from the initial zero-sized parent collapses it.
-        container.setAutoresizingMask(NSAutoresizingMaskOptions::empty());
-        container.setAutoresizesSubviews(true);
+        let container = MainThreadMarker::new().map(|mtm| {
+            let container = NSView::new(mtm);
+            // The native component host sets this frame itself. AppKit's second
+            // resize from the initial zero-sized parent collapses it.
+            container.setAutoresizingMask(NSAutoresizingMaskOptions::empty());
+            container.setAutoresizesSubviews(true);
+            container
+        });
         Self {
-            container: Some(container),
+            container,
             view: None,
             mounted: false,
             track_view: true,
@@ -196,10 +162,11 @@ impl Surface {
         }
     }
 
-    pub(super) fn new_task() -> Self {
-        let mtm = MainThreadMarker::new().expect("AppViews are created on the main thread");
+    pub(super) fn new_task() -> Result<Self, String> {
+        let mtm = MainThreadMarker::new()
+            .ok_or_else(|| "Task surfaces require the main thread".to_string())?;
         let view = create_app_view(mtm, &runtime::merged_theme_json());
-        Self {
+        Ok(Self {
             container: None,
             view: Some(view),
             mounted: false,
@@ -208,14 +175,11 @@ impl Surface {
             route: None,
             widget: None,
             program: None,
-        }
+        })
     }
 
-    pub(super) fn host(&self) -> nsh_engine::HostChannel {
-        self.view
-            .as_ref()
-            .expect("task surface always holds an AppView")
-            .host()
+    pub(super) fn host(&self) -> Option<nsh_engine::HostChannel> {
+        self.view.as_ref().map(|view| view.host())
     }
 
     fn stop_view(&mut self) {
@@ -263,22 +227,47 @@ impl Surface {
         self.widget = None;
 
         view.view().removeFromSuperview();
-        let replaced = ISLAND_CACHE.with_borrow_mut(|cache| {
-            let old = cache.insert(
-                route,
-                CachedIsland {
-                    program,
-                    view,
-                    owner,
-                },
-            );
-            ISLAND_CACHE_COUNT.store(cache.len(), Ordering::Release);
-            old
-        });
-        if let Some(old) = replaced {
-            old.view.view().removeFromSuperview();
-            old.view.stop();
-            super::view_stopped(&old.owner);
+        let parked_seq = PARK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let evicted: Vec<CachedIsland> = ISLAND_CACHE
+            .try_with(|cell| {
+                let Ok(mut cache) = cell.try_borrow_mut() else {
+                    return vec![CachedIsland {
+                        program,
+                        view,
+                        owner,
+                        parked_seq,
+                    }];
+                };
+                let mut to_stop = Vec::new();
+                if let Some(old) = cache.insert(
+                    route.clone(),
+                    CachedIsland {
+                        program,
+                        view,
+                        owner,
+                        parked_seq,
+                    },
+                ) {
+                    to_stop.push(old);
+                }
+                while cache.len() > MAX_ISLAND_CACHE {
+                    let oldest_key = cache
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.parked_seq)
+                        .map(|(k, _)| k.clone());
+                    let Some(oldest_key) = oldest_key else {
+                        break;
+                    };
+                    if let Some(oldest) = cache.remove(&oldest_key) {
+                        to_stop.push(oldest);
+                    }
+                }
+                ISLAND_CACHE_COUNT.store(cache.len(), Ordering::Release);
+                to_stop
+            })
+            .unwrap_or_default();
+        for old in evicted {
+            stop_cached_island(old);
         }
         true
     }
@@ -302,59 +291,49 @@ impl NativeComponent for Surface {
 
     fn set_prop(&mut self, key: &str, value: Option<&JsonValue>) {
         if key == "activation" {
-            if self.mounted
-                && let Some(ref view) = self.view
-            {
-                let _ = view.host().send("bip.press", JsonValue::Null);
-            }
-            self.mounted = true;
+            dispatch_activation(&mut self.mounted, self.view.as_ref());
             return;
         }
         if key != "program" {
             return;
         }
-        let Some(program) = value else {
+        let Some(parsed) = parse_program(value) else {
             return self.stop_view();
         };
-        let Some(name) = program["name"]
-            .as_str()
-            .filter(|s| manifest::slug(s) && !super::is_session_disabled(s))
-        else {
-            return self.stop_view();
-        };
-        let route = program["route"].as_str();
-        let widget = program["widget"].as_str();
-        let bundled_trusted = program["bundled"].as_bool().unwrap_or(false);
-        let is_island = route.is_some_and(|r| r.starts_with("island:"))
-            || program["surface"]["kind"].as_str() == Some("island");
 
         // Skip redundant reload if this surface is already showing the exact program.
-        if self.program.as_ref() == Some(program) && self.view.is_some() {
+        if self.program.as_ref() == Some(parsed.program) && self.view.is_some() {
             return;
         }
 
         // Warm Island AppView Cache: reuse an already-booted AppView with zero QuickJS boot.
-        if is_island
-            && let Some(route_key) = route
+        if parsed.is_island
+            && let Some(route_key) = parsed.route
         {
-            let cached = ISLAND_CACHE.with_borrow_mut(|cache| {
-                let matches = cache
-                    .get(route_key)
-                    .is_some_and(|entry| entry.program == *program);
-                let item = if matches {
-                    cache.remove(route_key)
-                } else {
-                    // Evict stale cached entry for this route before loading fresh.
-                    if let Some(stale) = cache.remove(route_key) {
-                        stale.view.view().removeFromSuperview();
-                        stale.view.stop();
-                        super::view_stopped(&stale.owner);
-                    }
-                    None
-                };
-                ISLAND_CACHE_COUNT.store(cache.len(), Ordering::Release);
-                item
-            });
+            let mut stale_to_stop: Option<CachedIsland> = None;
+            let cached = ISLAND_CACHE
+                .try_with(|cell| {
+                    let Ok(mut cache) = cell.try_borrow_mut() else {
+                        return None;
+                    };
+                    let matches = cache
+                        .get(route_key)
+                        .is_some_and(|entry| entry.program == *parsed.program);
+                    let item = if matches {
+                        cache.remove(route_key)
+                    } else {
+                        stale_to_stop = cache.remove(route_key);
+                        None
+                    };
+                    ISLAND_CACHE_COUNT.store(cache.len(), Ordering::Release);
+                    item
+                })
+                .ok()
+                .flatten();
+            // Stop any stale cached view OUTSIDE the RefCell borrow to prevent re-entrancy panics.
+            if let Some(stale) = stale_to_stop {
+                stop_cached_island(stale);
+            }
             if let Some(cached) = cached {
                 self.stop_view();
                 if let Some(ref container) = self.container {
@@ -363,28 +342,28 @@ impl NativeComponent for Surface {
                 self.view = Some(cached.view);
                 self.owner = Some(cached.owner);
                 self.route = Some(route_key.to_owned());
-                self.widget = widget.map(str::to_owned);
+                self.widget = parsed.widget.map(str::to_owned);
                 self.program = Some(cached.program);
                 return;
             }
         }
 
-        let Some(bundle) = runtime::bundle(name, program) else {
+        let Some(bundle) = runtime::bundle(parsed.name, parsed.program) else {
             return self.stop_view();
         };
         self.load(
-            name,
-            runtime::access_of(program),
-            bundled_trusted,
-            widget.map(str::to_owned),
+            parsed.name,
+            runtime::access_of(parsed.program),
+            parsed.bundled_trusted,
+            parsed.widget.map(str::to_owned),
             bundle,
-            is_island,
+            parsed.is_island,
         );
-        self.route = route.map(str::to_owned);
-        self.widget = widget.map(str::to_owned);
-        self.program = Some(program.clone());
-        if route.is_some_and(|r| r.starts_with("launcher:"))
-            && let (Some(w), Some(av)) = (widget, &self.view)
+        self.route = parsed.route.map(str::to_owned);
+        self.widget = parsed.widget.map(str::to_owned);
+        self.program = Some(parsed.program.clone());
+        if parsed.route.is_some_and(|r| r.starts_with("launcher:"))
+            && let (Some(w), Some(av)) = (parsed.widget, &self.view)
         {
             register_live_card(w, av);
         }
@@ -402,12 +381,14 @@ impl Surface {
         is_island: bool,
     ) {
         self.stop_view();
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
         let theme_json = if is_island {
             runtime::island_theme_json()
         } else {
             runtime::merged_theme_json()
         };
-        let mtm = MainThreadMarker::new().expect("AppViews are loaded on the main thread");
         let app_view = match self.view.clone() {
             Some(existing) => existing,
             None => {
@@ -426,14 +407,7 @@ impl Surface {
         // Restore the exact sets of Bip's generated macos-{host,app}
         // immediately after the snapshot, including on unwinding. Capabilities
         // alone do NOT restrict imports of an app's own Rust modules.
-        struct RestoreShell;
-        impl Drop for RestoreShell {
-            fn drop(&mut self) {
-                set_ui_sets(vec![nsh_base::registry(), crate::registry()]);
-            }
-        }
-        let _restore = RestoreShell;
-        set_ui_sets(vec![nsh_base::registry()]);
+        let _restore = enter_guest_ui_sets();
         let _ = app_view.set_theme_overrides(Some(&theme_json));
         app_view.load(bundle.into());
         if self.track_view {
