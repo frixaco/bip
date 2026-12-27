@@ -19,7 +19,7 @@ use std::{
 };
 #[cfg(target_os = "macos")]
 use std::{mem::MaybeUninit, process::Command, ptr::null};
-#[cfg(not(any(unix, target_os = "windows")))]
+#[cfg(not(target_os = "windows"))]
 use std::io::ErrorKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
