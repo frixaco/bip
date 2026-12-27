@@ -4,13 +4,19 @@
 //! routing, pure-Rust SHA-256 digests, and safe defaults today, while marking
 //! Win32/WASAPI-native hooks cleanly for M5 milestone tasks.
 
+mod apps;
+mod clipboard;
+mod commands;
+mod focus;
+mod hotkeys;
 pub(crate) mod ipc;
+mod login;
 
 use crate::{
     Accessibility, Bundle, Capabilities, Desktop, Region,
     audio::{Audio, Endpoint, HeadphoneAudio, Output, Outputs, Process as AudioProcess, Speakers, Stream},
     cleaning::{Input, InputGuard},
-    commands::{Commands, OpenWith, Script},
+    commands::{Commands, ExecOutput, ExecSpec, OpenWith, Script},
     island::{Agents, IslandDisplay, MediaKeys},
     launcher::Launcher,
     lid::{LidControl, LidSession},
@@ -18,7 +24,7 @@ use crate::{
     pasteboard::{ImageText, Item, Pasteboard},
     power::{Conditions, Power},
     processes::{LocalSocket, LocalStream, Process, Processes, SocketServer},
-    rates::Rates,
+    rates::{Rates, resolve_crypto_url, resolve_fiat_url},
     secrets::Secrets,
     switcher::Switcher,
     translation::Translation,
@@ -27,10 +33,8 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    env, fs,
-    io,
+    env, fs, io,
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::SyncSender,
@@ -47,34 +51,23 @@ impl Desktop for Windows {
     }
 
     fn bundles(&self) -> Vec<Bundle> {
-        // M5-08: Enumerate Shell:AppsFolder classic + packaged apps and ms-settings: table.
-        Vec::new()
+        apps::bundles()
     }
 
-    fn icon(&self, _path: &Path) -> Option<String> {
-        None
+    fn icon(&self, path: &Path) -> Option<String> {
+        apps::icon_data_uri(path)
     }
 
     fn open(&self, target: &str, reveal: bool) -> Result<(), String> {
-        if reveal {
-            let status = Command::new("explorer.exe")
-                .arg(format!("/select,{target}"))
-                .status()
-                .map_err(|e| e.to_string())?;
-            if status.success() {
-                return Ok(());
-            }
-            return Err("Windows Explorer could not reveal this item".into());
-        }
-        let status = Command::new("cmd.exe")
-            .args(["/C", "start", "", target])
-            .status()
-            .map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Windows could not open this item".into())
-        }
+        apps::open_target(target, reveal)
+    }
+
+    fn reduce_transparency(&self) -> bool {
+        focus::reduce_transparency()
+    }
+
+    fn pointer_location(&self) -> Option<(f64, f64)> {
+        focus::pointer_location()
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -111,11 +104,11 @@ impl Desktop for Windows {
 
 impl Region for Windows {
     fn zone(&self) -> String {
-        "UTC".into()
+        focus::iana_timezone()
     }
 
     fn currency(&self) -> String {
-        "USD".into()
+        focus::locale_currency()
     }
 }
 
@@ -137,14 +130,14 @@ impl Accessibility for Windows {
 
 impl Launcher for Windows {
     fn running(&self) -> Vec<Bundle> {
-        Vec::new()
+        apps::running()
     }
 
     fn watch_apps(
         &self,
-        _changed: impl Fn() + Send + Sync + 'static,
+        changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Box<dyn Send>, String> {
-        Ok(Box::new(()))
+        apps::watch_apps(changed)
     }
 
     fn latin(&self, _text: &str) -> Option<String> {
@@ -155,16 +148,16 @@ impl Launcher for Windows {
         |_| true
     }
 
-    fn app_action(&self, _id: &str, _action: &str) -> Result<(), String> {
-        Err("Application actions are not implemented on Windows yet (M5-08)".into())
+    fn app_action(&self, id: &str, action: &str) -> Result<(), String> {
+        apps::app_action(id, action)
     }
 
     fn bind(
         &self,
-        _bindings: BTreeMap<String, String>,
-        _notify: impl Fn(String) + Send + Sync + 'static,
+        bindings: BTreeMap<String, String>,
+        notify: impl Fn(String) + Send + Sync + 'static,
     ) -> Vec<String> {
-        Vec::new()
+        hotkeys::bind(bindings, notify)
     }
 }
 
@@ -174,23 +167,27 @@ impl Pasteboard for Windows {
     }
 
     fn change_count(&self) -> Option<isize> {
-        None
+        clipboard::change_count()
     }
 
     fn frontmost_bundle_id(&self) -> Option<String> {
-        None
+        focus::frontmost_process_name()
     }
 
-    fn read(&self, _max_bytes: usize) -> Option<Vec<Item>> {
-        None
+    fn read(&self, max_bytes: usize) -> Option<Vec<Item>> {
+        clipboard::read(max_bytes)
     }
 
-    fn write(&self, _items: &[Item]) -> Result<(), String> {
-        Err("Clipboard writing is not implemented on Windows yet (M5-10)".into())
+    fn write(&self, items: &[Item]) -> Result<(), String> {
+        clipboard::write(items)
     }
 
     fn paste(&self) -> Result<(), String> {
-        Err("Clipboard paste is not implemented on Windows yet (M5-11)".into())
+        clipboard::paste()
+    }
+
+    fn remember_target(&self) {
+        focus::remember_foreground();
     }
 }
 
@@ -236,14 +233,18 @@ impl Commands for Windows {
 
     fn script(
         &self,
-        _script: Script<'_>,
-        _output: &mut dyn FnMut(&[u8]),
+        script: Script<'_>,
+        output: &mut dyn FnMut(&[u8]),
     ) -> Result<String, String> {
-        Err("Script execution is not implemented on Windows yet (M5-09)".into())
+        commands::run_script(script, output)
     }
 
-    fn system_action(&self, _id: &str) -> Result<(), String> {
-        Err("System actions are not implemented on Windows yet (M5-13)".into())
+    fn exec(&self, spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
+        commands::exec_program(spec)
+    }
+
+    fn system_action(&self, id: &str) -> Result<(), String> {
+        commands::system_action(id)
     }
 
     fn system_action_confirm_prompt(&self, id: &str) -> Option<&'static str> {
@@ -266,22 +267,22 @@ impl Commands for Windows {
         Err("App uninstall is not implemented on Windows yet (M5)".into())
     }
 
-    fn trash(&self, _path: &Path, _expected: (u64, u64)) -> Result<(), String> {
-        Err("Moving files to the Recycle Bin is not implemented on Windows yet (M5-14)".into())
+    fn trash(&self, path: &Path, expected: (u64, u64)) -> Result<(), String> {
+        commands::trash(path, expected)
     }
 
-    fn file_action(&self, _action: &str, _path: &Path) -> Result<(), String> {
-        Err("File actions are not implemented on Windows yet (M5-14)".into())
+    fn file_action(&self, action: &str, path: &Path) -> Result<(), String> {
+        commands::file_action(action, path)
     }
 }
 
 impl OpenWith for Windows {
-    fn open_with_apps(&self, _path: &Path) -> Result<Vec<Bundle>, String> {
-        Ok(Vec::new())
+    fn open_with_apps(&self, path: &Path) -> Result<Vec<Bundle>, String> {
+        commands::open_with_apps(path)
     }
 
-    fn open_with(&self, _path: &Path, _app: &Bundle) -> Result<(), String> {
-        Err("Open With is not implemented on Windows yet (M5-14)".into())
+    fn open_with(&self, path: &Path, app: &Bundle) -> Result<(), String> {
+        commands::open_with(path, app)
     }
 }
 
@@ -403,15 +404,15 @@ impl InputGuard for Windows {
 
 impl Login for Windows {
     fn login_status(&self) -> LoginStatus {
-        LoginStatus::Unavailable
+        login::login_status()
     }
 
-    fn set_login_enabled(&self, _enabled: bool) -> Result<LoginStatus, String> {
-        Err("Start at login is not implemented on Windows yet (M5-12)".into())
+    fn set_login_enabled(&self, enabled: bool) -> Result<LoginStatus, String> {
+        login::set_login_enabled(enabled)
     }
 
     fn launch(&self) -> Result<Launch, String> {
-        Ok(Launch::Ordinary)
+        login::launch()
     }
 
     fn notify_crash_limit(&self) {}
@@ -497,11 +498,27 @@ impl Processes for Windows {
 
 impl Rates for Windows {
     fn fiat(&self) -> Result<Vec<u8>, String> {
-        Err("Exchange rate download is not implemented on Windows yet (M5-15)".into())
+        self.fiat_from(None)
     }
 
-    fn crypto(&self, _date: (i32, u8, u8), _mirror: bool) -> Result<Option<Vec<u8>>, String> {
-        Err("Exchange rate download is not implemented on Windows yet (M5-15)".into())
+    fn crypto(&self, date: (i32, u8, u8), mirror: bool) -> Result<Option<Vec<u8>>, String> {
+        self.crypto_from(date, mirror, None)
+    }
+
+    fn fiat_from(&self, url: Option<&str>) -> Result<Vec<u8>, String> {
+        let target = resolve_fiat_url(url)?;
+        commands::download_https(&target)?
+            .ok_or_else(|| "Fiat exchange rates unavailable".into())
+    }
+
+    fn crypto_from(
+        &self,
+        date: (i32, u8, u8),
+        mirror: bool,
+        url: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let target = resolve_crypto_url(date, mirror, url)?;
+        commands::download_https(&target)
     }
 }
 

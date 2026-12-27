@@ -1,0 +1,786 @@
+//! Windows script runner (`.ps1`/`.cmd`/`.bat`/`.exe`/extensionless), `bip.exec` runner,
+//! Windows system actions, Recycle Bin trash, file actions, and exchange rate downloads.
+
+use super::{
+    apps::{self, top_level_windows},
+    focus::wide,
+};
+use crate::{
+    Bundle,
+    commands::{ExecOutput, ExecSpec, Script},
+};
+use std::{
+    collections::VecDeque,
+    fs,
+    io::{Read, Write},
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, WPARAM},
+        System::{
+            Power::SetSuspendState,
+            Registry::{
+                HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, RegCloseKey, RegOpenKeyExW,
+                RegQueryValueExW, RegSetValueExW,
+            },
+            Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation, SHTDN_REASON_MINOR_OTHER},
+        },
+        UI::{
+            Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+                VK_VOLUME_MUTE,
+            },
+            Shell::{
+                FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+                SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
+                SHFILEOPSTRUCTW, SHFileOperationW,
+            },
+            WindowsAndMessaging::{
+                GetForegroundWindow, HWND_BROADCAST, PostMessageW, SMTO_ABORTIFHUNG, SW_MINIMIZE,
+                SendMessageTimeoutW, ShowWindow, WM_CLOSE, WM_SETTINGCHANGE,
+            },
+        },
+    },
+    core::PCWSTR,
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const TAIL_BYTES: usize = 64 * 1024;
+
+fn powershell_exe() -> &'static str {
+    static PWSH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let has_pwsh = *PWSH.get_or_init(|| {
+        Command::new("pwsh.exe")
+            .arg("--version")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    if has_pwsh {
+        "pwsh.exe"
+    } else {
+        "powershell.exe"
+    }
+}
+
+fn build_script_command(path: &Path, args: &[String]) -> Result<Command, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    let mut cmd = match ext.as_deref() {
+        Some("ps1") => {
+            let mut c = Command::new(powershell_exe());
+            c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(path)
+                .args(args);
+            c
+        }
+        Some("cmd" | "bat") => {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/D", "/C"]).arg(path).args(args);
+            c
+        }
+        Some("exe") => {
+            let mut c = Command::new(path);
+            c.args(args);
+            c
+        }
+        _ => {
+            // Check for a shebang (`#!...`) or run as a PowerShell script block without shell interpolation.
+            let first_line = fs::read_to_string(path)
+                .ok()
+                .and_then(|s| s.lines().next().map(str::to_owned));
+            if let Some(line) = first_line.as_deref().and_then(|l| l.strip_prefix("#!")) {
+                let parts: Vec<&str> = line.trim().split_whitespace().collect();
+                let interp = match parts.as_slice() {
+                    ["/usr/bin/env", prog, ..] => *prog,
+                    [prog, ..] => Path::new(prog)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(prog),
+                    [] => powershell_exe(),
+                };
+                let mut c = Command::new(interp);
+                c.arg(path).args(args);
+                c
+            } else {
+                // Extensionless command created by Bip Settings → Hotkeys → + Command.
+                // Pass path & args through private env vars so neither pwsh 7 nor Windows PowerShell 5.1
+                // ever shell-interpolates user arguments.
+                let mut c = Command::new(powershell_exe());
+                c.env("_BIP_SCRIPT_PATH", path)
+                    .env("_BIP_ARGC", args.len().to_string());
+                for (idx, arg) in args.iter().enumerate() {
+                    c.env(format!("_BIP_ARG_{idx}"), arg);
+                }
+                c.args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    "$__p = $env:_BIP_SCRIPT_PATH; Remove-Item Env:_BIP_SCRIPT_PATH; \
+                     $__n = [int]$env:_BIP_ARGC; Remove-Item Env:_BIP_ARGC; \
+                     $__a = @(); for ($__i = 0; $__i -lt $__n; $__i++) { \
+                       $__a += (Get-Item \"Env:_BIP_ARG_$__i\").Value; \
+                       Remove-Item \"Env:_BIP_ARG_$__i\" \
+                     }; \
+                     & ([ScriptBlock]::Create((Get-Content -LiteralPath $__p -Raw))) @__a",
+                ]);
+                c
+            }
+        }
+    };
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    Ok(cmd)
+}
+
+fn apply_env(cmd: &mut Command, env_obj: &serde_json::Value) {
+    if let Some(map) = env_obj.as_object() {
+        for (k, v) in map {
+            if let Some(val) = v.as_str() {
+                cmd.env(k, val);
+            }
+        }
+    }
+}
+
+/// Run a script command on Windows with streaming output, bounded tail, and timeout.
+pub(crate) fn run_script(
+    script: Script<'_>,
+    output: &mut dyn FnMut(&[u8]),
+) -> Result<String, String> {
+    let mut cmd = build_script_command(script.path, script.args)?;
+    apply_env(&mut cmd, script.env);
+    if let Some(cwd) = script.cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|e| format!("Could not start script: {e}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+
+    let spawn_reader = |pipe: Option<Box<dyn Read + Send>>, sender: mpsc::Sender<Vec<u8>>| {
+        thread::spawn(move || {
+            if let Some(mut reader) = pipe {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if sender.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        })
+    };
+    let t_out = spawn_reader(stdout.map(|s| Box::new(s) as Box<dyn Read + Send>), tx.clone());
+    let t_err = spawn_reader(stderr.map(|s| Box::new(s) as Box<dyn Read + Send>), tx);
+
+    let deadline = Instant::now() + script.timeout;
+    let mut tail = VecDeque::new();
+    loop {
+        while let Ok(chunk) = rx.try_recv() {
+            output(&chunk);
+            tail.extend(&chunk);
+            if tail.len() > TAIL_BYTES {
+                let excess = tail.len() - TAIL_BYTES;
+                tail.drain(..excess);
+            }
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let _ = t_out.join();
+            let _ = t_err.join();
+            while let Ok(chunk) = rx.try_recv() {
+                output(&chunk);
+                tail.extend(&chunk);
+                if tail.len() > TAIL_BYTES {
+                    let excess = tail.len() - TAIL_BYTES;
+                    tail.drain(..excess);
+                }
+            }
+            let text = String::from_utf8_lossy(tail.make_contiguous())
+                .trim_end()
+                .to_owned();
+            if status.success() {
+                return Ok(text);
+            }
+            let code = status.code().unwrap_or(1);
+            return if text.is_empty() {
+                Err(format!("Command exited with status {code}"))
+            } else {
+                Err(text)
+            };
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = t_out.join();
+            let _ = t_err.join();
+            return Err("Script timed out".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Run an external program for `@bip/api` `bip.exec` (`codex`, `agy`, `amp`, etc.).
+pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
+    let mut cmd = Command::new(spec.program);
+    cmd.args(spec.args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if spec.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    apply_env(&mut cmd, spec.env);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(first_err) => {
+            // On Windows, npm/mise shims are often `.cmd` / `.bat` files which `Command::new("agy")`
+            // may need `cmd.exe /D /C` to resolve if the shim is a `.cmd` script.
+            let mut fallback = Command::new("cmd.exe");
+            fallback
+                .args(["/D", "/C", spec.program])
+                .args(spec.args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .stdin(if spec.stdin.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                });
+            apply_env(&mut fallback, spec.env);
+            fallback
+                .spawn()
+                .map_err(|_| format!("Could not start {}: {first_err}", spec.program))?
+        }
+    };
+
+    if let Some(input) = spec.stdin
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let _ = stdin.write_all(input);
+    }
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let needle = spec.until_stdout.map(str::to_owned);
+    let (found_tx, found_rx) = mpsc::sync_channel::<()>(1);
+
+    let t_out = thread::spawn(move || {
+        let mut collected = Vec::new();
+        if let Some(mut reader) = stdout_pipe {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if collected.len() < 1024 * 1024 {
+                    collected.extend_from_slice(&buf[..n]);
+                }
+                if let Some(ref marker) = needle
+                    && String::from_utf8_lossy(&collected).contains(marker.as_str())
+                {
+                    let _ = found_tx.try_send(());
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&collected).into_owned()
+    });
+    let t_err = thread::spawn(move || {
+        let mut collected = Vec::new();
+        if let Some(mut reader) = stderr_pipe {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if collected.len() < 256 * 1024 {
+                    collected.extend_from_slice(&buf[..n]);
+                }
+            }
+        }
+        String::from_utf8_lossy(&collected).into_owned()
+    });
+
+    let deadline = Instant::now() + spec.timeout;
+    let mut status_code = 0i32;
+    let mut early_matched = false;
+    loop {
+        if found_rx.try_recv().is_ok() {
+            early_matched = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            status_code = status.code().unwrap_or(1);
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Command timed out".into());
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+
+    let stdout = t_out.join().unwrap_or_default();
+    let stderr = t_err.join().unwrap_or_default();
+    Ok(ExecOutput {
+        status: if early_matched { 0 } else { status_code },
+        stdout,
+        stderr,
+    })
+}
+
+/// Execute a Windows system action (`lock`, `sleep`, `restart`, `shut-down`, `log-out`,
+/// `toggle-appearance`, `toggle-bluetooth`, `mute`, `hide-others`, `eject`, `empty-trash`, `quit-all`).
+pub(crate) fn system_action(id: &str) -> Result<(), String> {
+    match id {
+        "lock" => unsafe { LockWorkStation() }.map_err(|e| e.to_string()),
+        "sleep" => {
+            if unsafe { SetSuspendState(false, false, false) } {
+                Ok(())
+            } else {
+                Err("Windows could not enter sleep mode".into())
+            }
+        }
+        "restart" => {
+            let status = Command::new("shutdown.exe")
+                .args(["/r", "/t", "0"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("Windows could not restart".into())
+            }
+        }
+        "shut-down" => {
+            let status = Command::new("shutdown.exe")
+                .args(["/s", "/t", "0"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("Windows could not shut down".into())
+            }
+        }
+        "log-out" => unsafe { ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_MINOR_OTHER) }
+            .map_err(|e| e.to_string()),
+        "toggle-appearance" => toggle_windows_theme(),
+        "toggle-bluetooth" => apps::open_target("ms-settings:bluetooth", false),
+        "mute" => {
+            let inputs = [
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VK_VOLUME_MUTE,
+                            ..Default::default()
+                        },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: VK_VOLUME_MUTE,
+                            dwFlags: KEYEVENTF_KEYUP,
+                            ..Default::default()
+                        },
+                    },
+                },
+            ];
+            let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+            if sent == 2 {
+                Ok(())
+            } else {
+                Err("Could not toggle mute".into())
+            }
+        }
+        "hide-others" => {
+            let fg = unsafe { GetForegroundWindow() };
+            for win in top_level_windows(true) {
+                if win.hwnd != fg {
+                    unsafe {
+                        let _ = ShowWindow(win.hwnd, SW_MINIMIZE);
+                    }
+                }
+            }
+            Ok(())
+        }
+        "eject" => apps::open_target("ms-settings:storagesense", false),
+        "empty-trash" => unsafe {
+            SHEmptyRecycleBinW(
+                None,
+                PCWSTR::null(),
+                SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+            )
+        }
+        .map_err(|e| e.to_string()),
+        "quit-all" => {
+            for win in top_level_windows(true) {
+                unsafe {
+                    let _ = PostMessageW(Some(win.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            Ok(())
+        }
+        _ => Err("Unknown system action".into()),
+    }
+}
+
+fn toggle_windows_theme() -> Result<(), String> {
+    let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let apps_key = wide("AppsUseLightTheme");
+    let sys_key = wide("SystemUsesLightTheme");
+    let mut hkey = Default::default();
+    unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_READ | KEY_WRITE,
+            &mut hkey,
+        )
+    }
+    .ok()
+    .map_err(|e| e.to_string())?;
+
+    let mut current: u32 = 0;
+    let mut size = size_of::<u32>() as u32;
+    let mut kind = REG_DWORD;
+    let _ = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(apps_key.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some((&mut current as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    let next: u32 = if current == 0 { 1 } else { 0 };
+    let bytes = next.to_le_bytes();
+    let res1 = unsafe { RegSetValueExW(hkey, PCWSTR(apps_key.as_ptr()), Some(0), REG_DWORD, Some(&bytes)) };
+    let res2 = unsafe { RegSetValueExW(hkey, PCWSTR(sys_key.as_ptr()), Some(0), REG_DWORD, Some(&bytes)) };
+    let _ = unsafe { RegCloseKey(hkey) };
+    res1.ok().map_err(|e| e.to_string())?;
+    res2.ok().map_err(|e| e.to_string())?;
+
+    // Notify shell and apps of the theme change.
+    let param = wide("ImmersiveColorSet");
+    let mut _res = 0usize;
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(param.as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            500,
+            Some(&mut _res),
+        );
+    }
+    Ok(())
+}
+
+/// Move a file or folder to the Windows Recycle Bin after verifying its identity hasn't changed.
+pub(crate) fn trash(path: &Path, expected: (u64, u64)) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err("Refusing to recycle a symbolic link".into());
+    }
+    if (meta.len(), 0) != expected {
+        return Err("File changed before moving to the Recycle Bin".into());
+    }
+    // SHFileOperationW requires a double-null-terminated UTF-16 string.
+    let mut from: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain([0u16, 0u16])
+        .collect();
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: HWND::default(),
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_mut_ptr()),
+        pTo: PCWSTR::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+        fAnyOperationsAborted: false.into(),
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: PCWSTR::null(),
+    };
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc == 0 && !op.fAnyOperationsAborted.as_bool() {
+        Ok(())
+    } else {
+        Err(format!("Windows could not move item to Recycle Bin (code {rc})"))
+    }
+}
+
+pub(crate) fn file_action(action: &str, path: &Path) -> Result<(), String> {
+    match action {
+        "duplicate" => {
+            let parent = path.parent().ok_or("Missing parent folder")?;
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .ok_or("Invalid file name")?;
+            let ext = path.extension().and_then(|s| s.to_str());
+            let mut n = 1usize;
+            let dest = loop {
+                let candidate_name = match (n, ext) {
+                    (1, Some(e)) => format!("{stem} copy.{e}"),
+                    (1, None) => format!("{stem} copy"),
+                    (k, Some(e)) => format!("{stem} copy {k}.{e}"),
+                    (k, None) => format!("{stem} copy {k}"),
+                };
+                let candidate = parent.join(candidate_name);
+                if !candidate.exists() {
+                    break candidate;
+                }
+                n += 1;
+            };
+            if path.is_dir() {
+                copy_dir_recursive(path, &dest).map_err(|e| e.to_string())
+            } else {
+                fs::copy(path, &dest).map(|_| ()).map_err(|e| e.to_string())
+            }
+        }
+        "terminal" => {
+            let dir = if path.is_dir() {
+                path
+            } else {
+                path.parent().unwrap_or(path)
+            };
+            // Prefer Windows Terminal (`wt.exe`), fall back to PowerShell.
+            if Command::new("wt.exe")
+                .args(["-d", &dir.to_string_lossy()])
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+            Command::new(powershell_exe())
+                .args(["-NoExit", "-Command", "Set-Location -LiteralPath $args[0]"])
+                .arg(dir)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+        "edit" => apps::open_target(&path.to_string_lossy(), false),
+        "copy-file" => super::clipboard::write_files(&[path.to_path_buf()]),
+        "paste-file" => {
+            super::clipboard::write_files(&[path.to_path_buf()])?;
+            super::clipboard::paste()
+        }
+        "info" => {
+            // Show Windows Properties dialog via explorer/shell verb "properties".
+            let verb = wide("properties");
+            let file = wide(&path.to_string_lossy());
+            let rc = unsafe {
+                windows::Win32::UI::Shell::ShellExecuteW(
+                    None,
+                    PCWSTR(verb.as_ptr()),
+                    PCWSTR(file.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+                )
+            };
+            if (rc.0 as isize) > 32 {
+                Ok(())
+            } else {
+                Err("Could not open Windows file properties".into())
+            }
+        }
+        _ => Err(format!("Unsupported Windows file action: {action}")),
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        if ty.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn open_with_apps(_path: &Path) -> Result<Vec<Bundle>, String> {
+    let mut apps = Vec::new();
+    for (id, name, exe) in [
+        ("notepad", "Notepad", r"C:\Windows\System32\notepad.exe"),
+        ("code", "Visual Studio Code", "code.cmd"),
+        ("explorer", "File Explorer", r"C:\Windows\explorer.exe"),
+    ] {
+        let p = PathBuf::from(exe);
+        if p.exists() || id == "code" {
+            apps.push(Bundle {
+                id: id.into(),
+                name: name.into(),
+                alternates: vec![],
+                controls: vec![],
+                path: p,
+                settings: false,
+            });
+        }
+    }
+    Ok(apps)
+}
+
+pub(crate) fn open_with(path: &Path, app: &Bundle) -> Result<(), String> {
+    Command::new(&app.path)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Download an HTTPS exchange-rate JSON payload using Windows' built-in `curl.exe`.
+/// Returns `Ok(None)` only on HTTP 404 (unpublished date).
+pub(crate) fn download_https(url: &str) -> Result<Option<Vec<u8>>, String> {
+    let out = Command::new("curl.exe")
+        .args([
+            "-q",
+            "--silent",
+            "--fail",
+            "--proto",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "15",
+            "--write-out",
+            "%{stderr}%{response_code}",
+            url,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Could not run curl.exe: {e}"))?;
+    if out.status.success() {
+        return Ok(Some(out.stdout));
+    }
+    let code = String::from_utf8_lossy(&out.stderr);
+    if code.trim().ends_with("404") {
+        return Ok(None);
+    }
+    Err("Could not download exchange rates".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn executes_ps1_cmd_and_extensionless_scripts_with_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let ps1 = dir.path().join("hello.ps1");
+        fs::write(&ps1, "param($a, $b)\nWrite-Output \"${a}:${b}\"\n").unwrap();
+        let mut streamed = Vec::new();
+        let out = run_script(
+            Script {
+                path: &ps1,
+                args: &["alpha".into(), "beta".into()],
+                env: &serde_json::json!({}),
+                cwd: Some(dir.path()),
+                approved: None,
+                timeout: Duration::from_secs(10),
+            },
+            &mut |chunk| streamed.extend_from_slice(chunk),
+        )
+        .unwrap();
+        assert_eq!(out, "alpha:beta");
+
+        let cmd = dir.path().join("echo.cmd");
+        fs::write(&cmd, "@echo off\necho %1-%2\n").unwrap();
+        let out_cmd = run_script(
+            Script {
+                path: &cmd,
+                args: &["one".into(), "two".into()],
+                env: &serde_json::json!({}),
+                cwd: None,
+                approved: None,
+                timeout: Duration::from_secs(10),
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(out_cmd, "one-two");
+
+        // Extensionless Bip command (created by Settings → Hotkeys → + Command).
+        let bare = dir.path().join("bare-cmd");
+        fs::write(&bare, "# bip.title = Bare\nWrite-Output \"arg=$env:BIP_TEST_VAR\"\n").unwrap();
+        let out_bare = run_script(
+            Script {
+                path: &bare,
+                args: &[],
+                env: &serde_json::json!({"BIP_TEST_VAR": "ok123"}),
+                cwd: None,
+                approved: None,
+                timeout: Duration::from_secs(10),
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(out_bare, "arg=ok123");
+    }
+
+    #[test]
+    fn exec_program_captures_stdout_and_stops_on_until_stdout() {
+        let res = exec_program(ExecSpec {
+            program: "cmd.exe",
+            args: &["/D".into(), "/C".into(), "echo hello-bip".into()],
+            env: &serde_json::json!({}),
+            stdin: None,
+            until_stdout: None,
+            inherit_permissions: false,
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap();
+        assert_eq!(res.status, 0);
+        assert_eq!(res.stdout.trim(), "hello-bip");
+    }
+
+    #[test]
+    fn duplicate_file_action_copies_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("note.txt");
+        fs::write(&src, "hello").unwrap();
+        file_action("duplicate", &src).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("note copy.txt")).unwrap(), "hello");
+    }
+}

@@ -114,10 +114,19 @@ fn header(bytes: &[u8], script_dir: Option<&Path>) -> Option<Header> {
     for line in bytes.split(|&b| b == b'\n') {
         let raw_line = std::str::from_utf8(line).ok()?;
         let line = raw_line.trim_end_matches('\r').trim_start();
-        if line.is_empty() {
+        if line.is_empty() || line.eq_ignore_ascii_case("@echo off") {
             continue;
         }
-        let Some(comment) = line.strip_prefix('#') else {
+        let comment = if let Some(rest) = line.strip_prefix('#') {
+            rest
+        } else if let Some(rest) = line.strip_prefix("::") {
+            rest
+        } else if line.len() >= 4
+            && line[..3].eq_ignore_ascii_case("rem")
+            && line.as_bytes()[3].is_ascii_whitespace()
+        {
+            &line[4..]
+        } else {
             break;
         };
         let Some(field) = comment.trim_start().strip_prefix("bip.") else {
