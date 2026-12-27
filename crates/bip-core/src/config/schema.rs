@@ -245,10 +245,12 @@ impl Rule {
                         && root.as_bytes()[0].is_ascii_alphabetic()
                         && root.as_bytes()[1] == b':'
                         && matches!(root.as_bytes()[2], b'\\' | b'/');
+                    let is_unix_abs = root.starts_with('/') && root.len() > 1 && !root.starts_with("//");
                     (root == "~"
                         || root.strip_prefix("~/").is_some_and(|s| !s.starts_with('/'))
                         || root.strip_prefix("~\\").is_some_and(|s| !s.starts_with('\\'))
                         || is_windows_drive
+                        || is_unix_abs
                         || (path.is_absolute() && path.parent().is_some()))
                         && !path
                             .components()

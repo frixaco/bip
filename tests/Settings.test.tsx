@@ -825,6 +825,7 @@ test("Windows capabilities hide macOS-only panes and adapt shortcuts, labels, an
     modifierStyle: "windows" as const,
     audioMaxVolume: 100,
     supportsSwitcher: false,
+    supportsIsland: false,
     supportsPermissionsPane: false,
     supportsAccessibilityPrompt: false,
     supportsScreenRecordingPrompt: false,
@@ -904,8 +905,9 @@ test("Windows capabilities hide macOS-only panes and adapt shortcuts, labels, an
   await app.keyboard.press("mod+,");
   await app.waitFor("id:settings-general");
 
-  // macOS-only App Switcher and Permissions panes are hidden on Windows.
+  // macOS-only App Switcher, Dynamic Island, and Permissions panes are hidden on Windows.
   expect(app.shows("id:settings-switcher")).toBe(false);
+  expect(app.shows("id:settings-island")).toBe(false);
   expect(app.shows("id:settings-permissions")).toBe(false);
   expect(app.shows("id:settings-hotkeys")).toBe(true);
 
@@ -913,11 +915,7 @@ test("Windows capabilities hide macOS-only panes and adapt shortcuts, labels, an
   await app.waitFor("Use Alt+Space");
   expect(app.shows("id:onboarding-keyboard-settings")).toBe(false);
 
-  // Dynamic Island hides macOS trackpad haptics, Keep Awake hides macOS lid setup & thermal guard.
-  await app.press("id:settings-island");
-  await app.waitFor("id:enable-island");
-  expect(app.shows("id:haptics")).toBe(false);
-
+  // Keep Awake hides macOS lid setup & thermal guard on Windows.
   await app.press("id:settings-keep_awake");
   await app.waitFor("id:power-session-heading");
   expect(app.shows("id:power-setup")).toBe(false);

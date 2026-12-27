@@ -10,6 +10,7 @@ import { ScriptHud, hud } from "./src/palette/Prompt";
 import { power, runPower } from "./src/state/power";
 import {
   assignment,
+  capabilities,
   cardActions,
   displayForPointer,
   fileRevision,
@@ -290,7 +291,7 @@ function App(p: { interactive: boolean }) {
     <SettingsWindow close={() => section.set("")} />
     <OnboardingWindow />
     <If when={hud()}><ScriptHud /></If>
-    <If when={profile()?.values.island?.enabled}>
+    <If when={capabilities().supportsIsland && profile()?.values.island?.enabled}>
       <Island revision={revision()} openOn={profile()?.values.island?.open_on ?? "hover"} settings={() => settings("island")} />
     </If>
     <If when={cleaning()}>

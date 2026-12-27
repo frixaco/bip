@@ -292,7 +292,7 @@ impl<P: Platform> Kernel<P> {
                 current.switcher_hide_apps(),
             )
             .err();
-        let enabled = current.island_media_keys();
+        let enabled = self.platform.capabilities().supports_island && current.island_media_keys();
         registration.switcher_error = switcher_error;
         registration.warnings = warnings;
         registration.hotkey_conflicts = hotkey_conflicts;
@@ -422,6 +422,7 @@ impl<P: Platform> Kernel<P> {
                 "modifierStyle": caps.modifier_style,
                 "audioMaxVolume": caps.audio_max_volume,
                 "supportsSwitcher": caps.supports_switcher,
+                "supportsIsland": caps.supports_island,
                 "supportsPermissionsPane": caps.supports_permissions_pane,
                 "supportsAccessibilityPrompt": caps.supports_accessibility_prompt,
                 "supportsScreenRecordingPrompt": caps.supports_screen_recording_prompt,
@@ -506,7 +507,7 @@ impl<P: Platform> Kernel<P> {
         let settings = self.current_settings();
         let active = std::cell::Cell::new(false);
         let started = || {
-            if settings.island_enabled() {
+            if self.platform.capabilities().supports_island && settings.island_enabled() {
                 let update = json!({"method":"island.push", "id":id, "title":row.label});
                 active.set(api::dispatch(self, update).is_ok());
             }

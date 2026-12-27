@@ -114,6 +114,16 @@ const NON_GIT_EXCLUDES: &[&str] = &[
     "System Volume Information",
 ];
 
+fn normalize_hit_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(s) = path.to_str()
+        && s.contains('/')
+    {
+        return PathBuf::from(s.replace('/', "\\"));
+    }
+    path
+}
+
 fn excluded(name: &str) -> bool {
     EXCLUDES.iter().any(|rule| match rule.strip_prefix('*') {
         Some(suffix) => {
@@ -150,10 +160,13 @@ fn walker_rules(root: &Path, state: Option<&Path>) -> Result<Vec<String>, String
         for ch in state.to_str().ok_or("Invalid UTF-8 profile path")?.chars() {
             match ch {
                 '\r' | '\n' => return Err("Unexpected newline in profile path".into()),
-                '\\' | '*' | '?' | '[' | ']' => rule.push('\\'),
-                _ => {}
+                '\\' if cfg!(windows) => rule.push('/'),
+                '\\' => rule.push_str("\\\\"),
+                '*' => rule.push_str("[*]"),
+                '?' => rule.push_str("[?]"),
+                '[' => rule.push_str("[[]"),
+                _ => rule.push(ch),
             }
-            rule.push(ch);
         }
         rules.push(rule);
     }
@@ -258,7 +271,8 @@ impl Index {
         snapshot: &Path,
         warm: Option<LayerSnapshot>,
     ) -> Result<Self, String> {
-        if root.canonicalize().as_deref().ok() != Some(root) {
+        let expected = super::strip_verbatim(root);
+        if super::canonical(root).as_deref().ok() != Some(expected.as_path()) {
             return Err("File search folder moved".into());
         }
         let options = FilePickerOptions {
@@ -326,7 +340,7 @@ impl Index {
         {
             if ranges.iter().map(|(a, b)| (b - a) as usize).sum::<usize>() >= minimum {
                 hits.push(Hit {
-                    path: file.absolute_path(&self.picker, root),
+                    path: normalize_hit_path(file.absolute_path(&self.picker, root)),
                     folder: false,
                     score: if query.is_empty() {
                         file.modified as i64
@@ -348,7 +362,7 @@ impl Index {
         if !query.is_empty() && !query.contains('*') {
             for m in matcher.match_list(&self.folders).into_iter().take(200) {
                 hits.push(Hit {
-                    path: root.join(&self.folders[m.index as usize]),
+                    path: normalize_hit_path(root.join(&self.folders[m.index as usize])),
                     folder: true,
                     score: i64::from(m.score),
                 });
@@ -359,7 +373,8 @@ impl Index {
                 let mut entries = Vec::new();
                 // Reuse all exclusions, including nested Git rules. Dot entries
                 // live only in memory, and only after an explicit opt-in.
-                if root.canonicalize().as_deref().ok() != Some(root) {
+                let expected = super::strip_verbatim(root);
+                if super::canonical(root).as_deref().ok() != Some(expected.as_path()) {
                     return entries;
                 }
                 let mut walker = self.walker.clone();
@@ -391,7 +406,7 @@ impl Index {
                     .take(200)
                 {
                     hits.push(Hit {
-                        path: root.join(&item.relative),
+                        path: normalize_hit_path(root.join(&item.relative)),
                         folder: false,
                         score: if query.is_empty() { item.modified } else { 0 },
                     });
@@ -400,7 +415,7 @@ impl Index {
                 for m in matcher.match_list(entries).into_iter().take(200) {
                     let item = &entries[m.index as usize];
                     hits.push(Hit {
-                        path: root.join(&item.relative),
+                        path: normalize_hit_path(root.join(&item.relative)),
                         folder: item.folder,
                         score: i64::from(m.score),
                     });

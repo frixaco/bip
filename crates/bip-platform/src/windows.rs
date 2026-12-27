@@ -415,6 +415,7 @@ impl Login for Windows {
     fn notify_crash_limit(&self) {}
 
     fn guard_exit(&self) -> Result<(), String> {
+        // M5-12: Windows crash-restart exit guarding (ExitProcess bypasses C atexit).
         Ok(())
     }
 

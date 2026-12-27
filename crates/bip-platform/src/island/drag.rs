@@ -40,7 +40,24 @@ pub fn normalize_drag_paths(paths: &[String]) -> Vec<PathBuf> {
                 .strip_prefix("localhost")
                 .filter(|s| s.starts_with('/'))
                 .unwrap_or(rest);
-            decode_file_uri_path(path_part)
+            if !path_part.starts_with('/') {
+                continue;
+            }
+            let decoded = decode_file_uri_path(path_part);
+            #[cfg(windows)]
+            let decoded = {
+                let bytes = decoded.as_bytes();
+                if bytes.len() >= 3
+                    && bytes[0] == b'/'
+                    && bytes[1].is_ascii_alphabetic()
+                    && bytes[2] == b':'
+                {
+                    decoded[1..].replace('/', "\\")
+                } else {
+                    decoded
+                }
+            };
+            decoded
         } else {
             trimmed.to_owned()
         };
@@ -401,25 +418,46 @@ mod tests {
 
     #[test]
     fn normalize_drag_paths_handles_uris_deduplication_and_rejects_relative() {
-        let normalized = normalize_drag_paths(&[
-            "  ".into(),
-            "relative/file.txt".into(),
-            "/tmp/alpha.txt".into(),
-            "file:///tmp/alpha.txt".into(),
-            "file://localhost/tmp/my%20report%20%231.pdf".into(),
-            "file:///tmp/nul%00byte.txt".into(),
-            "/tmp/raw\0nul.txt".into(),
-            "file://remote-host/share/secret.txt".into(),
-            "/tmp/beta.png".into(),
-        ]);
-        assert_eq!(
-            normalized,
+        #[cfg(not(windows))]
+        let (inputs, expected) = (
+            vec![
+                "  ".into(),
+                "relative/file.txt".into(),
+                "/tmp/alpha.txt".into(),
+                "file:///tmp/alpha.txt".into(),
+                "file://localhost/tmp/my%20report%20%231.pdf".into(),
+                "file:///tmp/nul%00byte.txt".into(),
+                "/tmp/raw\0nul.txt".into(),
+                "file://remote-host/share/secret.txt".into(),
+                "/tmp/beta.png".into(),
+            ],
             vec![
                 PathBuf::from("/tmp/alpha.txt"),
                 PathBuf::from("/tmp/my report #1.pdf"),
                 PathBuf::from("/tmp/beta.png"),
-            ]
+            ],
         );
+        #[cfg(windows)]
+        let (inputs, expected) = (
+            vec![
+                "  ".into(),
+                "relative\\file.txt".into(),
+                "C:\\tmp\\alpha.txt".into(),
+                "file:///C:/tmp/alpha.txt".into(),
+                "file://localhost/C:/tmp/my%20report%20%231.pdf".into(),
+                "file:///C:/tmp/nul%00byte.txt".into(),
+                "C:\\tmp\\raw\0nul.txt".into(),
+                "file://remote-host/share/secret.txt".into(),
+                "C:\\tmp\\beta.png".into(),
+            ],
+            vec![
+                PathBuf::from("C:\\tmp\\alpha.txt"),
+                PathBuf::from("C:\\tmp\\my report #1.pdf"),
+                PathBuf::from("C:\\tmp\\beta.png"),
+            ],
+        );
+        let normalized = normalize_drag_paths(&inputs);
+        assert_eq!(normalized, expected);
     }
 
     #[test]
@@ -448,10 +486,12 @@ mod tests {
         assert!(has_draggable_paths(&[existing
             .to_string_lossy()
             .into_owned()]));
-        assert!(has_draggable_paths(&[format!(
-            "file://{}",
-            existing.to_string_lossy()
-        )]));
+        let existing_uri = if cfg!(windows) {
+            format!("file:///{}", existing.to_string_lossy().replace('\\', "/"))
+        } else {
+            format!("file://{}", existing.to_string_lossy())
+        };
+        assert!(has_draggable_paths(&[existing_uri]));
         assert!(!has_draggable_paths(&[missing
             .to_string_lossy()
             .into_owned()]));

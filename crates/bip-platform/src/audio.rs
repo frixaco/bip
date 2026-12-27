@@ -132,6 +132,7 @@ fn confirm(mut observed: impl FnMut() -> bool) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn volume(id: u32) -> Option<(Address, u16)> {
     // VirtualMainVolume preserves balance on devices with only channel controls.
     [output(b"vmvc"), output(b"volm")]

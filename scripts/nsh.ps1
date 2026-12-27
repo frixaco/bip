@@ -14,16 +14,31 @@ if (-not (Test-Path $NshBin)) {
         "Arm64" { "arm64" }
         default { throw "Unsupported Windows architecture for NSH ${Version}." }
     }
+    $ExpectedSha256 = if ($env:BIP_NSH_SHA256) {
+        $env:BIP_NSH_SHA256.ToLowerInvariant()
+    } else {
+        switch ($Arch) {
+            "x86_64" { "3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6" }
+            "arm64"  { "425ea7ea32e07f5eeb23071ad9d3536fe89c641dca3e382cf2bea0f8783706ed" }
+        }
+    }
     New-Item -ItemType Directory -Force -Path $SdkDir | Out-Null
     $Archive = Join-Path $SdkDir "nsh.zip"
     $Url = "https://github.com/longbridge/nsh/releases/download/v$Version/nsh-windows-$Arch.zip"
-    Invoke-WebRequest -Uri $Url -OutFile $Archive
-    if ($env:BIP_NSH_SHA256) {
-        $Actual = (Get-FileHash -Path $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($Actual -ne $env:BIP_NSH_SHA256.ToLowerInvariant()) {
-            Remove-Item -Force $Archive
-            throw "NSH SDK SHA-256 mismatch: expected $($env:BIP_NSH_SHA256), got $Actual"
+    if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+        & curl.exe -fLsS $Url -o $Archive
+        if ($LASTEXITCODE -ne 0) {
+            Remove-Item -Force -ErrorAction SilentlyContinue $Archive
+            throw "Failed to download NSH SDK from $Url"
         }
+    } else {
+        $ProgressPreference = "SilentlyContinue"
+        Invoke-WebRequest -Uri $Url -OutFile $Archive
+    }
+    $Actual = (Get-FileHash -Path $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($Actual -ne $ExpectedSha256) {
+        Remove-Item -Force $Archive
+        throw "NSH SDK SHA-256 mismatch: expected $ExpectedSha256, got $Actual"
     }
     $ExtractDir = Join-Path $SdkDir "_extract"
     if (Test-Path $ExtractDir) { Remove-Item -Recurse -Force $ExtractDir }

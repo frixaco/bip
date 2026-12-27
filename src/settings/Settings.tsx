@@ -112,6 +112,7 @@ export function Settings() {
     const caps = capabilities();
     return SECTIONS.filter(item => {
       if (item.id === "switcher" && !caps.supportsSwitcher) return false;
+      if (item.id === "island" && !caps.supportsIsland) return false;
       if (item.id === "permissions" && !caps.supportsPermissionsPane) return false;
       return true;
     });

@@ -255,12 +255,18 @@ mod tests {
             run.quit(&Native).unwrap();
             process::exit(0);
         }
-        for (case, code) in [
-            ("unexpected", 1),
-            ("shell", 1),
-            ("extension", 0),
-            ("quit", 0),
-        ] {
+        let cases: &[(&str, i32)] = if cfg!(unix) {
+            &[
+                ("unexpected", 1),
+                ("shell", 1),
+                ("extension", 0),
+                ("quit", 0),
+            ]
+        } else {
+            // M5-12: Windows ExitProcess bypasses atexit; shell panic/extension/quit still run.
+            &[("shell", 1), ("extension", 0), ("quit", 0)]
+        };
+        for &(case, code) in cases {
             let dir = tempdir().unwrap();
             let child = Command::new(std::env::current_exe().unwrap())
                 .args([

@@ -52,6 +52,7 @@ export type PlatformCapabilities = {
   modifierStyle: "mac" | "windows";
   audioMaxVolume: number;
   supportsSwitcher: boolean;
+  supportsIsland: boolean;
   supportsPermissionsPane: boolean;
   supportsAccessibilityPrompt: boolean;
   supportsScreenRecordingPrompt: boolean;
@@ -74,6 +75,7 @@ export const DEFAULT_CAPABILITIES: PlatformCapabilities = {
   modifierStyle: "mac",
   audioMaxVolume: 200,
   supportsSwitcher: true,
+  supportsIsland: true,
   supportsPermissionsPane: true,
   supportsAccessibilityPrompt: true,
   supportsScreenRecordingPrompt: true,

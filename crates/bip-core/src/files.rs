@@ -157,6 +157,20 @@ impl FileSource {
     }
 }
 
+pub(super) fn strip_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(raw) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+        && raw.as_bytes().get(1) == Some(&b':')
+    {
+        return PathBuf::from(raw);
+    }
+    path.to_path_buf()
+}
+
+pub(super) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    Ok(strip_verbatim(&path.canonicalize()?))
+}
+
 struct Hit {
     path: PathBuf,
     folder: bool,
@@ -177,12 +191,12 @@ impl Files {
     ) -> Result<Self, String> {
         let frecency = FrecencyTracker::open(data.join("frecency")).map_err(|e| e.to_string())?;
         let queries = QueryTracker::open(data.join("queries")).map_err(|e| e.to_string())?;
-        let data = data.canonicalize().map_err(|e| e.to_string())?;
+        let data = canonical(data).map_err(|e| e.to_string())?;
         let mut seen = HashSet::new();
         let mut indices = Vec::new();
         let mut error = None;
         for root in roots {
-            let path = match root.canonicalize() {
+            let path = match canonical(root) {
                 Ok(path) => path,
                 Err(e) => {
                     error = Some(e.to_string());

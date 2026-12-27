@@ -42,7 +42,10 @@ pub(crate) fn context<P: Platform>(k: &Kernel<P>, bounds: [f64; 4]) -> Result<Va
         return Err("Invalid display bounds".into());
     }
     let current = k.current_settings();
-    if !current.island_enabled() || !k.platform.interactive() {
+    if !k.platform.capabilities().supports_island
+        || !current.island_enabled()
+        || !k.platform.interactive()
+    {
         return Ok(Value::Null);
     }
     let hidden = current.island_hide_fullscreen() && k.platform.covered(bounds);
@@ -66,7 +69,11 @@ pub(crate) fn context<P: Platform>(k: &Kernel<P>, bounds: [f64; 4]) -> Result<Va
 
 pub(crate) fn haptic<P: Platform>(k: &Kernel<P>, opening: bool) {
     let current = k.current_settings();
-    if current.island_enabled() && current.island_haptics() && k.platform.interactive() {
+    if k.platform.capabilities().supports_island
+        && current.island_enabled()
+        && current.island_haptics()
+        && k.platform.interactive()
+    {
         k.platform.feedback(opening);
     }
 }
@@ -120,7 +127,13 @@ fn shelf(
             let mut paths = Vec::with_capacity(uris.len());
             for uri in uris {
                 let url = Url::parse(&uri)?;
-                if url.scheme() != "file" || url.query().is_some() || url.fragment().is_some() {
+                if url.scheme() != "file"
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                    || url
+                        .host_str()
+                        .is_some_and(|h| !h.is_empty() && !h.eq_ignore_ascii_case("localhost"))
+                {
                     return Err("Drop local files only".into());
                 }
                 let path = url.to_file_path().map_err(|_| "Invalid local file URL")?;

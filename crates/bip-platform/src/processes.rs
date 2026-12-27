@@ -359,6 +359,7 @@ fn listeners(output: &str) -> BTreeMap<i32, BTreeSet<SocketAddr>> {
     rows
 }
 
+#[cfg(target_os = "macos")]
 fn executable(path: &Path) -> Option<String> {
     if !path.is_absolute()
         || ["/System", "/Library", "/bin", "/sbin"]
@@ -565,6 +566,7 @@ impl Processes for Mac {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn unique_listeners_and_opted_in_processes_only() {
         let mut ports = listeners(

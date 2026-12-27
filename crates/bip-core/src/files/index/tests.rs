@@ -4,7 +4,7 @@ use std::fs;
 #[test]
 fn only_metadata_affects_the_index_even_for_ambiguous_extensions() {
     let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = super::super::canonical(temp.path()).unwrap();
     let root = base.join("tree");
     for dir in [
         ".git/objects",
@@ -66,7 +66,7 @@ fn only_metadata_affects_the_index_even_for_ambiguous_extensions() {
 #[test]
 fn warm_index_preserves_nested_names_and_metadata_across_both_partitions() {
     let temp = tempfile::tempdir().unwrap();
-    let base = temp.path().canonicalize().unwrap();
+    let base = super::super::canonical(temp.path()).unwrap();
     let root = base.join("tree");
     let data = base.join("state");
     let folder = root.join("long shared prefix/文書");

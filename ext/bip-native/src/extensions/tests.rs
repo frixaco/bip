@@ -131,10 +131,13 @@ fn discovery_needs_no_entry_and_refuses_invalid_manifests() {
             .is_empty()
     );
     scan(&manifest);
-    fs::remove_file(dir.join("View.tsx")).unwrap();
-    fs::write(root.path().join("outside.tsx"), "outside").unwrap();
-    std::os::unix::fs::symlink("../outside.tsx", dir.join("View.tsx")).unwrap();
-    assert!(manifest::source_with(root.path(), "fixture", "show", "ext", |_, _| true).is_err());
+    #[cfg(unix)]
+    {
+        fs::remove_file(dir.join("View.tsx")).unwrap();
+        fs::write(root.path().join("outside.tsx"), "outside").unwrap();
+        std::os::unix::fs::symlink("../outside.tsx", dir.join("View.tsx")).unwrap();
+        assert!(manifest::source_with(root.path(), "fixture", "show", "ext", |_, _| true).is_err());
+    }
     Extensions::set_enabled("fixture".into(), false);
     assert!(!scan(&manifest).enabled);
     Extensions::set_enabled("fixture".into(), true);
@@ -205,16 +208,22 @@ fn a_view_can_import_local_modules_and_installed_esm_within_its_own_folder() {
         );
     }
     fs::write(root.path().join("private.js"), "export default n => n;").unwrap();
-    std::os::unix::fs::symlink(root.path().join("private.js"), dir.join("escape.js")).unwrap();
     let outside = root.path().join("node_modules/other");
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("index.js"), "export default 1;").unwrap();
-    std::os::unix::fs::symlink("../../node_modules/other", dir.join("node_modules/leak")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.path().join("private.js"), dir.join("escape.js")).unwrap();
+        std::os::unix::fs::symlink("../../node_modules/other", dir.join("node_modules/leak"))
+            .unwrap();
+    }
     for import in [
         "../private.js",
+        #[cfg(unix)]
         "./escape.js",
         "/private.js",
         "other",
+        #[cfg(unix)]
         "leak",
     ] {
         fs::write(dir.join("View.tsx"), format!("import '{import}'")).unwrap();
@@ -577,42 +586,45 @@ fn fs_sandbox_confines_io_and_rejects_traversal_and_symlinks() {
     }
 
     // Reject symlinks escaping outside AND symlinks inside the sandbox.
-    let files_root = data.path().join("extensions/alpha/files");
-    std::os::unix::fs::symlink(&outside, files_root.join("escape.txt")).unwrap();
-    std::os::unix::fs::symlink(data.path(), files_root.join("escape_dir")).unwrap();
-    assert!(
-        runtime::fs_call(
-            data.path(),
-            "alpha",
-            "bip.fs.read_text",
-            json!({"path": "escape.txt"}),
-        )
-        .unwrap_err()
-        .contains("Symlink")
-    );
-    assert!(
-        runtime::fs_call(
-            data.path(),
-            "alpha",
-            "bip.fs.write_text",
-            json!({"path": "escape_dir/pwn.txt", "text": "no"}),
-        )
-        .unwrap_err()
-        .contains("Symlink")
-    );
-    assert!(
-        runtime::fs_call(
-            data.path(),
-            "alpha",
-            "bip.fs.remove",
-            json!({"path": "escape.txt"}),
-        )
-        .unwrap_err()
-        .contains("Symlink")
-    );
-    // Symlinks are also omitted from list().
-    let listed = runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap();
-    assert_eq!(listed.as_array().unwrap().len(), 1);
+    #[cfg(unix)]
+    {
+        let files_root = data.path().join("extensions/alpha/files");
+        std::os::unix::fs::symlink(&outside, files_root.join("escape.txt")).unwrap();
+        std::os::unix::fs::symlink(data.path(), files_root.join("escape_dir")).unwrap();
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "alpha",
+                "bip.fs.read_text",
+                json!({"path": "escape.txt"}),
+            )
+            .unwrap_err()
+            .contains("Symlink")
+        );
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "alpha",
+                "bip.fs.write_text",
+                json!({"path": "escape_dir/pwn.txt", "text": "no"}),
+            )
+            .unwrap_err()
+            .contains("Symlink")
+        );
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "alpha",
+                "bip.fs.remove",
+                json!({"path": "escape.txt"}),
+            )
+            .unwrap_err()
+            .contains("Symlink")
+        );
+        // Symlinks are also omitted from list().
+        let listed = runtime::fs_call(data.path(), "alpha", "bip.fs.list", json!({})).unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 1);
+    }
 
     // Reject oversized write (> 256 KiB).
     assert!(
@@ -702,48 +714,51 @@ fn fs_sandbox_nested_symlink_trailing_slash_and_overwrite_quota() {
         json!({"path": "sub/ok.txt", "text": "ok"}),
     )
     .unwrap();
-    let sub_dir = data.path().join("extensions/quota-ext/files/sub");
-    std::os::unix::fs::symlink(&outside, sub_dir.join("link")).unwrap();
-    assert!(
-        runtime::fs_call(
-            data.path(),
-            "quota-ext",
-            "bip.fs.read_text",
-            json!({"path": "sub/link/secret.txt"}),
-        )
-        .unwrap_err()
-        .contains("Symlink")
-    );
-    assert!(
-        runtime::fs_call(
-            data.path(),
-            "quota-ext",
-            "bip.fs.write_text",
-            json!({"path": "sub/link/pwn.txt", "text": "no"}),
-        )
-        .unwrap_err()
-        .contains("Symlink")
-    );
-    assert!(
-        runtime::fs_call(
-            data.path(),
-            "quota-ext",
-            "bip.fs.list",
-            json!({"path": "sub/link"}),
-        )
-        .unwrap_err()
-        .contains("Symlink")
-    );
-    assert!(
-        runtime::fs_call(
-            data.path(),
-            "quota-ext",
-            "bip.fs.remove",
-            json!({"path": "sub/link/secret.txt"}),
-        )
-        .unwrap_err()
-        .contains("Symlink")
-    );
+    #[cfg(unix)]
+    {
+        let sub_dir = data.path().join("extensions/quota-ext/files/sub");
+        std::os::unix::fs::symlink(&outside, sub_dir.join("link")).unwrap();
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "quota-ext",
+                "bip.fs.read_text",
+                json!({"path": "sub/link/secret.txt"}),
+            )
+            .unwrap_err()
+            .contains("Symlink")
+        );
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "quota-ext",
+                "bip.fs.write_text",
+                json!({"path": "sub/link/pwn.txt", "text": "no"}),
+            )
+            .unwrap_err()
+            .contains("Symlink")
+        );
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "quota-ext",
+                "bip.fs.list",
+                json!({"path": "sub/link"}),
+            )
+            .unwrap_err()
+            .contains("Symlink")
+        );
+        assert!(
+            runtime::fs_call(
+                data.path(),
+                "quota-ext",
+                "bip.fs.remove",
+                json!({"path": "sub/link/secret.txt"}),
+            )
+            .unwrap_err()
+            .contains("Symlink")
+        );
+    }
     assert_eq!(fs::read_to_string(outside.join("secret.txt")).unwrap(), "top-secret");
 
     // Overwrite quota accounting: fill to exactly 8 MiB (32 x 256 KiB), then overwrite an
@@ -1302,9 +1317,11 @@ fn log_ring_buffer_caps_at_fifty_entries_and_remove_dir_is_scoped() {
 
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("keep.txt"), "safe").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
 
     assert!(manifest::remove_dir(root.path(), "../outside").is_err());
+    #[cfg(unix)]
     assert!(manifest::remove_dir(root.path(), "linked").is_err());
     assert!(outside.path().join("keep.txt").exists());
 
@@ -1495,27 +1512,30 @@ exec = ["codex"]
     assert_eq!(ai_restored.title, "AI Usage");
 
     // Bundled extensions enforce the same cap_std symlink sandbox as user extensions.
-    let sandbox_bundled = tempfile::tempdir().unwrap();
-    let escaped_ext = sandbox_bundled.path().join("escape");
-    fs::create_dir(&escaped_ext).unwrap();
-    fs::write(
-        escaped_ext.join("extension.toml"),
-        SAMPLE_MANIFEST.replace("fixture", "escape"),
-    )
-    .unwrap();
-    fs::write(sandbox_bundled.path().join("outside.tsx"), "outside").unwrap();
-    std::os::unix::fs::symlink("../outside.tsx", escaped_ext.join("View.tsx")).unwrap();
-    assert!(
-        manifest::source_in(
-            &user_root,
-            Some(sandbox_bundled.path()),
-            "escape",
-            "show",
-            "ext",
-            |_, _| true,
+    #[cfg(unix)]
+    {
+        let sandbox_bundled = tempfile::tempdir().unwrap();
+        let escaped_ext = sandbox_bundled.path().join("escape");
+        fs::create_dir(&escaped_ext).unwrap();
+        fs::write(
+            escaped_ext.join("extension.toml"),
+            SAMPLE_MANIFEST.replace("fixture", "escape"),
         )
-        .is_err()
-    );
+        .unwrap();
+        fs::write(sandbox_bundled.path().join("outside.tsx"), "outside").unwrap();
+        std::os::unix::fs::symlink("../outside.tsx", escaped_ext.join("View.tsx")).unwrap();
+        assert!(
+            manifest::source_in(
+                &user_root,
+                Some(sandbox_bundled.path()),
+                "escape",
+                "show",
+                "ext",
+                |_, _| true,
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]

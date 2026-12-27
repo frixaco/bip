@@ -105,7 +105,9 @@ pub(super) fn load(dir: Option<Dir>, path: String, source: String) -> Result<Vec
             let result = resolver
                 .resolve(base.parent().unwrap(), specifier)
                 .map_err(|e| e.to_string())?;
-            let path = relative(result.path()).map_err(|e| e.to_string())?;
+            let path = relative(result.path())
+                .map_err(|e| e.to_string())?
+                .replace('\\', "/");
             if let Some(id) = files.iter().position(|file| file.path == path) {
                 return Ok(id);
             }
@@ -115,15 +117,12 @@ pub(super) fn load(dir: Option<Dir>, path: String, source: String) -> Result<Vec
             ) {
                 return Err("Expected a JavaScript or TypeScript ES module".into());
             }
-            let source = read(dir, path)?;
+            let source = read(dir, &path)?;
             bytes += source.len();
             if files.len() >= 128 || bytes > 4 * 1024 * 1024 {
                 return Err("Extension exceeds 128 modules or 4 MiB of source".into());
             }
-            files.push(Module {
-                path: path.into(),
-                source,
-            });
+            files.push(Module { path, source });
             Ok(files.len() - 1)
         })?;
         files[index].source = mapped;

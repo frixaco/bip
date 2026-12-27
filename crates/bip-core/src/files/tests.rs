@@ -60,7 +60,7 @@ fn home_requires_an_explicit_opt_in_and_configuration_never_walks() {
 #[test]
 fn excludes_hidden_and_generated_entries_before_limiting() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("work");
+    let root = canonical(dir.path()).unwrap().join("work");
     fs::create_dir_all(root.join(".git/objects")).unwrap();
     fs::create_dir_all(root.join(".git/refs")).unwrap();
     fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -109,8 +109,9 @@ fn excludes_hidden_and_generated_entries_before_limiting() {
 #[test]
 fn prunes_directories_and_literal_profile_path_from_the_saved_index() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let profile = root.join("data[1]*?");
+    let root = canonical(dir.path()).unwrap();
+    let profile_name = if cfg!(windows) { "data[1]" } else { "data[1]*?" };
+    let profile = root.join(profile_name);
     let data = profile.join("profile/files-v1");
     create(&data.join("internal/private.txt"));
     let kept = root.join("data123/profile/files-v1/notes.txt");
@@ -148,8 +149,8 @@ fn prunes_directories_and_literal_profile_path_from_the_saved_index() {
             "data123/",
             "data123/profile/",
             "data123/profile/files-v1/",
-            "data[1]*?/",
-            "data[1]*?/profile/",
+            &format!("{profile_name}/"),
+            &format!("{profile_name}/profile/"),
             "work/",
         ]
     );
@@ -165,7 +166,7 @@ fn rejects_old_snapshot_directories_and_skips_state_under_a_hidden_parent() {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = canonical(dir.path()).unwrap();
     let profile = root.join(".bip");
     let data = profile.join("profile/files-v1");
     create(&data.join("private.txt"));
@@ -202,7 +203,7 @@ fn rejects_old_snapshot_directories_and_skips_state_under_a_hidden_parent() {
 #[test]
 fn returns_ranked_absolute_paths_and_honors_the_limit() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("documents");
+    let root = canonical(dir.path()).unwrap().join("documents");
     let expected = [root.join("quartz.md"), root.join("quartz-notes.md")];
     for path in &expected {
         create(path);
@@ -242,7 +243,7 @@ fn returns_ranked_absolute_paths_and_honors_the_limit() {
 #[test]
 fn ranks_both_keyboard_layouts_before_limiting_and_deduplicates_paths() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("work");
+    let root = canonical(dir.path()).unwrap().join("work");
     for n in 0..8 {
         create(&root.join(format!("quartz-{n}.md")));
     }
@@ -263,7 +264,7 @@ fn ranks_both_keyboard_layouts_before_limiting_and_deduplicates_paths() {
 #[test]
 fn merges_overlapping_roots_and_learns_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = canonical(dir.path()).unwrap();
     let docs = base.join("A/Documents");
     let other = base.join("B/Library");
     let roots = [&base.join("A"), &docs, &base.join("B")];
@@ -292,7 +293,7 @@ fn merges_overlapping_roots_and_learns_across_restarts() {
 #[test]
 fn frecency_survives_a_restart_even_when_the_query_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = canonical(dir.path()).unwrap();
     let root = base.join("work");
     let first = root.join("a/Invoices.pdf");
     let second = root.join("b/Invoices.pdf");
@@ -325,7 +326,7 @@ fn eventually(mut ready: impl FnMut() -> bool) {
 #[test]
 fn follows_live_changes_and_reconciles_a_saved_base_after_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("tree");
+    let root = canonical(dir.path()).unwrap().join("tree");
     fs::create_dir(&root).unwrap();
     let open = || source(dir.path(), &[&root], "");
     let files = open();

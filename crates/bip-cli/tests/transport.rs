@@ -6,8 +6,9 @@ use bip_core::{
     kernel::Kernel,
 };
 use bip_platform::{Desktop, Native};
+use serde_json::Value;
 #[cfg(unix)]
-use serde_json::{Value, json};
+use serde_json::json;
 #[cfg(unix)]
 use std::{
     process::Stdio,
@@ -193,11 +194,13 @@ fn offline_config_check_and_schema_work_without_running_daemon() {
     let dir = tempfile::tempdir().unwrap();
     let config_dir = dir.path().join("config");
     let data_dir = dir.path().join("data");
+    let appdata_dir = dir.path().join("appdata");
     fs::create_dir_all(&config_dir).unwrap();
 
     let bip = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_bip"))
             .env("HOME", dir.path())
+            .env("APPDATA", &appdata_dir)
             .env("BIP_CONFIG_DIR", &config_dir)
             .env("BIP_DATA_DIR", &data_dir)
             .args(args)
@@ -312,26 +315,32 @@ fn offline_config_check_and_schema_work_without_running_daemon() {
     assert!(theme_err.stdout.is_empty());
     assert!(String::from_utf8_lossy(&theme_err.stderr).contains("theme.toml"));
 
-    // Restore valid theme.toml in BIP_CONFIG_DIR and write a broken config in HOME/.config/bip
-    // to verify BIP_CONFIG_DIR precedence (and empty BIP_CONFIG_DIR fallback to HOME).
+    // Restore valid theme.toml in BIP_CONFIG_DIR and write a broken config in the OS default
+    // config folder (`HOME/.config/bip` on Unix, `%APPDATA%\bip` on Windows) to verify
+    // BIP_CONFIG_DIR precedence and empty BIP_CONFIG_DIR fallback.
     fs::write(
         config_dir.join("theme.toml"),
         "[light]\nprimary = \"#d97706\"\n",
     )
     .unwrap();
-    let home_config = dir.path().join(".config/bip");
-    fs::create_dir_all(&home_config).unwrap();
-    fs::write(home_config.join("config.toml"), "[broken =").unwrap();
+    let default_config = if cfg!(target_os = "windows") {
+        appdata_dir.join("bip")
+    } else {
+        dir.path().join(".config/bip")
+    };
+    fs::create_dir_all(&default_config).unwrap();
+    fs::write(default_config.join("config.toml"), "[broken =").unwrap();
 
-    // BIP_CONFIG_DIR wins over broken HOME/.config/bip.
+    // BIP_CONFIG_DIR wins over broken default config dir.
     let override_ok = bip(&["config", "check"]);
     assert!(override_ok.status.success());
     assert!(override_ok.stdout.is_empty());
     assert!(override_ok.stderr.is_empty());
 
-    // Empty BIP_CONFIG_DIR falls back to HOME/.config/bip (and catches its syntax error).
+    // Empty BIP_CONFIG_DIR falls back to the OS default config dir (and catches its syntax error).
     let fallback_err = Command::new(env!("CARGO_BIN_EXE_bip"))
         .env("HOME", dir.path())
+        .env("APPDATA", &appdata_dir)
         .env("BIP_CONFIG_DIR", "")
         .env("BIP_DATA_DIR", &data_dir)
         .args(["config", "check"])

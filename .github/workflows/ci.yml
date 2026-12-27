@@ -19,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked
@@ -32,13 +33,15 @@ jobs:
           done
 
   windows:
-    name: Windows Rust build & test
+    name: Windows build & test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
-      - name: Run Windows Rust tests (calc, platform, core, cli)
-        run: cargo test -p bip-calc -p bip-platform -p bip-core -p bip-cli --locked
-      - name: Check bip-native bridge compilation on Windows
-        run: cargo check -p bip-native --locked
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --locked
+      - name: Check NSH bridge & TSX
+        shell: pwsh
+        run: ./scripts/nsh.ps1 check
