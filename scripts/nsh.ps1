@@ -105,7 +105,7 @@ if ($Subcommand -eq "test") {
         $env:BIP_CONFIG_DIR = $PrevConfig
         $env:BIP_DATA_DIR = $PrevData
         $env:BIP_BUNDLED_EXTENSIONS_DIR = $PrevExt
-        if (Test-Path $Profile) { Remove-Item -Recurse -Force $Profile }
+        if (Test-Path $Profile) { Remove-Item -Recurse -Force $Profile -ErrorAction SilentlyContinue }
     }
     exit $Code
 }
