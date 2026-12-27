@@ -5,12 +5,15 @@
 //! Win32/WASAPI-native hooks cleanly for M5 milestone tasks.
 
 mod apps;
+mod audio;
+mod cleaning;
 mod clipboard;
 mod commands;
 mod focus;
 mod hotkeys;
 pub(crate) mod ipc;
 mod login;
+mod power;
 mod processes;
 mod secrets;
 
@@ -290,34 +293,27 @@ impl OpenWith for Windows {
 
 impl Audio for Windows {
     fn outputs(&self) -> Result<Outputs, String> {
-        Ok(Outputs {
-            devices: Vec::new(),
-            selected: None,
-            volume: None,
-            can_set_volume: false,
-            muted: None,
-            can_mute: false,
-        })
+        audio::outputs()
     }
 
-    fn set_output(&self, _id: u32) -> Result<(), String> {
-        Err("WASAPI output switching is not implemented on Windows yet (M5-25)".into())
+    fn set_output(&self, id: u32) -> Result<(), String> {
+        audio::set_output(id)
     }
 
-    fn set_volume(&self, _id: u32, _percent: u16) -> Result<(), String> {
-        Err("WASAPI volume control is not implemented on Windows yet (M5-25)".into())
+    fn set_volume(&self, id: u32, percent: u16) -> Result<(), String> {
+        audio::set_volume(id, percent)
     }
 
-    fn set_muted(&self, _id: u32, _muted: bool) -> Result<(), String> {
-        Err("WASAPI mute control is not implemented on Windows yet (M5-25)".into())
+    fn set_muted(&self, id: u32, muted: bool) -> Result<(), String> {
+        audio::set_muted(id, muted)
     }
 
     fn processes(&self) -> Result<Vec<AudioProcess>, String> {
-        Ok(Vec::new())
+        audio::processes_list()
     }
 
-    fn alive(&self, _app: &AudioProcess) -> bool {
-        false
+    fn alive(&self, app: &AudioProcess) -> bool {
+        audio::alive(app)
     }
 
     fn recording_allowed(&self) -> Result<(), String> {
@@ -326,81 +322,89 @@ impl Audio for Windows {
 
     fn start(
         &self,
-        _app: &AudioProcess,
-        _device: &Output,
-        _percent: u16,
+        app: &AudioProcess,
+        device: &Output,
+        percent: u16,
     ) -> Result<Box<dyn Stream>, String> {
-        Err("WASAPI per-app volume mixing is not implemented on Windows yet (M5-25)".into())
+        audio::start(app, device, percent)
+    }
+
+    fn max_app_volume(&self) -> u16 {
+        100
+    }
+
+    fn bluetooth_mixable(&self) -> bool {
+        true
     }
 }
 
 impl HeadphoneAudio for Windows {
-    fn listen(&self, _changed: SyncSender<()>) -> Result<Box<dyn Send>, String> {
-        Ok(Box::new(()))
+    fn listen(&self, changed: SyncSender<()>) -> Result<Box<dyn Send>, String> {
+        audio::listen_headphones(changed)
     }
 
     fn endpoint(&self) -> Result<Endpoint, String> {
-        Ok(Endpoint::Other)
+        audio::endpoint()
     }
 
-    fn set_speaker_mute(&self, _expected: &Speakers, _mute: bool) -> Result<(), String> {
-        Err("Headphone disconnect protection is not implemented on Windows yet (M5-26)".into())
+    fn set_speaker_mute(&self, expected: &Speakers, mute: bool) -> Result<(), String> {
+        audio::set_speaker_mute(expected, mute)
     }
 
     fn pause(&self) -> Result<(), String> {
-        Err("Media pause is not implemented on Windows yet (M5-26)".into())
+        audio::pause_media()
     }
 
     fn confirm_quiet(&self) -> Result<(), String> {
-        Ok(())
+        audio::confirm_quiet()
     }
 }
 
 impl Power for Windows {
-    fn observe(&self, _apps: &[String]) -> Result<Conditions, String> {
-        Ok(Conditions::default())
+    fn observe(&self, apps: &[String]) -> Result<Conditions, String> {
+        power::observe(apps)
     }
 
-    fn assert_awake(&self, _display: bool) -> Result<Box<dyn Send>, String> {
-        Err("Keep Awake power requests are not implemented on Windows yet (M5-22)".into())
+    fn assert_awake(&self, display: bool) -> Result<Box<dyn Send>, String> {
+        power::assert_awake(display)
     }
 
     fn move_pointer(&self) -> Result<(), String> {
-        Err("Pointer movement is not implemented on Windows yet (M5-22)".into())
+        power::move_pointer()
     }
 
     fn display_warning(&self) -> Option<String> {
-        None
+        power::display_warning()
     }
 
     fn notify_power(&self, _message: &str) {}
 }
 
 impl LidControl for Windows {
-    fn recover_lid(&self, _data: &Path) -> Result<bool, String> {
-        Ok(false)
+    fn recover_lid(&self, data: &Path) -> Result<bool, String> {
+        power::recover_lid(data)
     }
 
     fn lid_ready(&self) -> bool {
-        false
+        power::lid_ready()
     }
 
     fn setup_lid(&self) -> Result<(), String> {
-        Err("Closed-lid power plan setup is not implemented on Windows yet (M5-23)".into())
+        power::setup_lid()
     }
 
-    fn enable_lid(&self, _data: &Path) -> Result<Box<dyn LidSession>, String> {
-        Err("Closed-lid mode is not implemented on Windows yet (M5-23)".into())
+    fn enable_lid(&self, data: &Path) -> Result<Box<dyn LidSession>, String> {
+        power::enable_lid(data)
     }
 }
 
 impl InputGuard for Windows {
     fn check_start(&self) -> Result<(), String> {
-        Err("Cleaning mode keyboard hook is not implemented on Windows yet (M5-24)".into())
+        cleaning::check_start()
     }
 
-    fn run(self, _notify: &mut dyn FnMut(Input) -> bool) -> Result<(), String> {
-        Err("Cleaning mode keyboard hook is not implemented on Windows yet (M5-24)".into())
+    fn run(self, notify: &mut dyn FnMut(Input) -> bool) -> Result<(), String> {
+        cleaning::run(notify)
     }
 }
 
@@ -566,11 +570,11 @@ impl Translation for Windows {
 
 impl Widgets for Windows {
     fn media(&self) -> Result<Value, String> {
-        Err("No current player".into())
+        audio::media()
     }
 
-    fn control(&self, _action: &str) -> Result<(), String> {
-        Err("Now Playing controls are not implemented on Windows yet (M5-26)".into())
+    fn control(&self, action: &str) -> Result<(), String> {
+        audio::control(action)
     }
 }
 

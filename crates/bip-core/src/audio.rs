@@ -120,6 +120,7 @@ fn eligibility(
     app: &Process,
     output: &Output,
     allow_excluded: &HashSet<String>,
+    bluetooth_mixable: bool,
 ) -> Result<(), String> {
     if is_hard_excluded_bundle(&app.bundle) {
         return Err("This app or audio route is not supported for mixing".into());
@@ -129,7 +130,7 @@ fn eligibility(
             "Excluded by default to protect call audio; enable in Mixer settings to opt in".into(),
         );
     }
-    if output.bluetooth {
+    if output.bluetooth && !bluetooth_mixable {
         return Err("Bluetooth mixing awaits the latency trial".into());
     }
     if !output.mixable {
@@ -204,11 +205,12 @@ impl State {
         let outputs = self.audio.outputs()?;
         let apps = self.audio.processes()?;
         let allow_excluded = &self.allow_excluded;
+        let bluetooth_mixable = self.audio.bluetooth_mixable();
         self.routes.retain(|id, route| {
             let app = apps.iter().find(|a| &a.id == id);
             let active = app
                 .zip(outputs.current())
-                .filter(|(a, o)| eligibility(a, o, allow_excluded).is_ok());
+                .filter(|(a, o)| eligibility(a, o, allow_excluded, bluetooth_mixable).is_ok());
             if let Some((app, output)) = active {
                 if route.stream.as_mut().is_some_and(|s| !s.healthy()) {
                     route.failed("Mixing stopped: no valid audio received".into());
@@ -237,7 +239,7 @@ impl State {
                 .filter(|r| !r.changed(&app, output));
             let active = route.filter(|r| r.stream.is_some());
             let (excluded, opt_in_available) = exclusion_policy(&app, &self.allow_excluded);
-            let reason = eligibility(&app, output, &self.allow_excluded).err();
+            let reason = eligibility(&app, output, &self.allow_excluded, self.audio.bluetooth_mixable()).err();
             let blocked = route.is_some_and(|r| r.failures >= 2);
             rows.push(App {
                 id: app.id,
@@ -367,8 +369,9 @@ impl Mixer {
     }
 
     pub fn set_app_volume(&self, id: &str, percent: u16) -> Result<(), String> {
-        if percent > 200 {
-            return Err("App volume must be 0–200%".into());
+        let max = self.lock()?.audio.max_app_volume();
+        if percent > max {
+            return Err(format!("App volume must be 0–{max}%"));
         }
         self.adjust(id, Some(percent), false)
     }
@@ -401,7 +404,7 @@ impl Mixer {
             .iter()
             .find(|a| a.id == id)
             .ok_or("App no longer connected")?;
-        eligibility(app, output, &state.allow_excluded)?;
+        eligibility(app, output, &state.allow_excluded, state.audio.bluetooth_mixable())?;
         // Releasing a slider at its original position isn't an unmute command.
         if let Some(level) = volume
             && state

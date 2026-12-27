@@ -133,7 +133,7 @@ Done when M1–M4 features (except macOS-only App Switcher and Dynamic Island) p
 - [x] `M5-13`–`M5-15` Windows Settings (`ms-settings:` 19-pane catalog), system actions (`lock`, `sleep`, `restart`, `shut-down`, `log-out`, `toggle-appearance`, `toggle-bluetooth`, `mute`, `hide-others`, `eject`, `empty-trash`, `quit-all`), Recycle Bin trash (`SHFileOperationW` `FOF_ALLOWUNDO`), file actions (`duplicate`, `terminal`, `copy-file`, `paste-file`, `info`, `open-with`), file search, calculator regional IANA timezone & currency + `curl.exe` HTTPS exchange rates, quicklinks, emoji, `bip://` links.
 - [ ] `M5-16` Windows auto-updates.
 - [x] `M5-17`–`M5-21` Extension host (`nsh-platform-windows` `AppView` + `surface_win.rs`), Windows Credential Manager secrets (`secrets.rs`), launcher cards (AI Usage / Amp), and Palette Dev Servers (`GetExtendedTcpTable` + `EnumProcesses` in `processes.rs`).
-- [ ] `M5-22`–`M5-26` Keep awake (`SetThreadExecutionState` / `powercfg` + power-plan lid action), cleaning mode (low-level keyboard hook `WH_KEYBOARD_LL`), WASAPI per-app mixer (0–100%), Now Playing (SMTC) & headphone pause.
+- [x] `M5-22`–`M5-26` Keep awake (`PowerCreateRequest` + `GetSystemPowerStatus` + `EnumDisplayMonitors` + `powercfg` lid action & journal in `power.rs`), cleaning mode (`WH_KEYBOARD_LL` keyboard hook in `cleaning.rs`), WASAPI per-app mixer (0–100% `ISimpleAudioVolume` + `IAudioEndpointVolume` + `IPolicyConfig` output switching in `audio.rs`), Now Playing (WinRT SMTC) & headphone disconnect pause (`HeadphoneAudio` in `audio.rs`).
 - [ ] `M5-28` Windows budgets and full feature walkthrough.
 
 ---

@@ -73,6 +73,12 @@ pub trait Audio: Send + Sync + 'static {
         device: &Output,
         percent: u16,
     ) -> Result<Box<dyn Stream>, String>;
+    fn max_app_volume(&self) -> u16 {
+        200
+    }
+    fn bluetooth_mixable(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(target_os = "macos")]

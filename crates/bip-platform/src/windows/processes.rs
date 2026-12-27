@@ -23,7 +23,7 @@ use windows::Win32::{
     },
 };
 
-fn process_start_time(pid: u32) -> Option<u64> {
+pub(crate) fn process_start_time(pid: u32) -> Option<u64> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     let (mut created, mut exit, mut kernel, mut user) = (
         FILETIME::default(),
