@@ -2,6 +2,7 @@ import { Image, Scroll, Text, View, cleanup, computed, effect, keymap, resource,
 import { AlertDialog, Button, Command, Dialog, Input, type CommandItem, type CommandRef } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
+import { capabilities } from "../../state/profile";
 import {
   ActionPanel,
   BackButton,
@@ -112,10 +113,10 @@ function entryLabel(entry: Entry): string {
   if (entry.name) return entry.name;
   if (entry.kind === "files") {
     if (entry.files.length > 1) {
-      const first = entry.files[0]?.split("/").at(-1) ?? "";
+      const first = entry.files[0]?.split(/[/\\]/).at(-1) ?? "";
       return `${entry.files.length} Files · ${first}`;
     }
-    return entry.files[0]?.split("/").at(-1) || "File";
+    return entry.files[0]?.split(/[/\\]/).at(-1) || "File";
   }
   if (entry.kind === "image") return `Image · ${formatTime(entry.copied_at)}`;
   return entry.preview.trim().replace(/\s+/g, " ") || "Whitespace";
@@ -190,9 +191,11 @@ function hexColor(value: string): string | null {
 }
 
 function formatSource(source: string): string {
-  const trimmed = source.trim();
+  const trimmed = source.trim().replace(/\.exe$/i, "");
   if (!trimmed) return "";
-  if (!trimmed.includes(".") || /\s/.test(trimmed)) return trimmed;
+  if (!trimmed.includes(".") || /\s/.test(trimmed)) {
+    return trimmed === trimmed.toLowerCase() ? trimmed[0].toUpperCase() + trimmed.slice(1) : trimmed;
+  }
   const parts = trimmed.split(".").filter(Boolean);
   if (parts.length < 2) return trimmed;
   let pick = parts.at(-1)!;
@@ -205,7 +208,7 @@ function formatSource(source: string): string {
 function sourceMeta(entry: Entry): string {
   const formatted = entry.source ? formatSource(entry.source) : "";
   if (formatted) return formatted;
-  if (entry.kind === "files") return "Finder";
+  if (entry.kind === "files") return capabilities().fileManagerName;
   return "Clipboard";
 }
 
@@ -695,13 +698,13 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
             listStyle={p.selectLens ? { marginTop: LENS_HEIGHT } : undefined}
             searchPrefix={
               p.selectLens ? (
-                <Icon testID="history-search-icon" name="search" size={16} tone="muted" />
+                <Icon testID="history-search-icon" name="clipboard" size={16} tone="primary" />
               ) : (
                 <View class="flex-row items-center gap-2">
                   <View desktop={{ windowDrag: false }}>
                     <BackButton id="history-back" back={p.back} />
                   </View>
-                  <Icon testID="history-search-icon" name="search" size={16} tone="muted" />
+                  <Icon testID="history-search-icon" name="clipboard" size={16} tone="primary" />
                 </View>
               )
             }

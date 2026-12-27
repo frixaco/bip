@@ -216,9 +216,13 @@ function AiUsageWidget() {
           const detail = () => {
             const first = primary();
             if (!first) return loading() && !snapshot() ? "Checking…" : entry().status;
+            return `Left · ${formatReset(first.reset).toLowerCase()}`;
+          };
+          const rightMeta = () => {
+            if (stale()) return "Stale";
             const sec = secondary();
-            if (sec) return `${formatReset(first.reset)} · ${sec.name} ${formatRing(sec.remaining)}`;
-            return formatReset(first.reset);
+            if (sec) return `${formatRing(sec.remaining)} ${windowLabel(sec.name)}`;
+            return "";
           };
           return (
             <View class="flex-1 min-w-0 h-full flex-row items-center">
@@ -248,12 +252,16 @@ function AiUsageWidget() {
                   }
                 />
                 <View class="flex-1 min-w-0 justify-center gap-0.5">
-                  <View class="flex-row items-center justify-between gap-1">
-                    <Text class="text-[12px] font-medium text-foreground line-clamp-1">
+                  <View class="flex-row items-center justify-between gap-1.5">
+                    <Text class="text-[12.5px] font-medium text-foreground line-clamp-1">
                       {entry().name}
                     </Text>
-                    <If when={stale()}>
-                      <Text class="text-[10px] text-destructive">Stale</Text>
+                    <If when={rightMeta()}>
+                      {meta => (
+                        <Text class={`text-[11px] tabular-nums line-clamp-1 ${stale() ? "text-destructive" : "text-muted-foreground"}`}>
+                          {meta()}
+                        </Text>
+                      )}
                     </If>
                   </View>
                   <Text class="text-[11px] text-muted-foreground tabular-nums line-clamp-1">

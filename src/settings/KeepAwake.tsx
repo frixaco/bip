@@ -248,7 +248,9 @@ function AppCondition() {
         <Field
           id="power-app"
           label="While any listed app is open"
-          example="Bundle ID, e.g. com.apple.Terminal"
+          example={capabilities().supportsPackageContents
+            ? "Bundle ID, e.g. com.apple.Terminal"
+            : "App name or exe, e.g. code.exe"}
           value={draft()}
           set={draft.set}
           invalid={duplicate()}
@@ -334,11 +336,13 @@ export function KeepAwake() {
               <Text class="flex-1 text-[12px] text-secondary-foreground">{notice()}</Text>
               <Button
                 testID="power-lock-screen"
-                accessibilityLabel="Lock Screen settings"
+                accessibilityLabel={capabilities().supportsLidSetup ? "Lock Screen settings" : "Power & Battery settings"}
                 onPress={() => open("lock-screen")}
                 class="px-2 py-0.5 rounded-[6px] hover:bg-accent focus-visible:bg-accent"
               >
-                <Text class="text-[12px] font-medium text-primary">Lock Screen ›</Text>
+                <Text class="text-[12px] font-medium text-primary">
+                  {capabilities().supportsLidSetup ? "Lock Screen ›" : "Power & Battery ›"}
+                </Text>
               </Button>
             </View>
           )}

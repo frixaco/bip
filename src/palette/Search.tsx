@@ -56,9 +56,9 @@ function fileSize(bytes?: number) {
 }
 
 function scopeName(root: string) {
-  const trimmed = root.replace(/\/+$/, "");
+  const trimmed = root.replace(/[/\\]+$/, "");
   if (trimmed === "~") return "Home";
-  return trimmed.split("/").at(-1) || trimmed;
+  return trimmed.split(/[/\\]/).at(-1) || trimmed;
 }
 
 function homePrefix(target: string): string | null {
@@ -68,8 +68,10 @@ function homePrefix(target: string): string | null {
 
 export function matchesRoot(target: string, root: string) {
   if (root === "all") return true;
-  const normTarget = target.replace(/\/+$/, "") || (target.startsWith("/") ? "/" : target);
-  const normRoot = root.replace(/\/+$/, "") || (root.startsWith("/") ? "/" : root);
+  const slashTarget = target.replace(/\\/g, "/");
+  const slashRoot = root.replace(/\\/g, "/");
+  const normTarget = slashTarget.replace(/\/+$/, "") || (slashTarget.startsWith("/") ? "/" : slashTarget);
+  const normRoot = slashRoot.replace(/\/+$/, "") || (slashRoot.startsWith("/") ? "/" : slashRoot);
   if (normRoot === "~" || normRoot.startsWith("~/")) {
     if (normTarget === "~" || normTarget.startsWith("~/")) {
       return normTarget === normRoot || normTarget.startsWith(`${normRoot}/`);
@@ -266,7 +268,10 @@ function Preview(p: { row: ResultRow; query: string; hidden: boolean; top: numbe
     if (!file) return p.row.kind;
     return !file.kind || file.kind === p.row.kind ? p.row.kind : `${file.kind.toUpperCase()} file`;
   });
-  const parentDir = () => p.row.target.slice(0, p.row.target.lastIndexOf("/")) || "/";
+  const parentDir = () => {
+    const idx = Math.max(p.row.target.lastIndexOf("/"), p.row.target.lastIndexOf("\\"));
+    return idx > 0 ? p.row.target.slice(0, idx) : "/";
+  };
   return <View
     testID="file-preview"
     style={{ top: p.top, width: PREVIEW_WIDTH }}
@@ -584,13 +589,13 @@ export function Search(p: {
         itemClass={widget() ? unfocusedRow : !p.query ? compactRow : resultRow}
         searchPrefix={
           browse() ? (
-            <Icon testID="files-search-icon" name="folder" size={16} tone="muted" />
+            <Icon testID="files-search-icon" name="folder" size={16} tone="primary" />
           ) : p.page ? (
             <View desktop={{ windowDrag: false }}>
               <BackButton id="back" back={p.back} />
             </View>
           ) : (
-            <Icon testID="all-search-icon" name="search" size={16} tone="muted" />
+            <Icon testID="all-search-icon" name="search" size={16} tone={isCalcHero() ? "primary" : "muted"} />
           )
         }
         searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
@@ -630,7 +635,7 @@ export function Search(p: {
           id: r.id,
           label: r.label,
           group: r.group,
-          keywords: r.group === "Files" ? [r.kind, r.target.split("/").at(-2) || "/", r.target] : [r.kind],
+          keywords: r.group === "Files" ? [r.kind, r.target.split(/[/\\]/).at(-2) || "/", r.target] : [r.kind],
           checked: r.actions.includes("unfavorite"),
           disabled: !r.actions.length,
         }))}

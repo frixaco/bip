@@ -2,6 +2,7 @@ import { Scroll, Text, View, cleanup, computed, resource, signal } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Extensions } from "bip-native";
 import {
+  capabilities,
   profile,
   refresh as refreshProfile,
   type ExtensionSettingMeta,
@@ -57,7 +58,8 @@ function sourceLabel(source?: string): string {
 function conciseMeta(row: GuestExtension): string {
   const parts: string[] = [];
   const hasLauncher = row.launcher.length > 0 || (row.widgets?.some(w => w.surfaces.includes("launcher")) ?? false);
-  const hasIsland = row.island.length > 0 || (row.widgets?.some(w => w.surfaces.includes("island")) ?? false);
+  const hasIsland = capabilities().supportsIsland
+    && (row.island.length > 0 || (row.widgets?.some(w => w.surfaces.includes("island")) ?? false));
   if (hasLauncher) parts.push("Launcher");
   if (hasIsland) parts.push("Island");
   if (row.background.length > 0) parts.push(formatInterval(row.background[0]));
@@ -76,7 +78,9 @@ function formatVersion(version?: string | null): string {
 }
 
 function availableDescription(row: GuestExtension): string {
-  if (row.name === "amp") return "Agent threads for palette & island";
+  if (row.name === "amp") {
+    return capabilities().supportsIsland ? "Agent threads for palette & island" : "Agent threads for palette";
+  }
   return conciseMeta(row);
 }
 
