@@ -55,6 +55,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Expose Git usr/bin (unzip) for mise-action
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\Git\usr\bin"
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
       - name: Cache NSH SDK

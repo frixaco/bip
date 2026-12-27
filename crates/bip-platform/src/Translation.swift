@@ -31,6 +31,7 @@ public func translate(
         }
         switch await availability.status(from: source, to: target) {
         case .installed:
+            #if compiler(>=6.2)
             let session = TranslationSession(installedSource: source, target: target)
             do {
                 let answer = try await session.translate(text)
@@ -38,6 +39,9 @@ public func translate(
             } catch {
                 reply(context, false, "Couldn’t translate on this Mac")
             }
+            #else
+            reply(context, false, "Translation requires macOS 26 SDK")
+            #endif
         case .supported:
             reply(context, false, "Download both languages in Language & Region")
         default:
