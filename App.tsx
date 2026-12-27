@@ -25,6 +25,7 @@ import {
 } from "./src/state/profile";
 import { checkForUpdates, installReadyUpdate, isLoopbackFeedUrl, readyUpdate } from "./src/state/updates";
 import { SettingsWindow } from "./src/settings/Settings";
+import { deliverCapturedShortcut } from "./src/settings/Bindings";
 import { Cleaning } from "./src/features/cleaning";
 import { Island, announce } from "./src/island";
 import { size } from "./src/ui/tokens";
@@ -35,6 +36,7 @@ type KernelEvent =
   | { kind: "level"; channel: string; percent: number; muted: boolean }
   | { kind: "reload"; name: string }
   | { kind: "hotkey"; id: string }
+  | { kind: "hotkey-captured"; chord: string }
   | { kind: "run"; id: string; args: string[] };
 
 function displayUnderPointer() {
@@ -186,6 +188,8 @@ function App(p: { interactive: boolean }) {
       case "headphones":
       case "media-keys":
         return refresh(ev.kind);
+      case "hotkey-captured":
+        return deliverCapturedShortcut(ev.chord);
       case "hotkey":
       case "run": {
         if (cleaning()) return;

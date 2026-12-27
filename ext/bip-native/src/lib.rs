@@ -480,6 +480,12 @@ impl Bip {
         Ok(json!(kernel()?.hotkey_conflicts()))
     }
 
+    /// Enable or disable OS-level shortcut capture while recording a hotkey in Settings/Onboarding.
+    pub fn hotkey_capture(active: bool) -> Result<(), String> {
+        kernel()?.set_hotkey_capture(active);
+        Ok(())
+    }
+
     /// Begin a native OS drag session for the supplied local file paths.
     pub async fn start_file_drag(paths: Vec<String>) -> Result<u32, String> {
         run_on_main_thread(move || {

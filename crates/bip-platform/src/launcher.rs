@@ -20,6 +20,15 @@ pub trait Launcher {
         bindings: BTreeMap<String, String>,
         notify: impl Fn(String) + Send + Sync + 'static,
     ) -> Vec<String>;
+    /// Temporarily capture OS-level key chords (such as `Win+Space` on Windows) while the
+    /// Settings/Onboarding shortcut recorder is active. Default no-op on platforms where
+    /// window key events already deliver all recordable chords.
+    fn set_hotkey_capture(
+        &self,
+        _active: bool,
+        _on_chord: Option<Box<dyn Fn(String) + Send + Sync + 'static>>,
+    ) {
+    }
 }
 
 #[cfg(target_os = "macos")]

@@ -1,31 +1,58 @@
-//! Global hotkey registration on Windows via Win32 `RegisterHotKey` on a dedicated message thread.
+//! Global hotkey registration on Windows via Win32 `RegisterHotKey` + `WH_KEYBOARD_LL` fallback.
+//!
+//! Standard chords use `RegisterHotKey` (zero hook overhead). Chords reserved by the Windows shell
+//! (such as `Win+Space`, `Win+S`, `Win+V`, `Win+1`…) or claimed by another app transparently bind
+//! on a `WH_KEYBOARD_LL` hook on the same message thread, swallowing the keystroke and injecting
+//! a harmless `VK_NONAME` mask key so releasing `Win` never opens the Start Menu.
+//!
+//! While the Settings/Onboarding shortcut recorder is active, the same `WH_KEYBOARD_LL` hook
+//! captures chords (only while a Bip window is foreground) so users can record `Win+Space` and
+//! any other OS-reserved shortcut directly.
 
 use super::focus;
 use std::{
-    collections::{BTreeMap, HashMap},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, VecDeque},
+    mem::size_of,
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
 };
 use windows::Win32::{
-    Foundation::{LPARAM, WPARAM},
-    System::Threading::GetCurrentThreadId,
+    Foundation::{LPARAM, LRESULT, WPARAM},
+    System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::{
         Input::KeyboardAndMouse::{
-            HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
-            RegisterHotKey, UnregisterHotKey, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-            VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4,
-            VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS,
-            VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+            GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+            KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+            RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_BACK, VK_CAPITAL,
+            VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT,
+            VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_OEM_1,
+            VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,
+            VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT,
+            VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
-            GetMessageW, MSG, PeekMessageW, PM_NOREMOVE, PostThreadMessageW, WM_HOTKEY, WM_USER,
+            CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
+            GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, PeekMessageW,
+            PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+            WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
         },
     },
 };
 
 const WM_UPDATE_BINDINGS: u32 = WM_USER + 1;
+const WM_HOOK_HOTKEY: u32 = WM_USER + 2;
+const WM_SET_CAPTURE: u32 = WM_USER + 3;
+const WM_CAPTURE_RESULT: u32 = WM_USER + 4;
+
+/// Unassigned virtual key injected when swallowing a `Win+*` combo so Windows Explorer
+/// knows a chord happened and suppresses the Start Menu popup on `Win` key-up.
+const VK_MASK_NONAME: u16 = 0xFC;
+/// Marker in `KBDLLHOOKSTRUCT.dwExtraInfo` so our hook ignores its own mask keystrokes.
+const BIP_SYNTHETIC_EXTRA: usize = 0x4249_504B;
 
 type NotifyFn = Arc<dyn Fn(String) + Send + Sync + 'static>;
+type CaptureFn = Box<dyn Fn(String) + Send + Sync + 'static>;
 
 struct UpdateReq {
     bindings: BTreeMap<String, String>,
@@ -33,61 +60,348 @@ struct UpdateReq {
     reply: mpsc::SyncSender<Vec<String>>,
 }
 
+struct CaptureReq {
+    active: bool,
+    on_chord: Option<CaptureFn>,
+}
+
 struct HotkeyService {
     thread_id: u32,
-    pending: Arc<Mutex<Option<UpdateReq>>>,
+    pending_update: Arc<Mutex<Option<UpdateReq>>>,
+    pending_capture: Arc<Mutex<Option<CaptureReq>>>,
 }
 
 static SERVICE: OnceLock<HotkeyService> = OnceLock::new();
 
+#[derive(Default)]
+struct HookRuntime {
+    thread_id: u32,
+    /// `(mods, vk) -> action` for chords intercepted via `WH_KEYBOARD_LL`.
+    bindings: HashMap<(u32, u32), String>,
+    capture_active: bool,
+    /// Key currently swallowed on key-down so its repeats and matching key-up are also swallowed.
+    swallowed_vk: Option<u32>,
+    pending_actions: VecDeque<String>,
+    pending_captures: VecDeque<String>,
+}
+
+thread_local! {
+    static HOOK_RUNTIME: RefCell<HookRuntime> = RefCell::new(HookRuntime::default());
+}
+
+fn is_key_down(vk: VIRTUAL_KEY) -> bool {
+    unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 }
+}
+
+fn current_modifiers() -> u32 {
+    let mut mods = 0u32;
+    if is_key_down(VK_CONTROL) || is_key_down(VK_LCONTROL) || is_key_down(VK_RCONTROL) {
+        mods |= MOD_CONTROL.0;
+    }
+    if is_key_down(VK_MENU) || is_key_down(VK_LMENU) || is_key_down(VK_RMENU) {
+        mods |= MOD_ALT.0;
+    }
+    if is_key_down(VK_SHIFT) || is_key_down(VK_LSHIFT) || is_key_down(VK_RSHIFT) {
+        mods |= MOD_SHIFT.0;
+    }
+    if is_key_down(VK_LWIN) || is_key_down(VK_RWIN) {
+        mods |= MOD_WIN.0;
+    }
+    mods
+}
+
+fn is_modifier_vk(vk: u32) -> bool {
+    matches!(
+        vk as u16,
+        x if x == VK_SHIFT.0
+            || x == VK_LSHIFT.0
+            || x == VK_RSHIFT.0
+            || x == VK_CONTROL.0
+            || x == VK_LCONTROL.0
+            || x == VK_RCONTROL.0
+            || x == VK_MENU.0
+            || x == VK_LMENU.0
+            || x == VK_RMENU.0
+            || x == VK_LWIN.0
+            || x == VK_RWIN.0
+            || x == VK_CAPITAL.0
+    )
+}
+
+fn foreground_belongs_to_current_process() -> bool {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid != 0 && pid == unsafe { GetCurrentProcessId() }
+}
+
+fn inject_win_mask_key() {
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(VK_MASK_NONAME),
+                    wScan: 0,
+                    dwFlags: Default::default(),
+                    time: 0,
+                    dwExtraInfo: BIP_SYNTHETIC_EXTRA,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(VK_MASK_NONAME),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: BIP_SYNTHETIC_EXTRA,
+                },
+            },
+        },
+    ];
+    unsafe {
+        let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code < 0 {
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
+    let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+    if info.dwExtraInfo == BIP_SYNTHETIC_EXTRA {
+        return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+    }
+
+    let msg = wparam.0 as u32;
+    let vk = info.vkCode;
+    let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+    let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+    let mut swallow = false;
+    let mut mask_win = false;
+    let mut post_msg: Option<(u32, u32)> = None;
+
+    HOOK_RUNTIME.with(|cell| {
+        let mut rt = cell.borrow_mut();
+
+        if is_up && rt.swallowed_vk == Some(vk) {
+            rt.swallowed_vk = None;
+            swallow = true;
+            return;
+        }
+        if !is_down {
+            return;
+        }
+        if rt.swallowed_vk == Some(vk) {
+            // Suppress auto-repeat of an already-swallowed hotkey chord.
+            swallow = true;
+            return;
+        }
+
+        // 1. Live shortcut recording mode (active only while Bip's own window is foreground).
+        if rt.capture_active && foreground_belongs_to_current_process() {
+            if is_modifier_vk(vk) {
+                return;
+            }
+            let mods = current_modifiers();
+            if vk == u32::from(VK_ESCAPE.0) && mods == 0 {
+                rt.capture_active = false;
+                rt.swallowed_vk = Some(vk);
+                rt.pending_captures.push_back("__cancel__".into());
+                post_msg = Some((rt.thread_id, WM_CAPTURE_RESULT));
+                swallow = true;
+                return;
+            }
+            if (vk == u32::from(VK_BACK.0) || vk == u32::from(VK_DELETE.0)) && mods == 0 {
+                rt.capture_active = false;
+                rt.swallowed_vk = Some(vk);
+                rt.pending_captures.push_back("__clear__".into());
+                post_msg = Some((rt.thread_id, WM_CAPTURE_RESULT));
+                swallow = true;
+                return;
+            }
+            rt.swallowed_vk = Some(vk);
+            if (mods & MOD_WIN.0) != 0 {
+                mask_win = true;
+            }
+            if let Some(chord) = format_captured_chord(mods, vk) {
+                rt.capture_active = false;
+                rt.pending_captures.push_back(chord);
+            } else {
+                rt.pending_captures.push_back("__error__".into());
+            }
+            post_msg = Some((rt.thread_id, WM_CAPTURE_RESULT));
+            swallow = true;
+            return;
+        }
+
+        // 2. Global hook-bound hotkeys (e.g. Win+Space and other Windows-reserved chords).
+        if rt.bindings.is_empty() || is_modifier_vk(vk) {
+            return;
+        }
+        let mods = current_modifiers();
+        if let Some(action) = rt.bindings.get(&(mods, vk)).cloned() {
+            rt.swallowed_vk = Some(vk);
+            if (mods & MOD_WIN.0) != 0 {
+                mask_win = true;
+            }
+            rt.pending_actions.push_back(action);
+            post_msg = Some((rt.thread_id, WM_HOOK_HOTKEY));
+            swallow = true;
+        }
+    });
+
+    if mask_win {
+        inject_win_mask_key();
+    }
+    if let Some((tid, wm)) = post_msg
+        && tid != 0
+    {
+        unsafe {
+            let _ = PostThreadMessageW(tid, wm, WPARAM(0), LPARAM(0));
+        }
+    }
+    if swallow {
+        LRESULT(1)
+    } else {
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+}
+
+fn sync_hook(hook: &mut Option<HHOOK>) -> bool {
+    let needed = HOOK_RUNTIME.with(|cell| {
+        let rt = cell.borrow();
+        !rt.bindings.is_empty() || rt.capture_active
+    });
+    if needed && hook.is_none() {
+        match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) } {
+            Ok(h) => {
+                *hook = Some(h);
+                true
+            }
+            Err(_) => false,
+        }
+    } else if !needed && let Some(h) = hook.take() {
+        let _ = unsafe { UnhookWindowsHookEx(h) };
+        HOOK_RUNTIME.with(|cell| {
+            cell.borrow_mut().swallowed_vk = None;
+        });
+        true
+    } else {
+        true
+    }
+}
+
 fn service() -> &'static HotkeyService {
     SERVICE.get_or_init(|| {
-        let pending: Arc<Mutex<Option<UpdateReq>>> = Arc::new(Mutex::new(None));
-        let thread_pending = pending.clone();
+        let pending_update: Arc<Mutex<Option<UpdateReq>>> = Arc::new(Mutex::new(None));
+        let pending_capture: Arc<Mutex<Option<CaptureReq>>> = Arc::new(Mutex::new(None));
+        let thread_update = pending_update.clone();
+        let thread_capture = pending_capture.clone();
         let (tid_tx, tid_rx) = mpsc::sync_channel(1);
         let _ = thread::Builder::new()
             .name("bip-hotkeys".into())
             .spawn(move || {
-                // Ensure the thread message queue exists before publishing the thread ID.
                 let mut msg = MSG::default();
                 unsafe {
                     let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
                 }
                 let tid = unsafe { GetCurrentThreadId() };
+                HOOK_RUNTIME.with(|cell| {
+                    cell.borrow_mut().thread_id = tid;
+                });
                 let _ = tid_tx.send(tid);
 
                 let mut registered: HashMap<i32, (String, String, u32, u32)> = HashMap::new();
                 let mut by_chord: HashMap<String, i32> = HashMap::new();
                 let mut next_id: i32 = 1;
                 let mut active_notify: Option<NotifyFn> = None;
+                let mut capture_cb: Option<CaptureFn> = None;
+                let mut hook: Option<HHOOK> = None;
 
                 while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
                     if msg.message == WM_UPDATE_BINDINGS {
-                        let req = thread_pending.lock().unwrap().take();
+                        let req = thread_update.lock().unwrap().take();
                         if let Some(req) = req {
                             active_notify = Some(req.notify);
                             let warnings = apply_diff(
                                 &mut registered,
                                 &mut by_chord,
                                 &mut next_id,
+                                &mut hook,
                                 req.bindings,
                             );
                             let _ = req.reply.send(warnings);
                         }
+                    } else if msg.message == WM_SET_CAPTURE {
+                        let req = thread_capture.lock().unwrap().take();
+                        if let Some(req) = req {
+                            HOOK_RUNTIME.with(|cell| {
+                                let mut rt = cell.borrow_mut();
+                                rt.capture_active = req.active;
+                                if !req.active {
+                                    rt.pending_captures.clear();
+                                }
+                            });
+                            capture_cb = if req.active { req.on_chord } else { None };
+                            let _ = sync_hook(&mut hook);
+                        }
                     } else if msg.message == WM_HOTKEY {
                         let id = msg.wParam.0 as i32;
-                        if let Some((_, action, _, _)) = registered.get(&id) {
-                            // Snapshot the active external window before Bip opens or steals focus.
+                        let capturing = HOOK_RUNTIME.with(|c| c.borrow().capture_active);
+                        if !capturing && let Some((_, action, _, _)) = registered.get(&id) {
                             focus::remember_foreground();
                             if let Some(ref notify) = active_notify {
                                 notify(action.clone());
                             }
                         }
+                    } else if msg.message == WM_HOOK_HOTKEY {
+                        let actions: Vec<String> = HOOK_RUNTIME.with(|cell| {
+                            cell.borrow_mut().pending_actions.drain(..).collect()
+                        });
+                        for action in actions {
+                            focus::remember_foreground();
+                            if let Some(ref notify) = active_notify {
+                                notify(action);
+                            }
+                        }
+                    } else if msg.message == WM_CAPTURE_RESULT {
+                        let chords: Vec<String> = HOOK_RUNTIME.with(|cell| {
+                            cell.borrow_mut().pending_captures.drain(..).collect()
+                        });
+                        let _ = sync_hook(&mut hook);
+                        for chord in chords {
+                            if let Some(ref cb) = capture_cb {
+                                cb(chord);
+                            }
+                        }
+                        let still_active = HOOK_RUNTIME.with(|c| c.borrow().capture_active);
+                        if !still_active {
+                            capture_cb = None;
+                        }
+                    } else {
+                        unsafe {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
                     }
                 }
             });
         let thread_id = tid_rx.recv().unwrap_or(0);
-        HotkeyService { thread_id, pending }
+        HotkeyService {
+            thread_id,
+            pending_update,
+            pending_capture,
+        }
     })
 }
 
@@ -95,9 +409,10 @@ fn apply_diff(
     registered: &mut HashMap<i32, (String, String, u32, u32)>,
     by_chord: &mut HashMap<String, i32>,
     next_id: &mut i32,
+    hook: &mut Option<HHOOK>,
     desired: BTreeMap<String, String>,
 ) -> Vec<String> {
-    // 1. Unregister chords removed from desired bindings.
+    // 1. Unregister RegisterHotKey chords removed from desired bindings.
     let removed: Vec<String> = by_chord
         .keys()
         .filter(|chord| !desired.contains_key(*chord))
@@ -112,7 +427,9 @@ fn apply_diff(
         }
     }
 
-    // 2. Register new chords or update action targets on existing chords.
+    // 2. Register new chords via RegisterHotKey, falling back to WH_KEYBOARD_LL for
+    //    Windows-reserved chords (e.g. Win+Space, Win+S, Win+V, Win+1…) or collisions.
+    let mut next_hook_bindings: HashMap<(u32, u32), String> = HashMap::new();
     let mut warnings = Vec::new();
     for (chord, action) in desired {
         if let Some(&id) = by_chord.get(&chord) {
@@ -128,12 +445,7 @@ fn apply_diff(
         let id = *next_id;
         *next_id = next_id.wrapping_add(1).max(1);
         let res = unsafe {
-            RegisterHotKey(
-                None,
-                id,
-                HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0),
-                vk,
-            )
+            RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0), vk)
         };
         match res {
             Ok(()) => {
@@ -141,10 +453,23 @@ fn apply_diff(
                 registered.insert(id, (chord, action, mods, vk));
             }
             Err(_) => {
-                warnings.push(format!(
-                    "{chord}: already in use by another application or Windows"
-                ));
+                next_hook_bindings.insert((mods, vk), action);
             }
+        }
+    }
+
+    HOOK_RUNTIME.with(|cell| {
+        cell.borrow_mut().bindings = next_hook_bindings;
+    });
+    if !sync_hook(hook) {
+        let failed: Vec<(u32, u32)> = HOOK_RUNTIME.with(|cell| {
+            cell.borrow_mut().bindings.drain().map(|(k, _)| k).collect()
+        });
+        for (mods, vk) in failed {
+            let label = format_captured_chord(mods, vk).unwrap_or_else(|| format!("vk:{vk}"));
+            warnings.push(format!(
+                "{label}: already in use by another application or Windows"
+            ));
         }
     }
     warnings
@@ -160,12 +485,14 @@ pub(crate) fn bind(
         return vec!["Global hotkey service unavailable".into()];
     }
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    *svc.pending.lock().unwrap() = Some(UpdateReq {
+    *svc.pending_update.lock().unwrap() = Some(UpdateReq {
         bindings,
         notify: Arc::new(notify),
         reply: reply_tx,
     });
-    let posted = unsafe { PostThreadMessageW(svc.thread_id, WM_UPDATE_BINDINGS, WPARAM(0), LPARAM(0)) };
+    let posted = unsafe {
+        PostThreadMessageW(svc.thread_id, WM_UPDATE_BINDINGS, WPARAM(0), LPARAM(0))
+    };
     if posted.is_err() {
         return vec!["Could not update Windows hotkeys".into()];
     }
@@ -174,7 +501,20 @@ pub(crate) fn bind(
         .unwrap_or_else(|_| vec!["Timed out updating Windows hotkeys".into()])
 }
 
-/// Parse a Bip hotkey chord (e.g. `"alt+space"`, `"ctrl+shift+c"`, `"cmd+1"`) into Win32 `(modifiers, vk)`.
+/// Enable or disable OS-level shortcut capture while a Settings/Onboarding recorder is active.
+pub(crate) fn set_capture(active: bool, on_chord: Option<CaptureFn>) {
+    let svc = service();
+    if svc.thread_id == 0 {
+        return;
+    }
+    *svc.pending_capture.lock().unwrap() = Some(CaptureReq { active, on_chord });
+    unsafe {
+        let _ = PostThreadMessageW(svc.thread_id, WM_SET_CAPTURE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Parse a Bip hotkey chord (e.g. `"alt+space"`, `"win+space"`, `"cmd+space"`, `"f12"`) into
+/// Win32 `(modifiers, vk)`.
 pub(crate) fn parse_chord(chord: &str) -> Option<(u32, u32)> {
     let mut mods = 0u32;
     let mut key_token: Option<&str> = None;
@@ -197,10 +537,11 @@ pub(crate) fn parse_chord(chord: &str) -> Option<(u32, u32)> {
             }
         }
     }
-    if mods == 0 {
+    let vk = parse_vk(key_token?)?;
+    let is_fn_key = vk >= u32::from(VK_F1.0) && vk <= u32::from(VK_F24.0);
+    if mods == 0 && !is_fn_key {
         return None;
     }
-    let vk = parse_vk(key_token?)?;
     Some((mods, vk))
 }
 
@@ -222,7 +563,7 @@ fn parse_vk(token: &str) -> Option<u32> {
         return Some(u32::from(VK_F1.0) + (n - 1));
     }
     let vk = match lower.as_str() {
-        "space" => VK_SPACE.0,
+        "space" | "spacebar" => VK_SPACE.0,
         "enter" | "return" => VK_RETURN.0,
         "tab" => VK_TAB.0,
         "esc" | "escape" => VK_ESCAPE.0,
@@ -238,7 +579,7 @@ fn parse_vk(token: &str) -> Option<u32> {
         "up" => VK_UP.0,
         "down" => VK_DOWN.0,
         "minus" | "-" => VK_OEM_MINUS.0,
-        "equal" | "equals" | "=" => VK_OEM_PLUS.0,
+        "equal" | "equals" | "plus" | "=" => VK_OEM_PLUS.0,
         "comma" | "," => VK_OEM_COMMA.0,
         "period" | "." => VK_OEM_PERIOD.0,
         "slash" | "/" => VK_OEM_2.0,
@@ -253,6 +594,74 @@ fn parse_vk(token: &str) -> Option<u32> {
     Some(u32::from(vk))
 }
 
+fn vk_to_name(vk: u32) -> Option<String> {
+    if (u32::from(b'A')..=u32::from(b'Z')).contains(&vk) {
+        return Some((vk as u8 as char).to_ascii_lowercase().to_string());
+    }
+    if (u32::from(b'0')..=u32::from(b'9')).contains(&vk) {
+        return Some((vk as u8 as char).to_string());
+    }
+    if vk >= u32::from(VK_F1.0) && vk <= u32::from(VK_F24.0) {
+        return Some(format!("f{}", vk - u32::from(VK_F1.0) + 1));
+    }
+    let name = match vk as u16 {
+        x if x == VK_SPACE.0 => "space",
+        x if x == VK_RETURN.0 => "enter",
+        x if x == VK_TAB.0 => "tab",
+        x if x == VK_BACK.0 => "backspace",
+        x if x == VK_DELETE.0 => "delete",
+        x if x == VK_INSERT.0 => "insert",
+        x if x == VK_HOME.0 => "home",
+        x if x == VK_END.0 => "end",
+        x if x == VK_PRIOR.0 => "pageup",
+        x if x == VK_NEXT.0 => "pagedown",
+        x if x == VK_LEFT.0 => "left",
+        x if x == VK_RIGHT.0 => "right",
+        x if x == VK_UP.0 => "up",
+        x if x == VK_DOWN.0 => "down",
+        x if x == VK_OEM_MINUS.0 => "-",
+        x if x == VK_OEM_PLUS.0 => "=",
+        x if x == VK_OEM_COMMA.0 => ",",
+        x if x == VK_OEM_PERIOD.0 => ".",
+        x if x == VK_OEM_2.0 => "/",
+        x if x == VK_OEM_1.0 => ";",
+        x if x == VK_OEM_7.0 => "'",
+        x if x == VK_OEM_3.0 => "`",
+        x if x == VK_OEM_4.0 => "[",
+        x if x == VK_OEM_5.0 => "\\",
+        x if x == VK_OEM_6.0 => "]",
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+/// Format a captured `(mods, vk)` into Bip's canonical chord syntax (e.g. `"cmd+space"`,
+/// `"ctrl+shift+c"`, `"f12"`), requiring a primary modifier (`Ctrl`/`Alt`/`Win`) unless `vk`
+/// is a function key (`F1`–`F20`).
+pub(crate) fn format_captured_chord(mods: u32, vk: u32) -> Option<String> {
+    let key = vk_to_name(vk)?;
+    let is_fn_key = vk >= u32::from(VK_F1.0) && vk <= u32::from(VK_F1.0) + 19;
+    let has_primary = (mods & (MOD_CONTROL.0 | MOD_ALT.0 | MOD_WIN.0)) != 0;
+    if !has_primary && !is_fn_key {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if (mods & MOD_CONTROL.0) != 0 {
+        parts.push("ctrl");
+    }
+    if (mods & MOD_ALT.0) != 0 {
+        parts.push("alt");
+    }
+    if (mods & MOD_SHIFT.0) != 0 {
+        parts.push("shift");
+    }
+    if (mods & MOD_WIN.0) != 0 {
+        parts.push("cmd");
+    }
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,24 +669,47 @@ mod tests {
     #[test]
     fn parses_windows_chords_and_rejects_unmodified_keys() {
         assert_eq!(parse_chord("alt+space"), Some((MOD_ALT.0, u32::from(VK_SPACE.0))));
+        assert_eq!(parse_chord("win+space"), Some((MOD_WIN.0, u32::from(VK_SPACE.0))));
+        assert_eq!(parse_chord("cmd+space"), Some((MOD_WIN.0, u32::from(VK_SPACE.0))));
         assert_eq!(
             parse_chord("ctrl+shift+c"),
             Some((MOD_CONTROL.0 | MOD_SHIFT.0, u32::from(b'C')))
         );
         assert_eq!(parse_chord("cmd+1"), Some((MOD_WIN.0, u32::from(b'1'))));
+        assert_eq!(parse_chord("f12"), Some((0, u32::from(VK_F1.0) + 11)));
         assert_eq!(parse_chord("ctrl+f12"), Some((MOD_CONTROL.0, u32::from(VK_F1.0) + 11)));
         assert_eq!(parse_chord("space"), None);
         assert_eq!(parse_chord("alt+"), None);
     }
 
     #[test]
-    fn registers_and_unregisters_a_live_windows_hotkey() {
+    fn formats_captured_chords_including_win_space() {
+        assert_eq!(
+            format_captured_chord(MOD_WIN.0, u32::from(VK_SPACE.0)).as_deref(),
+            Some("cmd+space")
+        );
+        assert_eq!(
+            format_captured_chord(MOD_CONTROL.0 | MOD_SHIFT.0, u32::from(b'C')).as_deref(),
+            Some("ctrl+shift+c")
+        );
+        assert_eq!(
+            format_captured_chord(0, u32::from(VK_F1.0) + 11).as_deref(),
+            Some("f12")
+        );
+        // Bare Space or Shift+A without Ctrl/Alt/Win is rejected.
+        assert_eq!(format_captured_chord(0, u32::from(VK_SPACE.0)), None);
+        assert_eq!(format_captured_chord(MOD_SHIFT.0, u32::from(b'A')), None);
+    }
+
+    #[test]
+    fn registers_and_unregisters_a_live_windows_hotkey_including_win_space() {
         let mut map = BTreeMap::new();
-        // Use an obscure chord unlikely to be bound by anything.
         map.insert("ctrl+alt+shift+f20".into(), "bip.toggle".into());
+        // Win+Space is reserved by Windows Explorer; must bind cleanly via WH_KEYBOARD_LL fallback!
+        map.insert("cmd+space".into(), "bip.toggle".into());
         let warnings = bind(map, |_| {});
         assert!(warnings.is_empty(), "unexpected hotkey warnings: {warnings:?}");
-        // Unregister cleanly.
+        // Unregister cleanly (also uninstalls WH_KEYBOARD_LL hook).
         assert!(bind(BTreeMap::new(), |_| {}).is_empty());
     }
 }

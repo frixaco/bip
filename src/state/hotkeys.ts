@@ -84,7 +84,7 @@ export function canonicalChord(raw: string): string {
   for (const part of parts) {
     let mod = part;
     if (part === "mod") mod = modKey;
-    else if (part === "command" || part === "meta" || part === "super") mod = "cmd";
+    else if (part === "command" || part === "meta" || part === "super" || part === "win") mod = "cmd";
     else if (part === "control") mod = "ctrl";
     else if (part === "option" || part === "opt") mod = "alt";
     if (!mods.includes(mod)) mods.push(mod);

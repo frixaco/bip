@@ -11,9 +11,13 @@ import { CommandEditor, resolveCommandIcon, type ScriptCommand } from "./Command
 const values = () => profile()?.values;
 
 const activeRecorder = signal<symbol | null>(null);
+const activeCaptureHandler: { current: ((chord: string) => void) | null } = { current: null };
 export const recordingShortcut = computed(() => activeRecorder() !== null);
 export function clearRecording() {
   if (activeRecorder() !== null) activeRecorder.set(null);
+}
+export function deliverCapturedShortcut(chord: string): void {
+  activeCaptureHandler.current?.(chord);
 }
 
 const MODIFIER_ONLY_KEYS = new Set([
@@ -108,6 +112,7 @@ const DISPLAY_KEYS_WIN: Record<string, string> = {
   command: "Win",
   meta: "Win",
   super: "Win",
+  win: "Win",
   ctrl: "Ctrl",
   control: "Ctrl",
   alt: "Alt",
@@ -277,6 +282,31 @@ export function ChordRecorder(p: {
   effect(() => {
     if (!active()) return;
     captureRef?.focus();
+    const handleNativeCapture = (raw: string) => {
+      if (!active()) return;
+      if (raw === "__cancel__") {
+        stop();
+        return;
+      }
+      if (raw === "__clear__") {
+        stop();
+        p.onClear?.();
+        return;
+      }
+      if (raw === "__error__") {
+        const modHint = capabilities().modifierStyle === "mac" ? "⌘, ⌥, or ⌃" : "Ctrl, Alt, or Win";
+        hint.set(`Include a modifier key (${modHint}) or use a function key.`);
+        return;
+      }
+      finishChord(raw);
+    };
+    activeCaptureHandler.current = handleNativeCapture;
+    const captureApi = (Bip as unknown as { hotkeyCapture?: (active: boolean) => void }).hotkeyCapture;
+    try {
+      captureApi?.(true);
+    } catch {
+      // Ignore if backend has no native capture hook.
+    }
     const unbinds: Array<() => void> = [];
     const bindOne = (stroke: string, handler: (e: { keystroke: string }) => void) => {
       try {
@@ -292,6 +322,14 @@ export function ChordRecorder(p: {
       bindOne(stroke, ({ keystroke }) => finishChord(keystroke));
     }
     cleanup(() => {
+      if (activeCaptureHandler.current === handleNativeCapture) {
+        activeCaptureHandler.current = null;
+      }
+      try {
+        captureApi?.(false);
+      } catch {
+        // Ignore cleanup failure.
+      }
       for (const unbind of unbinds) unbind();
     });
   });

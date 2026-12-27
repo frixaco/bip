@@ -32,6 +32,9 @@ pub enum Event {
     Hotkey {
         id: String,
     },
+    HotkeyCaptured {
+        chord: String,
+    },
     Run {
         id: String,
         args: Vec<String>,
@@ -84,6 +87,8 @@ enum Request {
     SettingsGet {},
     #[serde(rename = "hotkeys.conflicts")]
     HotkeysConflicts {},
+    #[serde(rename = "hotkeys.capture")]
+    HotkeysCapture { active: bool },
     #[serde(rename = "login.status")]
     LoginStatus {},
     #[serde(rename = "icon")]
@@ -313,6 +318,7 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
             Request::ThemeGet {} => return Ok(json!(k.theme_overrides())),
             Request::SettingsGet {} => return Ok(k.settings()),
             Request::HotkeysConflicts {} => return Ok(json!(k.hotkey_conflicts())),
+            Request::HotkeysCapture { active } => k.set_hotkey_capture(active),
             Request::LoginStatus {} => return Ok(json!(format!("{:?}", k.login_status()))),
             Request::Icon { id } => return Ok(json!(k.icon(&id))),
             Request::Link { url, decision } => return crate::links::link(k, &url, &decision),

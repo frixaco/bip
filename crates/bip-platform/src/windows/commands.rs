@@ -10,8 +10,8 @@ use crate::{
     commands::{ExecOutput, ExecSpec, Script},
 };
 use std::{
-    collections::VecDeque,
-    fs,
+    collections::{HashSet, VecDeque},
+    env, fs,
     io::{Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -24,10 +24,11 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
         System::{
+            Environment::ExpandEnvironmentStringsW,
             Power::SetSuspendState,
             Registry::{
-                HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, RegCloseKey, RegOpenKeyExW,
-                RegQueryValueExW, RegSetValueExW,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD,
+                RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
             },
             Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation, SHTDN_REASON_MINOR_OTHER},
         },
@@ -143,9 +144,181 @@ fn build_script_command(path: &Path, args: &[String]) -> Result<Command, String>
     Ok(cmd)
 }
 
-fn apply_env(cmd: &mut Command, env_obj: &serde_json::Value) {
+fn read_reg_path(root: HKEY, subkey: &str) -> Option<String> {
+    let subkey_w = wide(subkey);
+    let name_w = wide("Path");
+    let mut hkey = Default::default();
+    if unsafe { RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), Some(0), KEY_READ, &mut hkey) }
+        .is_err()
+    {
+        return None;
+    }
+    let mut size = 0u32;
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            None,
+            None,
+            Some(&mut size),
+        )
+    }
+    .is_ok();
+    if !ok || size < 2 {
+        let _ = unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+    }
+    .is_ok();
+    let _ = unsafe { RegCloseKey(hkey) };
+    if !ok {
+        return None;
+    }
+    let u16s: Vec<u16> = buf[..(size as usize & !1)]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&w| w != 0)
+        .collect();
+    if u16s.is_empty() {
+        return None;
+    }
+    let raw = String::from_utf16_lossy(&u16s);
+    Some(expand_env_strings(&raw))
+}
+
+fn expand_env_strings(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_owned();
+    }
+    let src = wide(input);
+    let needed = unsafe { ExpandEnvironmentStringsW(PCWSTR(src.as_ptr()), None) };
+    if needed == 0 {
+        return input.to_owned();
+    }
+    let mut out = vec![0u16; needed as usize];
+    let written = unsafe { ExpandEnvironmentStringsW(PCWSTR(src.as_ptr()), Some(&mut out)) };
+    if written == 0 {
+        return input.to_owned();
+    }
+    let end = out.iter().position(|&c| c == 0).unwrap_or(out.len());
+    String::from_utf16_lossy(&out[..end])
+}
+
+/// Build an up-to-date Windows `PATH` combining `[env]` overrides, the inherited process `PATH`,
+/// fresh User & Machine `PATH` entries from the Registry (with `%VAR%` expanded), and Bip's `bin\`.
+/// This ensures tools like `codex`, `agy`, `amp`, and `claude` are always found even when Bip was
+/// launched by an installer, Start at Login, or Explorer before a tool was installed.
+fn fresh_windows_path(overrides: &serde_json::Value) -> String {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_path_list = |list: &str| {
+        for raw in list.split(';') {
+            let cleaned = raw.trim().trim_matches('"').trim();
+            if cleaned.is_empty() {
+                continue;
+            }
+            let key = cleaned.trim_end_matches('\\').to_ascii_lowercase();
+            if seen.insert(key) {
+                entries.push(cleaned.to_owned());
+            }
+        }
+    };
+
+    if let Some(map) = overrides.as_object() {
+        for (k, v) in map {
+            if k.eq_ignore_ascii_case("PATH")
+                && let Some(val) = v.as_str()
+            {
+                push_path_list(&expand_env_strings(val));
+            }
+        }
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let bin = dir.join("bin");
+        if bin.is_dir() {
+            push_path_list(&bin.to_string_lossy());
+        }
+    }
+    if let Some(proc_path) = env::var_os("PATH") {
+        push_path_list(&proc_path.to_string_lossy());
+    }
+    if let Some(user_path) = read_reg_path(HKEY_CURRENT_USER, "Environment") {
+        push_path_list(&user_path);
+    }
+    if let Some(machine_path) = read_reg_path(
+        HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    ) {
+        push_path_list(&machine_path);
+    }
+    entries.join(";")
+}
+
+/// Resolve a bare program name (e.g. `"codex"`, `"agy"`) against `search_path`, returning the exact
+/// executable or batch path so `exec_program` never depends on stale inherited `PATH` or `cmd.exe`
+/// `PATH` search quirks.
+fn resolve_windows_program(program: &str, search_path: &str) -> Option<PathBuf> {
+    let direct = Path::new(program);
+    if program.contains('\\') || program.contains('/') {
+        return direct.is_file().then(|| direct.to_path_buf());
+    }
+    let has_ext = direct.extension().is_some();
+    let exts: Vec<String> = env::var("PATHEXT")
+        .ok()
+        .map(|v| {
+            v.split(';')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s.starts_with('.'))
+                .collect()
+        })
+        .filter(|v: &Vec<String>| !v.is_empty())
+        .unwrap_or_else(|| vec![".com".into(), ".exe".into(), ".bat".into(), ".cmd".into()]);
+
+    for dir_str in search_path.split(';') {
+        let dir_str = dir_str.trim().trim_matches('"');
+        if dir_str.is_empty() {
+            continue;
+        }
+        let dir = Path::new(dir_str);
+        if has_ext {
+            let candidate = dir.join(program);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            continue;
+        }
+        for ext in &exts {
+            let candidate = dir.join(format!("{program}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn apply_env(cmd: &mut Command, env_obj: &serde_json::Value, fresh_path: &str) {
+    if !fresh_path.is_empty() {
+        cmd.env("PATH", fresh_path);
+    }
     if let Some(map) = env_obj.as_object() {
         for (k, v) in map {
+            if k.eq_ignore_ascii_case("PATH") {
+                continue;
+            }
             if let Some(val) = v.as_str() {
                 cmd.env(k, val);
             }
@@ -158,8 +331,9 @@ pub(crate) fn run_script(
     script: Script<'_>,
     output: &mut dyn FnMut(&[u8]),
 ) -> Result<String, String> {
+    let fresh_path = fresh_windows_path(script.env);
     let mut cmd = build_script_command(script.path, script.args)?;
-    apply_env(&mut cmd, script.env);
+    apply_env(&mut cmd, script.env, &fresh_path);
     if let Some(cwd) = script.cwd {
         cmd.current_dir(cwd);
     }
@@ -238,9 +412,30 @@ pub(crate) fn run_script(
 
 /// Run an external program for `@bip/api` `bip.exec` (`codex`, `agy`, `amp`, etc.).
 pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
-    let mut cmd = Command::new(spec.program);
-    cmd.args(spec.args)
-        .creation_flags(CREATE_NO_WINDOW)
+    let fresh_path = fresh_windows_path(spec.env);
+    let resolved = resolve_windows_program(spec.program, &fresh_path);
+    let is_batch = resolved.as_deref().is_some_and(|p| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+    });
+
+    let mut cmd = if is_batch {
+        let mut c = Command::new("cmd.exe");
+        c.args(["/D", "/C"])
+            .arg(resolved.as_deref().unwrap())
+            .args(spec.args);
+        c
+    } else if let Some(ref exe_path) = resolved {
+        let mut c = Command::new(exe_path);
+        c.args(spec.args);
+        c
+    } else {
+        let mut c = Command::new(spec.program);
+        c.args(spec.args);
+        c
+    };
+    cmd.creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(if spec.stdin.is_some() {
@@ -248,13 +443,12 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
         } else {
             Stdio::null()
         });
-    apply_env(&mut cmd, spec.env);
+    apply_env(&mut cmd, spec.env, &fresh_path);
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(first_err) => {
-            // On Windows, npm/mise shims are often `.cmd` / `.bat` files which `Command::new("agy")`
-            // may need `cmd.exe /D /C` to resolve if the shim is a `.cmd` script.
+        Err(first_err) if !is_batch => {
+            // Fallback through `cmd.exe /D /C` for shell built-ins or unindexed shims.
             let mut fallback = Command::new("cmd.exe");
             fallback
                 .args(["/D", "/C", spec.program])
@@ -267,10 +461,13 @@ pub(crate) fn exec_program(spec: ExecSpec<'_>) -> Result<ExecOutput, String> {
                 } else {
                     Stdio::null()
                 });
-            apply_env(&mut fallback, spec.env);
+            apply_env(&mut fallback, spec.env, &fresh_path);
             fallback
                 .spawn()
                 .map_err(|_| format!("Could not start {}: {first_err}", spec.program))?
+        }
+        Err(first_err) => {
+            return Err(format!("Could not start {}: {first_err}", spec.program));
         }
     };
 
@@ -844,5 +1041,39 @@ mod tests {
         fs::write(&src, "hello").unwrap();
         file_action("duplicate", &src).unwrap();
         assert_eq!(fs::read_to_string(dir.path().join("note copy.txt")).unwrap(), "hello");
+    }
+
+    #[test]
+    fn fresh_windows_path_and_program_resolver_find_executables_and_cmd_shims() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("tools");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("mytool.exe");
+        let shim = bin.join("myshim.cmd");
+        fs::write(&exe, b"").unwrap();
+        fs::write(&shim, "@echo off\r\necho from-shim\r\n").unwrap();
+
+        let search = bin.to_string_lossy().into_owned();
+        assert_eq!(resolve_windows_program("mytool", &search), Some(exe));
+        assert_eq!(resolve_windows_program("myshim", &search), Some(shim));
+        assert_eq!(resolve_windows_program("missing-tool-xyz", &search), None);
+
+        // Fresh path includes registry entries and deduplicates overrides cleanly.
+        let path = fresh_windows_path(&serde_json::json!({ "PATH": search }));
+        assert!(path.to_ascii_lowercase().contains(&search.to_ascii_lowercase()));
+
+        // Executing a .cmd shim via `[env].PATH` override resolves and runs cleanly.
+        let out = exec_program(ExecSpec {
+            program: "myshim",
+            args: &[],
+            env: &serde_json::json!({ "PATH": search }),
+            stdin: None,
+            until_stdout: None,
+            inherit_permissions: false,
+            timeout: Duration::from_secs(5),
+        })
+        .unwrap();
+        assert_eq!(out.status, 0);
+        assert_eq!(out.stdout.trim(), "from-shim");
     }
 }

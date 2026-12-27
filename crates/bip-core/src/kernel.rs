@@ -866,6 +866,23 @@ impl<P: Platform> Kernel<P> {
     pub fn hotkey_conflicts(&self) -> Vec<HotkeyConflict> {
         self.diagnostics.lock().unwrap().hotkey_conflicts.clone()
     }
+
+    pub fn set_hotkey_capture(&self, active: bool) {
+        if !self.platform.interactive() {
+            return;
+        }
+        if active {
+            let sender = self.sender.clone();
+            self.platform.set_hotkey_capture(
+                true,
+                Some(Box::new(move |chord| {
+                    let _ = sender.try_send(Event::HotkeyCaptured { chord });
+                })),
+            );
+        } else {
+            self.platform.set_hotkey_capture(false, None);
+        }
+    }
 }
 
 /// Return the index of the display (`[x, y, width, height]` in top-left display points)

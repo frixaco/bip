@@ -164,6 +164,14 @@ impl Launcher for Windows {
     ) -> Vec<String> {
         hotkeys::bind(bindings, notify)
     }
+
+    fn set_hotkey_capture(
+        &self,
+        active: bool,
+        on_chord: Option<Box<dyn Fn(String) + Send + Sync + 'static>>,
+    ) {
+        hotkeys::set_capture(active, on_chord);
+    }
 }
 
 impl Pasteboard for Windows {
