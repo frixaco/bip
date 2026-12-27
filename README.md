@@ -137,9 +137,12 @@ Requires Rust, Visual Studio C++ Build Tools + Windows 11 SDK, and Zig (`mise in
 # Run locally with an isolated dev profile (never touches %APPDATA%\bip)
 pwsh -NoProfile -File .\scripts\nsh.ps1 run
 
-# Package a standalone Windows build (out\Bip\Bip.exe, out\Bip\bin\bip.exe, Extensions\)
-pwsh -NoProfile -File .\scripts\package.ps1 -OutDir out
+# Package a standalone Windows build, portable .zip archive, and Inno Setup installer
+# (requires Inno Setup 6: winget install --exact --id JRSoftware.InnoSetup)
+pwsh -NoProfile -File .\scripts\package.ps1 -Installer -Archive -Force -OutDir out
 ```
+
+`scripts/package.ps1 -Installer` produces `out\Bip\`, `out\Bip-<version>-windows-<arch>.zip`, and `out\Bip-<version>-windows-<arch>-setup.exe` (per-user install into `%LOCALAPPDATA%\Programs\Bip` with Start Menu shortcut, `bip://` URL scheme registration, optional `bip` CLI on `PATH`, optional Start at Login, and optional Authenticode signing via `BIP_SIGN_CERT` / `BIP_SIGN_THUMBPRINT`).
 
 ## Platform status
 

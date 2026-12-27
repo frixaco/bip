@@ -1,7 +1,8 @@
+use bip_platform::{Desktop, Native};
 use std::{
     env, fs,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const MANIFEST: &str = include_str!("template/extension.toml");
@@ -48,26 +49,28 @@ fn write(dir: &Path, name: &str, sdk: &Path) -> io::Result<()> {
     file("extension.toml", &render(MANIFEST, name))
 }
 
+fn extension_sdk_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let candidates = [
+        dir.parent().map(|p| p.join("Resources").join("ExtensionSDK")),
+        dir.parent().map(|p| p.join("ExtensionSDK")),
+        Some(dir.join("ExtensionSDK")),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .find(|sdk| sdk.join("index.tsx").is_file())
+}
+
 pub fn create(name: &str) -> Result<(), String> {
     if !bip_core::extensions::valid_key(name) {
         return Err("Use 1–64 lowercase letters, digits, - or _.".into());
     }
-    let sdk = env::current_exe()
-        .map_err(|e| e.to_string())?
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("No app bundle")?
-        .join("Resources/ExtensionSDK");
-    if !sdk.join("index.tsx").is_file() {
-        return Err(
-            "Run ext new with the packaged app's Contents/Helpers/bip for editor types".into(),
-        );
-    }
-    let root = env::var_os("BIP_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(Into::into)
-        .or_else(|| env::home_dir().map(|p| p.join(".config/bip")))
-        .ok_or("No configuration folder")?;
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let sdk = extension_sdk_dir(&exe).ok_or(
+        "Run ext new with the packaged app's bip CLI (Contents/Helpers/bip on macOS or bin\\bip.exe on Windows) for editor types",
+    )?;
+    let root = Native.config_dir()?;
     write(&root.join("extensions").join(name), name, &sdk).map_err(|e| e.to_string())
 }
 
@@ -86,5 +89,22 @@ mod tests {
         fs::write(dir.join("Card.tsx"), "edited").unwrap();
         assert!(write(&dir, "my-count", temp.path()).is_err());
         assert_eq!(fs::read_to_string(dir.join("Card.tsx")).unwrap(), "edited");
+    }
+
+    #[test]
+    fn extension_sdk_dir_supports_macos_and_windows_package_layouts() {
+        let mac = tempfile::tempdir().unwrap();
+        let mac_sdk = mac.path().join("Contents/Resources/ExtensionSDK");
+        fs::create_dir_all(&mac_sdk).unwrap();
+        fs::write(mac_sdk.join("index.tsx"), "// sdk").unwrap();
+        let mac_cli = mac.path().join("Contents/Helpers/bip");
+        assert_eq!(extension_sdk_dir(&mac_cli), Some(mac_sdk));
+
+        let win = tempfile::tempdir().unwrap();
+        let win_sdk = win.path().join("ExtensionSDK");
+        fs::create_dir_all(&win_sdk).unwrap();
+        fs::write(win_sdk.join("index.tsx"), "// sdk").unwrap();
+        let win_cli = win.path().join("bin/bip.exe");
+        assert_eq!(extension_sdk_dir(&win_cli), Some(win_sdk));
     }
 }

@@ -2,25 +2,83 @@
 <#
 .SYNOPSIS
     Package Bip for Windows: builds the NSH Windows bundle, compiles release bip.exe CLI,
-    adds bundled Extensions/ and ExtensionSDK/, and verifies the output directory.
+    adds bundled Extensions/, ExtensionSDK/, and LICENSE, optionally signs binaries,
+    and optionally produces a portable .zip archive and/or Inno Setup installer (.exe).
 .EXAMPLE
-    pwsh -NoProfile -File .\scripts\package.ps1
-    pwsh -NoProfile -File .\scripts\package.ps1 -Archive out
+    pwsh -NoProfile -File .\scripts\package.ps1 -Force
+    pwsh -NoProfile -File .\scripts\package.ps1 -Installer -Archive -Force -OutDir out
 #>
 param(
     [switch]$Archive,
+    [switch]$Installer,
+    [switch]$Force,
     [string]$OutDir = "out"
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+function Find-Iscc {
+    $candidates = @()
+    if ($env:ISCC) { $candidates += $env:ISCC }
+    $cmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    $candidates += @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+        "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+        "C:\Program Files\Inno Setup 6\ISCC.exe"
+    )
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path $candidate)) {
+            return $candidate
+        }
+    }
+    throw "Inno Setup 6 (ISCC.exe) not found. Install it with: winget install --exact --id JRSoftware.InnoSetup"
+}
+
+function Find-SignTool {
+    $cmd = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $kits = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending |
+        Select-Object -First 1
+    if ($kits) { return $kits.FullName }
+    throw "signtool.exe not found in PATH or Windows 10/11 SDK."
+}
+
+function Invoke-CodeSign {
+    param([string]$FilePath)
+
+    if (-not $env:BIP_SIGN_CERT -and -not $env:BIP_SIGN_THUMBPRINT) {
+        return
+    }
+    $signtool = Find-SignTool
+    $timestamp = if ($env:BIP_SIGN_TIMESTAMP) { $env:BIP_SIGN_TIMESTAMP } else { "http://timestamp.digicert.com" }
+    $signArgs = @("sign", "/fd", "SHA256", "/tr", $timestamp, "/td", "SHA256")
+    if ($env:BIP_SIGN_CERT) {
+        $signArgs += @("/f", $env:BIP_SIGN_CERT)
+        if ($env:BIP_SIGN_PASSWORD) {
+            $signArgs += @("/p", $env:BIP_SIGN_PASSWORD)
+        }
+    } elseif ($env:BIP_SIGN_THUMBPRINT) {
+        $signArgs += @("/sha1", $env:BIP_SIGN_THUMBPRINT)
+    }
+    $signArgs += $FilePath
+    Write-Host "Signing $FilePath..."
+    & $signtool @signArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "signtool failed for $FilePath with exit code $LASTEXITCODE"
+    }
+}
+
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $RepoRoot
 try {
     $Meta = Get-Content -Raw (Join-Path $RepoRoot "nsh.json") | ConvertFrom-Json
     $Name = [string]$Meta.name
+    $AppId = [string]$Meta.id
     $Version = [string]$Meta.version
+    $Build = if ($Meta.PSObject.Properties.Name -contains "build" -and $Meta.build) { [string]$Meta.build } else { "1" }
     $Arch = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
         "X64"   { "x86_64" }
         "Arm64" { "arm64" }
@@ -31,12 +89,23 @@ try {
     $DestApp = Join-Path $OutPath $Name
     $ArchiveName = "$Name-$Version-windows-$Arch.zip"
     $DestArchive = Join-Path $OutPath $ArchiveName
+    $InstallerBase = "$Name-$Version-windows-$Arch-setup"
+    $DestInstaller = Join-Path $OutPath "$InstallerBase.exe"
 
-    if (Test-Path $DestApp) {
-        throw "Choose an output directory without an existing $Name directory ($DestApp)"
-    }
-    if ($Archive -and (Test-Path $DestArchive)) {
-        throw "Choose an output directory without an existing $ArchiveName ($DestArchive)"
+    $IsccExe = if ($Installer) { Find-Iscc } else { $null }
+
+    foreach ($existing in @(
+        @{ Path = $DestApp; Active = $true; Label = "$Name directory" },
+        @{ Path = $DestArchive; Active = [bool]$Archive; Label = $ArchiveName },
+        @{ Path = $DestInstaller; Active = [bool]$Installer; Label = "$InstallerBase.exe" }
+    )) {
+        if ($existing.Active -and (Test-Path $existing.Path)) {
+            if ($Force) {
+                Remove-Item -Recurse -Force $existing.Path
+            } else {
+                throw "Choose an output directory without an existing $($existing.Label) ($($existing.Path)), or pass -Force"
+            }
+        }
     }
 
     New-Item -ItemType Directory -Force -Path $OutPath | Out-Null
@@ -44,7 +113,12 @@ try {
     New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
     try {
-        Write-Host "Packaging NSH Windows app ($Name $Version)..."
+        # NSH only hashes ext/bip-native; clear its host build stamps so Cargo always links
+        # fresh crates/bip-core, crates/bip-platform, and crates/bip-calc changes (incremental).
+        Get-ChildItem -Path (Join-Path $RepoRoot ".nsh\rust\.built") -Filter "*windows-host*" -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+
+        Write-Host "Packaging NSH Windows app ($Name $Version build $Build, $Arch)..."
         & pwsh -NoProfile -File (Join-Path $RepoRoot "scripts\nsh.ps1") package --target windows -o $Stage
         if ($LASTEXITCODE -ne 0) {
             throw "nsh package --target windows failed with exit code $LASTEXITCODE"
@@ -73,6 +147,12 @@ try {
         New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
         Copy-Item -Path $CliExe -Destination (Join-Path $BinDir "bip.exe") -Force
 
+        # Bundle LICENSE alongside binaries.
+        $LicensePath = Join-Path $RepoRoot "LICENSE"
+        if (Test-Path $LicensePath) {
+            Copy-Item -Path $LicensePath -Destination (Join-Path $AppDir "LICENSE") -Force
+        }
+
         # Bundle Extension SDK (matching macOS Contents/Resources/ExtensionSDK).
         $SdkDir = Join-Path $AppDir "ExtensionSDK"
         New-Item -ItemType Directory -Force -Path (Join-Path $SdkDir "types") | Out-Null
@@ -96,10 +176,16 @@ try {
                 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         }
 
+        # Optional Authenticode signing of packaged binaries.
+        Invoke-CodeSign (Join-Path $AppDir "$Name.exe")
+        Invoke-CodeSign (Join-Path $AppDir "bin\bip.exe")
+
         # Verify final layout before moving to output directory.
+        $IconPath = Join-Path $AppDir "nsh\icon.ico"
         foreach ($Required in @(
             (Join-Path $AppDir "$Name.exe"),
             (Join-Path $AppDir "bin\bip.exe"),
+            $IconPath,
             (Join-Path $AppDir "Extensions\ai-usage\extension.toml"),
             (Join-Path $AppDir "Extensions\amp\extension.toml"),
             (Join-Path $AppDir "ExtensionSDK\index.tsx")
@@ -110,11 +196,41 @@ try {
         }
 
         Move-Item -Path $AppDir -Destination $DestApp
+        Write-Host "Packaged Windows app: $DestApp"
+
         if ($Archive) {
             Compress-Archive -Path $DestApp -DestinationPath $DestArchive -Force
             Write-Host "Created Windows package archive: $DestArchive"
         }
-        Write-Host "Packaged Windows app: $DestApp"
+
+        if ($Installer) {
+            $IssPath = Join-Path $RepoRoot "packaging\windows\bip.iss"
+            if (-not (Test-Path $IssPath)) {
+                throw "Missing Inno Setup script at $IssPath"
+            }
+            $DestIconPath = Join-Path $DestApp "nsh\icon.ico"
+            Write-Host "Building Windows installer with Inno Setup ($IsccExe)..."
+            & $IsccExe `
+                "/DAppName=$Name" `
+                "/DAppId=$AppId" `
+                "/DAppVersion=$Version" `
+                "/DAppBuild=$Build" `
+                "/DAppArch=$Arch" `
+                "/DSourceDir=$DestApp" `
+                "/DOutputDir=$OutPath" `
+                "/DOutputBaseFilename=$InstallerBase" `
+                "/DIconFile=$DestIconPath" `
+                "/DLicenseFile=$LicensePath" `
+                $IssPath
+            if ($LASTEXITCODE -ne 0) {
+                throw "ISCC.exe failed with exit code $LASTEXITCODE"
+            }
+            if (-not (Test-Path $DestInstaller)) {
+                throw "Expected Windows installer at $DestInstaller"
+            }
+            Invoke-CodeSign $DestInstaller
+            Write-Host "Created Windows installer: $DestInstaller"
+        }
     } finally {
         if (Test-Path $Stage) {
             Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
