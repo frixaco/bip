@@ -140,7 +140,7 @@ export function Settings() {
   return (
     <View class="flex-1 bg-background">
       <View class="flex-1 flex-row" desktop={{ windowDrag: true }}>
-        <View testID="settings-sidebar" class="w-[216px] bg-sidebar border-r border-sidebar-border px-3 py-4 gap-2.5">
+        <View testID="settings-sidebar" role="navigation" accessibilityLabel="Settings navigation" class="w-[216px] bg-sidebar border-r border-sidebar-border px-3 py-4 gap-2.5">
           <View class="h-8 px-2.5 rounded-[8px] bg-input border border-divider flex-row items-center gap-2" desktop={{ windowDrag: false }}>
             <Icon name="search" size={13} tone="muted" />
             <Input
@@ -182,7 +182,7 @@ export function Settings() {
               }}
             </Each>
             <If when={visibleSections().length === 0}>
-              <View testID="settings-search-empty" class="px-2.5 py-2">
+              <View testID="settings-search-empty" role="status" accessibilityLabel="No matching settings" class="px-2.5 py-2">
                 <Text class="text-[12px] text-muted-foreground">No matching settings</Text>
               </View>
             </If>

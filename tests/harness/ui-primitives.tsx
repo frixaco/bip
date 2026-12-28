@@ -19,7 +19,7 @@ import {
   Toggle,
   VolumeSlider,
   type LensId,
-} from "../src/ui";
+} from "../../src/ui";
 
 mount(() => {
   const lens = signal<LensId>("all");
@@ -50,27 +50,27 @@ mount(() => {
     <Window id="main" title="UI Primitives">
       <View class="flex-1 bg-background p-4 gap-3">
         <LensStrip active={lens()} select={lens.set} />
-        <Text testID="active-lens">{`Active lens: ${lens()}`}</Text>
+        <Text>{`Active lens: ${lens()}`}</Text>
 
         <View class="flex-row items-center gap-3">
-          <Icon name="search" size={16} tone="foreground" testID="icon-search" />
-          <Icon name="coffee" size={16} tone="primary" testID="icon-coffee" />
-          <Icon name="trash" size={16} tone="destructive" testID="icon-trash" />
-          <Ring percent={72} size={36} strokeWidth={3} tone="primary" label="72%" testID="ring-quota" />
-          <Ring percent={12} size={32} strokeWidth={3} tone="destructive" testID="ring-low" />
-          <Ring percent={0} size={24} strokeWidth={2} tone="secondary" label="0%" testID="ring-zero" />
-          <Ring percent={150} size={24} strokeWidth={2} tone="foreground" testID="ring-over" />
-          <Ring percent={-25} size={24} strokeWidth={2} tone="primary" testID="ring-negative" />
-          <Ring percent={Number.NaN} size={6} strokeWidth={4} tone="muted" testID="ring-tiny-nan" />
-          <Ring percent={50} size={0} strokeWidth={3} tone="primary" testID="ring-empty-size" />
-          <Chip id="chip-tag" label="Boost" icon="volume-boost" tone="primary" />
+          <Icon name="search" size={16} tone="foreground" accessibilityLabel="Search icon demo" />
+          <Icon name="coffee" size={16} tone="primary" accessibilityLabel="Coffee icon demo" />
+          <Icon name="trash" size={16} tone="destructive" accessibilityLabel="Trash icon demo" />
+          <Ring percent={72} size={36} strokeWidth={3} tone="primary" label="72%" accessibilityLabel="Quota ring" />
+          <Ring percent={12} size={32} strokeWidth={3} tone="destructive" />
+          <Ring percent={0} size={24} strokeWidth={2} tone="secondary" label="0%" />
+          <Ring percent={150} size={24} strokeWidth={2} tone="foreground" />
+          <Ring percent={-25} size={24} strokeWidth={2} tone="primary" />
+          <Ring percent={Number.NaN} size={6} strokeWidth={4} tone="muted" />
+          <Ring percent={50} size={0} strokeWidth={3} tone="primary" />
+          <Chip label="Boost" icon="volume-boost" tone="primary" />
           <IconButton id="icon-btn-refresh" icon="refresh" label="Refresh" press={() => lastAction.set("refreshed")} />
         </View>
 
         <Option title="Resume search" note="Restores recent query" configPath="~/.config/bip/config.toml">
           <Toggle id="toggle-demo" label="Enable feature" checked={enabled()} set={enabled.set} />
         </Option>
-        <Text testID="toggle-state">{`Toggle: ${enabled() ? "on" : "off"}`}</Text>
+        <Text>{`Toggle: ${enabled() ? "on" : "off"}`}</Text>
 
         <View class="flex-row items-center gap-3">
           <Dropdown
@@ -84,7 +84,7 @@ mount(() => {
               { value: "studio", label: "Studio Display" },
             ]}
           />
-          <Text testID="dropdown-value">{`Output: ${output()}`}</Text>
+          <Text>{`Output: ${output()}`}</Text>
           <Choices id="seg" options={{ a: "Alpha", b: "Beta" }} value={choice()} set={choice.set} />
         </View>
 
@@ -101,13 +101,12 @@ mount(() => {
           <Control id="open-actions" label="Open Actions" press={() => showActions.set(true)} />
           <Control id="open-empty-actions" label="Empty Actions" press={() => showEmptyActions.set(true)} />
           <Control id="open-dialog" label="Open Dialog" press={() => showDialog.set(true)} />
-          <HudPill id="hud-demo" icon="check" message="Copied" />
-          <Text testID="last-action">{`Last: ${lastAction()}`}</Text>
+          <HudPill icon="check" message="Copied" />
+          <Text>{`Last: ${lastAction()}`}</Text>
         </View>
 
         <If when={toastVisible()}>
           <Toast
-            id="toast-demo"
             icon="info"
             message="Config reloaded"
             actionLabel="Undo"
@@ -119,8 +118,8 @@ mount(() => {
         <View class="flex-1" />
 
         <View class="flex-row items-center justify-end gap-2">
-          <Text testID="help-events">{`Help events: ${helpEvents()}`}</Text>
-          <HelpButton id="help-btn" onOpenChange={() => helpEvents.set(helpEvents() + 1)} />
+          <Text>{`Help events: ${helpEvents()}`}</Text>
+          <HelpButton onOpenChange={() => helpEvents.set(helpEvents() + 1)} />
         </View>
 
         <If when={showActions()}>
@@ -143,7 +142,6 @@ mount(() => {
         </If>
 
         <DialogBox
-          id="confirm-dialog"
           open={showDialog()}
           title="Run Script?"
           description="This action runs an external command."

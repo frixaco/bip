@@ -240,7 +240,7 @@ export function Search(p: {
     opening = undefined;
     untracked(() => {
       const first = rows()[0];
-      if (first && !isCalcHero()) field?.highlight(first.id);
+      if (first) field?.highlight(first.id);
       field?.focus();
     });
   });
@@ -277,10 +277,6 @@ export function Search(p: {
       if (p.query) change("");
       else p.back();
     }, { when: "notEditing" });
-  });
-  effect(() => {
-    if (!modalClosed() || !isCalcHero()) return;
-    keymap.bind("enter", () => run(selected()), { when: "always", overFocused: true });
   });
   effect(() => {
     if (!canCycleLens()) return;
@@ -353,13 +349,13 @@ export function Search(p: {
         itemClass={widget() ? unfocusedRow : !p.query ? compactRow : resultRow}
         searchPrefix={
           browse() ? (
-            <Icon testID="files-search-icon" name="folder" size={16} tone="muted" />
+            <Icon testID="files-search-icon" accessibilityLabel="Files search icon" name="folder" size={16} tone="muted" />
           ) : p.page ? (
             <View desktop={{ windowDrag: false }}>
               <BackButton id="back" back={p.back} />
             </View>
           ) : (
-            <Icon testID="all-search-icon" name="search" size={16} tone="muted" />
+            <Icon testID="all-search-icon" accessibilityLabel="Search icon" name="search" size={16} tone="muted" />
           )
         }
         searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
@@ -395,7 +391,7 @@ export function Search(p: {
           ? { display: "none" }
           : { marginTop: lensHeight() + updateBannerHeight() + cardHeight(), marginRight: browse() && rows().length ? PREVIEW_WIDTH : 0 }}
         loading={!profile() || (!matches().length && loading())}
-        items={isCalcHero() ? [] : rows().map(r => ({
+        items={rows().map(r => ({
           id: r.id,
           label: r.label,
           group: r.group,
@@ -502,7 +498,7 @@ export function Search(p: {
               </View>
             </Button>
             <If when={answer().id === "calc" && recentList().length > 0}>
-              <View testID="calc-recent" class={panel() ? "gap-1 mr-[264px]" : "gap-1"}>
+              <View testID="calc-recent" role="region" accessibilityLabel="Recent calculations" class={panel() ? "gap-1 mr-[264px]" : "gap-1"}>
                 <Text class={sectionHeader}>Recent</Text>
                 <Each of={recentList().slice(0, 5)} key={item => item.id}>
                   {item => {

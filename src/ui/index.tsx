@@ -261,6 +261,7 @@ export function ActionPanel(p: {
                   size={14}
                   tone={danger ? "destructive" : "secondary"}
                   testID={`action-icon-${entry.id}`}
+                  accessibilityLabel={`${entry.label} icon`}
                 />
               </If>
               <Text

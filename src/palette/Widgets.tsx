@@ -263,6 +263,8 @@ export function Widgets(p: {
           <Each of={row()}>{card => {
             const isAwakeActive = () => card().id === powerId && power().active;
             return <View style={{ flex: card().span }} testID={`widget-${card().id}`}
+              role="region"
+              accessibilityLabel={card().id === powerId ? "Keep Awake widget" : card().id === playerId ? "Now Playing widget" : `${card().id} widget`}
               accessibilityState={{ selected: p.selected === card().index }}
               class={`min-w-0 overflow-hidden ${cardSurface} ${isAwakeActive() ? "border-primary-border" : ""} selected:bg-accent selected:border-primary`}>
               <If when={card().id === powerId}>

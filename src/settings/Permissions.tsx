@@ -167,6 +167,7 @@ export function Permissions() {
           <Control
             id="permissions-ax-open"
             label="Open Settings"
+            subject="Accessibility"
             press={() => void requestAccessibility()}
           />
         </View>
@@ -197,6 +198,7 @@ export function Permissions() {
           <Control
             id="permissions-screen-open"
             label="Open Settings"
+            subject="Screen Recording"
             press={() => void Bip.provider("screen-recording").catch(fail)}
           />
         </Option>
@@ -217,6 +219,7 @@ export function Permissions() {
           <Control
             id="permissions-audio-open"
             label="Open Settings"
+            subject="System Audio"
             press={() => void Bip.provider("audio").catch(fail)}
           />
         </Option>

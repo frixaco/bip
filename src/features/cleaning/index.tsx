@@ -191,8 +191,8 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
                 when={visible()}
                 else={
                   <>
-                    <View testID={`cleaning-overlay-${screen().id}`} class="items-center gap-4">
-                      <Icon name="keyboard" size={28} tone="primary" testID={`cleaning-icon-${screen().id}`} />
+                    <View testID={`cleaning-overlay-${screen().id}`} role="region" accessibilityLabel="Cleaning overlay" class="items-center gap-4">
+                      <Icon name="keyboard" size={28} tone="primary" testID={`cleaning-icon-${screen().id}`} accessibilityLabel="Keyboard locked icon" />
                       <Text role="header" class="text-[20px] font-medium text-on-blackout">
                         {stopping() ? "Unlocking…" : "Keyboard Locked"}
                       </Text>
@@ -224,6 +224,8 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
               >
                 <View
                   testID={`cleaning-compact-${screen().id}`}
+                  role="region"
+                  accessibilityLabel="Cleaning compact bar"
                   class="rounded-[16px] bg-blackout border border-on-blackout/20 px-4 py-3 gap-2.5"
                 >
                   <View class="flex-row items-center justify-between gap-4">
@@ -238,7 +240,7 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
                     </Button>
                   </View>
                   <View class="flex-row items-center gap-3">
-                    <Icon name="keyboard" size={16} tone="primary" testID={`cleaning-icon-${screen().id}`} />
+                    <Icon name="keyboard" size={16} tone="primary" testID={`cleaning-icon-${screen().id}`} accessibilityLabel="Keyboard locked icon" />
                     <ProgressDots id={screen().id} count={count()} compact />
                     <Text class="text-[11px] text-on-blackout/55">Esc × 5</Text>
                     <Button

@@ -100,9 +100,9 @@ export function formatTime(unixSeconds: number): string {
   return `${hh}:${mm}`;
 }
 
-export function formatCopied(unixSeconds: number): string {
+export function formatCopied(unixSeconds: number, nowMs = Date.now()): string {
   const date = new Date(unixSeconds * 1000);
-  const now = new Date();
+  const now = new Date(nowMs);
   const sameDay = (a: Date, b: Date) =>
     a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   const time = formatTime(unixSeconds);
@@ -113,8 +113,8 @@ export function formatCopied(unixSeconds: number): string {
   return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
 }
 
-export function relativeAge(unixSeconds: number): string {
-  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSeconds);
+export function relativeAge(unixSeconds: number, nowMs = Date.now()): string {
+  const diff = Math.max(0, Math.floor(nowMs / 1000) - unixSeconds);
   if (diff < 60) return "now";
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
@@ -122,10 +122,10 @@ export function relativeAge(unixSeconds: number): string {
   return new Date(unixSeconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-export function entryGroup(entry: Entry): string {
+export function entryGroup(entry: Entry, nowMs = Date.now()): string {
   if (entry.pinned) return "Pinned";
   const date = new Date(entry.copied_at * 1000);
-  const now = new Date();
+  const now = new Date(nowMs);
   if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
     return "Today";
   }

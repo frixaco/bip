@@ -106,7 +106,7 @@ function HudBar(p: { hud: ParsedHud }) {
       accessibilityLabel={p.hud.label}
       class="flex-1 flex-row items-center justify-center gap-1.5 px-3.5"
     >
-      <Icon name={p.hud.icon} size={14} tone="primary" testID="island-hud-icon-check" />
+      <Icon name={p.hud.icon} size={14} tone="primary" testID="island-hud-icon-check" accessibilityLabel="Notice checkmark" />
       <Text class="text-[12px] font-medium text-on-blackout line-clamp-1">{p.hud.title}</Text>
       <If when={p.hud.detail}>
         {text => <Text class="text-[12px] text-on-blackout/65 tabular-nums line-clamp-1">{text()}</Text>}

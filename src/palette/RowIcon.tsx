@@ -30,6 +30,7 @@ export function RowIcon(p: { id: string; kind: string; group: string; icon?: str
       <If when={p.group === "Files"}>
         <Icon
           testID={`file-icon-${p.id}`}
+          accessibilityLabel={p.kind === "Folder" ? "Folder icon" : "File icon"}
           name={p.kind === "Folder" ? "folder" : "file"}
           size={15}
           tone="secondary"
@@ -39,18 +40,19 @@ export function RowIcon(p: { id: string; kind: string; group: string; icon?: str
         {spec => {
           const value = spec();
           if (value.kind === "emoji") {
-            return <Text testID={`script-icon-emoji-${p.id}`} class="w-5 text-center text-[15px]">{value.text}</Text>;
+            return <Text testID={`script-icon-emoji-${p.id}`} accessibilityLabel={`Emoji icon ${value.text}`} class="w-5 text-center text-[15px]">{value.text}</Text>;
           }
           if (value.kind === "image") {
             const resolvedSrc = () => value.src.startsWith("data:") ? value.src : (image.state() === "ready" ? image() : null);
             return (
               <If
                 when={!failedImage() ? resolvedSrc() : null}
-                else={<Icon testID={`script-icon-fallback-${p.id}`} name="terminal" size={15} tone="secondary" />}
+                else={<Icon testID={`script-icon-fallback-${p.id}`} accessibilityLabel="Fallback script icon" name="terminal" size={15} tone="secondary" />}
               >
                 {src => (
                   <Image
                     testID={`script-icon-image-${p.id}`}
+                    accessibilityLabel={`Script image ${p.id}`}
                     src={src()}
                     class="size-5 rounded-[4px]"
                     style={{ objectFit: "contain" }}
@@ -60,7 +62,7 @@ export function RowIcon(p: { id: string; kind: string; group: string; icon?: str
               </If>
             );
           }
-          return <Icon testID={`script-icon-name-${p.id}`} name={value.name} size={15} tone="secondary" />;
+          return <Icon testID={`script-icon-name-${p.id}`} accessibilityLabel={`Script icon ${value.name}`} name={value.name} size={15} tone="secondary" />;
         }}
       </If>
     </>
@@ -85,6 +87,8 @@ export function FilePreview(p: { row: ResultRow; query: string; hidden: boolean;
   return (
     <View
       testID="file-preview"
+      role="region"
+      accessibilityLabel="File preview"
       style={{ top: p.top, width: PREVIEW_WIDTH }}
       class="absolute right-0 bottom-0 p-3.5 pb-12 border-l border-divider gap-2.5"
     >

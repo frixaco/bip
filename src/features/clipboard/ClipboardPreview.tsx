@@ -24,7 +24,7 @@ export function ClipboardPreview(p: {
   }
 
   return (
-    <View testID="history-preview" class="flex-1 p-3.5 gap-3">
+    <View testID="history-preview" role="region" accessibilityLabel="Clipboard preview" class="flex-1 p-3.5 gap-3">
       <If when={p.entry.missing}>
         <View class="flex-row items-center gap-2 px-3 py-2 rounded-[10px] bg-secondary border border-destructive">
           <Icon name="alert" size={14} tone="destructive" />
@@ -42,6 +42,7 @@ export function ClipboardPreview(p: {
                 {color => (
                   <View
                     testID="history-color-swatch"
+                    accessibilityLabel={`Color swatch ${color()}`}
                     class="h-16 mb-3 rounded-[10px] border border-border"
                     style={{ backgroundColor: color() }}
                   />
@@ -72,7 +73,7 @@ export function ClipboardPreview(p: {
         </If>
       </View>
 
-      <View testID="history-meta" class="gap-0">
+      <View testID="history-meta" role="region" accessibilityLabel="Clipboard metadata" class="gap-0">
         <View class="flex-row items-center justify-between py-1.5 border-b border-divider">
           <Text class="text-[12px] text-muted-foreground">Source</Text>
           <Text testID="history-meta-source" class="text-[12px] text-foreground line-clamp-1">{sourceMeta(p.entry)}</Text>

@@ -107,7 +107,7 @@ function ServersTile(p: {
 }) {
   const count = () => p.servers()?.length ?? 0;
   return (
-    <View testID="island-tile-servers" class={`flex-1 min-w-0 h-[164px] overflow-hidden ${tileSurface}`}>
+    <View testID="island-tile-servers" role="region" accessibilityLabel="Servers tile" class={`flex-1 min-w-0 h-[164px] overflow-hidden ${tileSurface}`}>
       <View class="flex-1 p-3.5 gap-2">
       <View class="flex-row items-center justify-between gap-2">
         <Text class={tileHeading}>Servers</Text>
@@ -263,6 +263,8 @@ function ShelfTile(p: {
   return (
     <View
       testID="island-tile-shelf"
+      role="region"
+      accessibilityLabel="File shelf tile"
       class={`flex-1 min-w-0 w-full rounded-[16px] border px-3.5 py-2.5 gap-2 ${
         p.dragOver ? "bg-primary-soft border-primary" : "bg-island-tile border-island-border"
       }`}
@@ -479,22 +481,24 @@ export function Expanded(p: {
     const size = extSizes().get(id) ?? "half";
     if (size === "full") {
       return (
-        <View testID={`island-tile-${id}`} class={`flex-1 min-w-0 w-full min-h-[76px] overflow-hidden ${tileSurface}`}>
+        <View testID={`island-tile-${id}`} role="region" accessibilityLabel={`${id} tile`} class={`flex-1 min-w-0 w-full min-h-[76px] overflow-hidden ${tileSurface}`}>
           <ExtensionSurface command={`island:${id}`} class="flex-1" />
         </View>
       );
     }
     return (
-      <View testID={`island-tile-${id}`} class={`flex-1 min-w-0 h-[164px] overflow-hidden ${tileSurface}`}>
+      <View testID={`island-tile-${id}`} role="region" accessibilityLabel={`${id} tile`} class={`flex-1 min-w-0 h-[164px] overflow-hidden ${tileSurface}`}>
         <ExtensionSurface command={`island:${id}`} class="flex-1" />
       </View>
     );
   }
 
   return (
-    <View testID="island-content" accessibilityLabel="Dynamic Island" class="px-4 pb-4 gap-3">
+    <View testID="island-content" role="region" accessibilityLabel="Dynamic Island expanded" class="px-4 pb-4 gap-3">
       <View
         testID="island-top-bar"
+        role="region"
+        accessibilityLabel="Dynamic Island top bar"
         class="flex-row items-center justify-between gap-2"
         style={{ height: Math.max(32, p.topBarHeight ?? 32) }}
       >

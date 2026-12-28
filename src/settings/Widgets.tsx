@@ -244,6 +244,8 @@ export function Cards() {
     >
       <View
         testID="widgets-stage"
+        role="region"
+        accessibilityLabel="Widgets layout stage"
         class={`relative ${hidden() ? "opacity-45" : ""}`}
       >
         <View

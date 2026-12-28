@@ -269,14 +269,14 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
   );
 
   return (
-    <View class="flex-1" testID="mixer">
+    <View class="flex-1" testID="mixer" role="region" accessibilityLabel="Volume Mixer">
       <View testID="mixer-bar" class={searchBar} desktop={{ windowDrag: true }}>
         <If when={!p.selectLens}>
           <View desktop={{ windowDrag: false }}>
             <BackButton id="mixer-back" back={p.back} />
           </View>
         </If>
-        <Icon testID="mixer-header-icon" name="volume" size={16} tone="muted" />
+        <Icon testID="mixer-header-icon" accessibilityLabel="Volume Mixer icon" name="volume" size={16} tone="muted" />
         <Text testID="mixer-header-title" role="header" class="flex-1 text-[16px] font-medium text-foreground">Volume Mixer</Text>
         <View desktop={{ windowDrag: false }}>
           <Dropdown
@@ -324,7 +324,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
       >
         {state => (
           <View class="flex-1 px-4 pt-3 pb-2 gap-3">
-            <View testID="mixer-master" class={`${cardSurface} px-3.5 py-2.5 flex-row items-center`}>
+            <View testID="mixer-master" role="region" accessibilityLabel="Master volume" class={`${cardSurface} px-3.5 py-2.5 flex-row items-center`}>
               <LevelRow
                 master
                 id={selected() ?? "none"}
@@ -347,10 +347,11 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
                 <View class="flex-1 flex-row items-center gap-2.5">
                   <View class="flex-1 flex-row items-center">
                     <View class="flex-1" />
-                    <Text testID="mixer-scale-100" class="text-[10px] font-medium text-muted-foreground tabular-nums">100%</Text>
+                    <Text testID="mixer-scale-100" accessibilityLabel="100% scale mark" class="text-[10px] font-medium text-muted-foreground tabular-nums">100%</Text>
                     <View class="flex-1 items-end">
                       <Text
                         testID="mixer-scale-200"
+                        accessibilityLabel="200% scale mark"
                         class={`text-[10px] font-medium tabular-nums ${state().apps.some(app => !app.excluded && app.can_mix) ? "text-primary" : "text-muted-foreground"}`}
                       >
                         {`${capabilities().audioMaxVolume}%`}
@@ -396,7 +397,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
                 const isOptIn = () => !!app().excluded && !!app().optInAvailable;
                 const isHardExcluded = () => !!app().excluded && !app().optInAvailable;
                 return (
-                  <View testID={`mixer-row-${app().id}`} class={`${cardSurface} px-3.5 py-2.5 gap-1`}>
+                  <View testID={`mixer-row-${app().id}`} role="region" accessibilityLabel={`${app().name} volume`} class={`${cardSurface} px-3.5 py-2.5 gap-1`}>
                     <If
                       when={isOptIn()}
                       else={

@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Enforce Bip's testing harness rules (pyramid tiers, determinism, isolation, behavioral selectors).
+
+Every violation prints an actionable message pointing directly to the replacement so
+humans and agents can fix the issue without guessing.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TESTS_DIR = REPO_ROOT / "tests"
+
+VALID_TEST_SUFFIXES = (".unit.test.ts", ".component.test.tsx", ".feature.test.tsx")
+
+# Strip comments & line-by-line tracking so comments explaining rules do not false-positive.
+COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
+
+
+def strip_comments_preserving_lines(src: str) -> str:
+    def repl(match: re.Match[str]) -> str:
+        return "\n" * match.group(0).count("\n")
+    return COMMENT_RE.sub(repl, src)
+
+
+def check_file(path: Path) -> list[str]:
+    rel = path.relative_to(REPO_ROOT).as_posix()
+    name = path.name
+    errors: list[str] = []
+
+    if name.endswith(".unit.test.ts"):
+        tier = "unit"
+    elif name.endswith(".component.test.tsx"):
+        tier = "component"
+    elif name.endswith(".feature.test.tsx"):
+        tier = "feature"
+    else:
+        errors.append(
+            f"{rel}:1: invalid test file name. Declare its pyramid tier in the file name: "
+            f"`*.unit.test.ts` (pure logic), `*.component.test.tsx` (isolated component harness), "
+            f"or `*.feature.test.tsx` (full-app flow). Put shared harnesses under `tests/harness/`."
+        )
+        return errors
+
+    raw = path.read_text(encoding="utf-8")
+    code = strip_comments_preserving_lines(raw)
+    lines = code.splitlines()
+
+    def report(line_no: int, rule: str, fix: str) -> None:
+        errors.append(f"{rel}:{line_no}: [{tier}] {rule} -> {fix}")
+
+    # Universal rules across every pyramid tier.
+    for idx, line in enumerate(lines, start=1):
+        # 1. No test IDs (`id:` selectors or `testID` references).
+        if re.search(r"""["'`]id:""", line) or re.search(r"\btestID\b", line):
+            report(
+                idx,
+                "No test IDs in tests",
+                "Query by `role:<role>[<name>]`, `label:<accessibilityLabel>`, or `text:<visible text>` "
+                "(add an `accessibilityLabel` or `role` to the component if it lacks an accessible name).",
+            )
+
+        # 2. No real clock reads or Date.now monkey-patching.
+        if re.search(r"\bDate\.now\b", line):
+            report(
+                idx,
+                "No reading or monkey-patching Date.now()",
+                "Use `FIXED_TIME` / `FIXED_NOW_SEC` from `./harness/clock`, pass an explicit `nowMs` argument, or use `app.clock`.",
+            )
+        if re.search(r"\bnew\s+Date\s*\(\s*\)", line):
+            report(
+                idx,
+                "No reading system clock with new Date()",
+                "Pass `FIXED_TIME` (`new Date(FIXED_TIME)`) or use `app.clock`.",
+            )
+        if re.search(r"\bperformance\.now\s*\(", line):
+            report(
+                idx,
+                "No reading performance.now()",
+                "Use `app.clock` or deterministic assertions (`app.workCounts()`).",
+            )
+
+        # 3. No real timers or sleeps.
+        if re.search(r"\b(setTimeout|setInterval)\s*\(", line):
+            report(
+                idx,
+                "No real timers or sleeps",
+                "Use `advance(app, ms)` / `fastForward(app, ms)` from `./harness/app`.",
+            )
+        if re.search(r"\.\s*wait\s*\(", line):
+            report(
+                idx,
+                "No app.wait(ms) real-time sleeps",
+                "Use `advance(app, ms)` or `fastForward(app, ms)` from `./harness/app` on the manual clock.",
+            )
+
+        # 4. No polling waitUntil or custom timeouts.
+        if re.search(r"\.\s*waitUntil\s*\(", line):
+            report(
+                idx,
+                "No waitUntil() polling loops",
+                "Wait for user-visible UI via `find(app, selector)` / `findGone(app, selector)` or advance time with `advance(app, ms)`.",
+            )
+        if re.search(r"\btimeout\s*:", line):
+            report(
+                idx,
+                "No custom timeouts",
+                "Fix the slow/flaky cause using deterministic mocks and `advance(app, ms)` instead of raising timeouts.",
+            )
+
+        # 5. Tier-specific rules.
+        if tier == "unit":
+            if re.search(r"""from\s+["']bip-native["']""", line):
+                report(
+                    idx,
+                    "Unit tests cannot import bip-native",
+                    "Keep unit tests pure JS/TS with zero native bridge calls, or move to `*.component.test.tsx` / `*.feature.test.tsx`.",
+                )
+            if re.search(r"\b(open|openApp|openHarness)\s*\(", line):
+                report(
+                    idx,
+                    "Unit tests get no UI/rendering engine",
+                    "Test pure functions directly in `*.unit.test.ts`, or move UI rendering to `*.component.test.tsx`.",
+                )
+            if re.search(r"\.\s*waitFor\s*\(", line):
+                report(
+                    idx,
+                    "Unit tests cannot call waitFor",
+                    "Assert pure synchronous/async return values directly.",
+                )
+        elif tier == "component":
+            if re.search(r"\bopenApp\s*\(", line) or re.search(r"""App\.tsx""", line):
+                report(
+                    idx,
+                    "Component tests must not boot full App.tsx",
+                    "Mount an isolated harness via `openHarness(...)` from `./harness/app`, or move cross-cutting app orchestration to `*.feature.test.tsx`.",
+                )
+            if re.search(r"(?<![A-Za-z0-9_$.])open\s*\(", line):
+                report(
+                    idx,
+                    "Use openHarness() instead of raw open()",
+                    "Import `openHarness` from `./harness/app` so the deterministic clock and default mocks are always active.",
+                )
+            if re.search(r"\.\s*waitFor\s*\(", line):
+                report(
+                    idx,
+                    "Use find()/findGone() instead of raw waitFor()",
+                    "Import `find` / `findGone` from `./harness/app` to wait for user-visible elements.",
+                )
+        elif tier == "feature":
+            if re.search(r"(?<![A-Za-z0-9_$.])open\s*\(", line):
+                report(
+                    idx,
+                    "Use openApp() instead of raw open()",
+                    "Import `openApp` from `./harness/app` so the deterministic clock and safe native defaults are always active.",
+                )
+            if re.search(r"\.\s*waitFor\s*\(", line):
+                report(
+                    idx,
+                    "Use find()/findGone() instead of raw waitFor()",
+                    "Import `find` / `findGone` from `./harness/app` to wait for user-visible elements.",
+                )
+
+    return errors
+
+
+def main() -> int:
+    if not TESTS_DIR.is_dir():
+        print("ERROR: tests/ directory not found", file=sys.stderr)
+        return 1
+
+    all_errors: list[str] = []
+    counts = {"unit": 0, "component": 0, "feature": 0}
+
+    for entry in sorted(TESTS_DIR.iterdir()):
+        if entry.is_dir():
+            if entry.name != "harness":
+                all_errors.append(
+                    f"tests/{entry.name}: unexpected subdirectory in tests/ -> place shared helpers and harnesses under tests/harness/."
+                )
+            continue
+        if not entry.name.endswith((".ts", ".tsx")):
+            continue
+        errs = check_file(entry)
+        all_errors.extend(errs)
+        if not errs:
+            if entry.name.endswith(".unit.test.ts"):
+                counts["unit"] += 1
+            elif entry.name.endswith(".component.test.tsx"):
+                counts["component"] += 1
+            elif entry.name.endswith(".feature.test.tsx"):
+                counts["feature"] += 1
+
+    # Also ensure harness files themselves do not use real Date.now() except clock.ts.
+    harness_dir = TESTS_DIR / "harness"
+    if harness_dir.is_dir():
+        for hfile in sorted(harness_dir.glob("*.ts*")):
+            if hfile.name == "clock.ts":
+                continue
+            code = strip_comments_preserving_lines(hfile.read_text(encoding="utf-8"))
+            for idx, line in enumerate(code.splitlines(), start=1):
+                if re.search(r"\bDate\.now\b|\bnew\s+Date\s*\(\s*\)", line):
+                    all_errors.append(
+                        f"{hfile.relative_to(REPO_ROOT).as_posix()}:{idx}: [harness] No real clock reads in harness -> import FIXED_TIME from `./clock`."
+                    )
+
+    if all_errors:
+        print(f"TEST HARNESS LINT FAILED ({len(all_errors)} violation(s)):", file=sys.stderr)
+        for err in all_errors:
+            print(f"  {err}", file=sys.stderr)
+        return 1
+
+    total = sum(counts.values())
+    print(
+        f"Test harness lint passed: {total} files "
+        f"(unit={counts['unit']}, component={counts['component']}, feature={counts['feature']}); "
+        f"0 testIDs, 0 real clocks, 0 sleeps, 0 waitUntil."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

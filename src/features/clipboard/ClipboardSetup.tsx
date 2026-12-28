@@ -15,7 +15,7 @@ export function ClipboardSetup(p: {
 }) {
   const settingsName = () => capabilities().settingsAppName;
   return (
-    <View class="flex-1" testID="history-setup">
+    <View class="flex-1" testID="history-setup" role="region" accessibilityLabel="Clipboard setup">
       <View testID="history-setup-bar" class={searchBar} desktop={{ windowDrag: true }}>
         <If when={!p.selectLens}>
           <View desktop={{ windowDrag: false }}>
@@ -24,6 +24,7 @@ export function ClipboardSetup(p: {
         </If>
         <Icon
           testID="history-setup-icon"
+          accessibilityLabel="Clipboard setup icon"
           name={p.checking && p.selectLens ? "search" : "clipboard"}
           size={16}
           tone="muted"

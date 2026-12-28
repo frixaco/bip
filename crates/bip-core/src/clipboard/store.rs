@@ -3,7 +3,7 @@ use super::{
     format::{describe, image_ext, plain, text_item, text_kind},
 };
 use bip_platform::{crypto::Sha256, pasteboard::Item};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -74,50 +74,48 @@ impl Store {
     fn open_db(path: &Path, images: &Path) -> Result<Self> {
         crate::store::open_private_append(path)?;
         let mut db = Connection::open(path)?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        db.execute_batch(
+            "PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;",
+        )?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         match version {
-            0 => db.execute_batch(
+            0 => tx.execute_batch(
                 "
-                BEGIN;
-                CREATE TABLE settings(consented INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS settings(consented INTEGER NOT NULL);
                 INSERT INTO settings VALUES(0);
-                CREATE TABLE entries(
+                CREATE TABLE IF NOT EXISTS entries(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint INTEGER NOT NULL,
                     kind TEXT NOT NULL, preview TEXT NOT NULL, files TEXT NOT NULL, image TEXT,
                     copied INTEGER NOT NULL, position INTEGER NOT NULL, pin INTEGER);
-                CREATE INDEX copies ON entries(fingerprint);
-                CREATE INDEX recent ON entries(position);
-                CREATE INDEX expiry ON entries(copied) WHERE pin IS NULL;
-                CREATE TABLE formats(
+                CREATE INDEX IF NOT EXISTS copies ON entries(fingerprint);
+                CREATE INDEX IF NOT EXISTS recent ON entries(position);
+                CREATE INDEX IF NOT EXISTS expiry ON entries(copied) WHERE pin IS NULL;
+                CREATE TABLE IF NOT EXISTS formats(
                     entry INTEGER REFERENCES entries ON DELETE CASCADE, item INTEGER, slot INTEGER,
                     type TEXT NOT NULL, bytes BLOB, PRIMARY KEY(entry, item, slot));
-                CREATE VIRTUAL TABLE search USING fts5(body, tokenize='trigram case_sensitive 1');
+                CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(body, tokenize='trigram case_sensitive 1');
                 INSERT INTO search(search, rank) VALUES('secure-delete', 1);
-                CREATE TRIGGER cleanup AFTER DELETE ON entries BEGIN
+                CREATE TRIGGER IF NOT EXISTS cleanup AFTER DELETE ON entries BEGIN
                     DELETE FROM search WHERE rowid=old.id;
                 END;
-                PRAGMA user_version=1;
-                COMMIT;",
+                PRAGMA user_version=1;",
             )?,
             1..=4 => (),
             _ => return Err("Unsupported clipboard history schema".into()),
         }
         // Names are sparse. Keep the original full-text index intact during migration.
         if version < 2 {
-            db.execute_batch(
-                "BEGIN;
-                CREATE TABLE names(entry INTEGER PRIMARY KEY REFERENCES entries ON DELETE CASCADE,
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS names(entry INTEGER PRIMARY KEY REFERENCES entries ON DELETE CASCADE,
                     name TEXT NOT NULL, folded TEXT NOT NULL);
-                PRAGMA user_version=2;
-                COMMIT;",
+                PRAGMA user_version=2;",
             )?;
         }
         if version < 3 {
-            let has_col: bool = db
+            let has_col: bool = tx
                 .prepare("SELECT 1 FROM pragma_table_info('entries') WHERE name='has_png'")?
                 .exists([])?;
-            let tx = db.transaction()?;
             if !has_col {
                 tx.execute(
                     "ALTER TABLE entries ADD COLUMN has_png INTEGER NOT NULL DEFAULT 0",
@@ -134,13 +132,11 @@ impl Store {
                 [],
             )?;
             tx.pragma_update(None, "user_version", 3)?;
-            tx.commit()?;
         }
         if version < 4 {
-            let has_col: bool = db
+            let has_col: bool = tx
                 .prepare("SELECT 1 FROM pragma_table_info('entries') WHERE name='source'")?
                 .exists([])?;
-            let tx = db.transaction()?;
             if !has_col {
                 tx.execute(
                     "ALTER TABLE entries ADD COLUMN source TEXT NOT NULL DEFAULT ''",
@@ -148,8 +144,8 @@ impl Store {
                 )?;
             }
             tx.pragma_update(None, "user_version", 4)?;
-            tx.commit()?;
         }
+        tx.commit()?;
         // A crash between SQLite commit/rollback and file cleanup can leave orphan images.
         for entry in fs::read_dir(images)? {
             let entry = entry?;

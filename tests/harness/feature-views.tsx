@@ -1,12 +1,12 @@
 import { Storage, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { History } from "../src/features/clipboard";
-import { Emoji } from "../src/features/emoji";
-import { Mixer } from "../src/features/mixer";
-import { Cleaning } from "../src/features/cleaning";
-import { ManageExtensions } from "../src/features/extensions";
-import { profile } from "../src/state/profile";
-import { Control } from "../src/ui";
+import { History } from "../../src/features/clipboard";
+import { Emoji } from "../../src/features/emoji";
+import { Mixer } from "../../src/features/mixer";
+import { Cleaning } from "../../src/features/cleaning";
+import { ManageExtensions } from "../../src/features/extensions";
+import { profile } from "../../src/state/profile";
+import { Control } from "../../src/ui";
 
 export type HarnessTab = "clipboard" | "emoji" | "mixer" | "cleaning" | "extensions";
 
@@ -30,7 +30,6 @@ export function FeatureViewsHarness(p: { initialTab?: HarnessTab } = {}) {
       });
   }
 
-  // Seed a minimal profile for ManageExtensions & Mixer opt-in tests.
   profile.set({
     files: false,
     sites: {},
@@ -50,12 +49,14 @@ export function FeatureViewsHarness(p: { initialTab?: HarnessTab } = {}) {
       <Window id="main" title="Feature Views Harness">
         <View class="flex-1 bg-background">
           <View class="flex-row items-center gap-1.5 px-3 py-1.5 border-b border-divider">
-            <Control id="tab-clipboard" label="Clipboard" selected={tab() === "clipboard"} press={() => selectTab("clipboard")} />
-            <Control id="tab-emoji" label="Emoji" selected={tab() === "emoji"} press={() => selectTab("emoji")} />
-            <Control id="tab-mixer" label="Mixer" selected={tab() === "mixer"} press={() => selectTab("mixer")} />
-            <Control id="tab-cleaning" label="Cleaning" selected={tab() === "cleaning"} press={() => selectTab("cleaning")} />
-            <Control id="tab-extensions" label="Extensions" selected={tab() === "extensions"} press={() => selectTab("extensions")} />
-            <Text testID="harness-event" class="ml-auto text-[11px] text-muted-foreground">{lastEvent()}</Text>
+            <Control id="tab-clipboard" label="Tab Clipboard" selected={tab() === "clipboard"} press={() => selectTab("clipboard")} />
+            <Control id="tab-emoji" label="Tab Emoji" selected={tab() === "emoji"} press={() => selectTab("emoji")} />
+            <Control id="tab-mixer" label="Tab Mixer" selected={tab() === "mixer"} press={() => selectTab("mixer")} />
+            <Control id="tab-cleaning" label="Tab Cleaning" selected={tab() === "cleaning"} press={() => selectTab("cleaning")} />
+            <Control id="tab-extensions" label="Tab Extensions" selected={tab() === "extensions"} press={() => selectTab("extensions")} />
+            <Text role="status" accessibilityLabel="Harness event" class="ml-auto text-[11px] text-muted-foreground">
+              {lastEvent()}
+            </Text>
           </View>
 
           <If when={tab() === "clipboard"}>

@@ -48,8 +48,10 @@ The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab
 
 - `scripts/nsh run` opens Bip locally using an isolated dev profile (`target/dev-profile/{config,data}` unless `BIP_CONFIG_DIR`/`BIP_DATA_DIR` are set), so it never touches the installed app's data, socket, launch agent, or closed-lid guard. Its toggle shortcut is configured in `[hotkeys]` (`bip.toggle`).
 - `scripts/check-boundaries` enforces the crate, styling, and OS-isolation rules above.
+- `scripts/check-tests` enforces the test pyramid (`*.unit.test.ts`, `*.component.test.tsx`, `*.feature.test.tsx`), deterministic clocks, and behavioral selectors (no `testID`/`id:`, no real timers/clocks, no `waitUntil`).
+- `scripts/test-diagnostics [--clock-sweep]` runs all JS/TS suites with per-tier timing budgets and optional year-end/leap-day/DST sweeps.
 - `cargo test --workspace` runs the Rust tests. `scripts/nsh check` checks the bridge and TSX, and `scripts/nsh build` bundles the UI.
-- `scripts/nsh test tests/Palette.test.tsx` runs the UI tests. Add `--target macos --headless` for AppKit rendering.
+- `scripts/nsh test tests/palette.feature.test.tsx` runs a test suite. Add `--target macos --headless` for AppKit rendering.
 - `scripts/package out` builds, adds `Contents/Helpers/bip` and the launch agent, signs (`BIP_SIGN_IDENTITY` or ad hoc), and verifies `out/Bip.app`.
 - `scripts/release-patch` builds a signed NSH 0.11 `.nshpkg` OTA patch and signed `latest.json` / `latest.json.sig` (with optional zstd delta patches) for GitHub Releases.
 - `scripts/local-patch` delivers **TSX / UI / styling changes** straight into an already-installed `~/Applications/Bip.app` without rebuilding Rust or resetting macOS permissions:

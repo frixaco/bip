@@ -363,10 +363,11 @@ export function VolumeSlider(p: {
         : "size-3.5 rounded-full border bg-foreground border-background focus-visible:scale-110";
   return (
     <View class="flex-1 flex-row items-center gap-2.5">
-      <View class="flex-1 justify-center">
+      <View accessibilityLabel={`${p.label} track`} class="flex-1 justify-center">
         <If when={showNotch()}>
           <View
             testID={`${p.id}-notch`}
+            accessibilityLabel={`${p.label} 100% mark`}
             style={{ position: "absolute", left: notchPercent(), marginLeft: -0.5, top: "50%", marginTop: -5, width: 1, height: 10 }}
             class="bg-border"
           />
@@ -391,6 +392,7 @@ export function VolumeSlider(p: {
       <If when={p.showValue !== false}>
         <Text
           testID={`${p.id}-value`}
+          accessibilityLabel={`${p.label} value`}
           class={`w-9 text-right text-[11px] font-medium ${p.muted ? "text-muted-foreground" : boosted() ? "text-primary" : "text-secondary-foreground"}`}
         >
           {`${Math.round(safeValue())}%`}
@@ -491,7 +493,7 @@ export function ShortcutsPopover(p: {
     return raw.filter(item => item.label !== "Quick Look");
   };
   return (
-    <View testID={p.id ?? "shortcuts-popover"} class="gap-2">
+    <View testID={p.id ?? "shortcuts-popover"} role="region" accessibilityLabel={p.title ?? "Keyboard Shortcuts"} class="gap-2">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-[12px] font-medium text-popover-foreground">{p.title ?? "Keyboard Shortcuts"}</Text>
         <If when={p.close}>

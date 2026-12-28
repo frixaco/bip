@@ -466,7 +466,7 @@ export function HotkeysPane() {
             </If>
 
             <If when={conflicts().length > 0}>
-              <View testID="hotkey-conflicts" class={`${cardSurface} p-3.5 gap-1.5 border-destructive`}>
+              <View testID="hotkey-conflicts" role="alert" accessibilityLabel="Shortcut registration conflict" class={`${cardSurface} p-3.5 gap-1.5 border-destructive`}>
                 <View class="flex-row items-center gap-2">
                   <Icon name="alert" size={14} tone="destructive" />
                   <Text class="text-[12px] font-medium text-destructive">Shortcut registration conflict</Text>

@@ -71,7 +71,7 @@ function SetupCard(p: {
   children?: JSX.Element;
 }) {
   return (
-    <View testID={p.id} class={`${cardSurface} px-4 py-3 gap-2.5`}>
+    <View testID={p.id} role="region" accessibilityLabel={p.title} class={`${cardSurface} px-4 py-3 gap-2.5`}>
       <View class="flex-row items-center gap-3">
         <View class="size-8 rounded-[8px] bg-secondary border border-divider items-center justify-center">
           <Icon name={p.icon} size={15} tone={p.iconTone ?? "secondary"} />
@@ -427,6 +427,7 @@ function OnboardingContent() {
                 <Control
                   id="onboarding-grant-ax"
                   label="Grant Access"
+                  subject="Accessibility"
                   press={() => void openProvider("accessibility")}
                 />
                 <Control
@@ -458,6 +459,7 @@ function OnboardingContent() {
                   <Control
                     id="onboarding-grant-screen"
                     label="Grant Access"
+                    subject="Screen Recording"
                     press={() => void openProvider("screen-recording")}
                   />
                 </If>

@@ -12,6 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./scripts/check-boundaries
+      - name: Check test harness lint rules
+        run: ./scripts/check-tests
       - name: Validate bundled extensions
         run: ./scripts/prove --extensions-only
 
@@ -38,16 +40,17 @@ jobs:
         run: scripts/nsh check
       - name: Validate bundled extensions
         run: ./scripts/prove --extensions-only
-      - name: Run NSH UI tests
+      - name: Run NSH test suites
         shell: bash
         run: |
           set -euo pipefail
-          suites=(tests/*.test.tsx)
-          # Warm up the headless runner once so parallel suites do not contend on compilation.
-          ./scripts/nsh test "${suites[0]}"
-          if [ "${#suites[@]}" -gt 1 ]; then
-            printf '%s\0' "${suites[@]:1}" | xargs -0 -n 1 -P 4 ./scripts/nsh test
+          shopt -s nullglob
+          suites=(tests/*.unit.test.ts tests/*.component.test.tsx tests/*.feature.test.tsx)
+          if [ "${#suites[@]}" -eq 0 ]; then
+            echo "No test suites found in tests/" >&2
+            exit 1
           fi
+          ./scripts/nsh test "${suites[@]}"
 
   windows:
     name: Windows build & test
@@ -69,34 +72,19 @@ jobs:
       - name: Check NSH bridge & TSX
         shell: pwsh
         run: ./scripts/nsh.ps1 check
-      - name: Run NSH UI tests
+      - name: Run NSH test suites
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $nshScript = (Resolve-Path "./scripts/nsh.ps1").Path
-          $suites = @(Get-ChildItem -Path tests -Filter "*.test.tsx" | Sort-Object Name | ForEach-Object { $_.FullName })
+          $suites = @(
+            Get-ChildItem -Path tests -File |
+              Where-Object { $_.Name -like "*.test.ts" -or $_.Name -like "*.test.tsx" } |
+              Sort-Object Name |
+              ForEach-Object { $_.FullName }
+          )
           if ($suites.Count -eq 0) {
-            throw "No UI test suites found in tests/"
+            throw "No test suites found in tests/"
           }
-          # Warm up the headless runner once so parallel suites do not contend on compilation.
-          & $nshScript test $suites[0]
+          & $nshScript test @suites
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($suites.Count -gt 1) {
-            $failed = @($suites[1..($suites.Count - 1)] | ForEach-Object -ThrottleLimit 4 -Parallel {
-              $ErrorActionPreference = "Continue"
-              $output = & $using:nshScript test $_ 2>&1
-              $code = $LASTEXITCODE
-              [pscustomobject]@{
-                Suite = Split-Path -Leaf $_
-                Code = $code
-                Output = ($output | Out-String)
-              }
-            } | ForEach-Object {
-              Write-Host $_.Output
-              if ($_.Code -ne 0) { $_ }
-            })
-            if ($failed.Count -gt 0) {
-              Write-Error ("UI test failures: " + (($failed | ForEach-Object { $_.Suite }) -join ", "))
-              exit 1
-            }
-          }

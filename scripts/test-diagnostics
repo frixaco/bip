@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Diagnostic test runner for Bip ("eyes" for test cost, pyramid shape, and determinism).
+
+Runs:
+  1. `scripts/check-tests` (static harness rules)
+  2. `scripts/nsh test` across all pyramid tiers with `--reporter json`
+  3. Per-tier breakdown, latency budgets, and slowest-test diagnostics
+  4. Optional `--clock-sweep`: re-runs unit suites across year-end, leap day, and DST dates
+     in multiple timezones (UTC, America/New_York, Asia/Tokyo)
+  5. Optional `--compare <baseline.json>`: diffs duration & pyramid shape against a baseline
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Per-test latency budgets (ms) by pyramid tier.
+BUDGET_MS = {
+    "unit": 15,
+    "component": 200,
+    "feature": 500,
+}
+
+CLOCK_SWEEP = [
+    ("mid-year", "1781524800000", "UTC"),
+    ("year-end", "1798761570000", "UTC"),
+    ("leap-day", "1835438400000", "America/New_York"),
+    ("dst-spring", "1772963970000", "America/New_York"),
+    ("dst-fall", "1793511000000", "Asia/Tokyo"),
+]
+
+
+def classify(file_path: str) -> str:
+    if file_path.endswith(".unit.test.ts"):
+        return "unit"
+    if file_path.endswith(".component.test.tsx"):
+        return "component"
+    if file_path.endswith(".feature.test.tsx"):
+        return "feature"
+    return "legacy"
+
+
+def discover_suites(tier: str | None = None) -> list[str]:
+    files = sorted(
+        set(glob.glob("tests/*.test.ts") + glob.glob("tests/*.test.tsx"))
+    )
+    if tier:
+        files = [f for f in files if classify(f) == tier]
+    return files
+
+
+def run_nsh_json(files: list[str], extra_env: dict[str, str] | None = None, coverage: bool = False) -> tuple[int, dict | None, str, float]:
+    cmd = ["./scripts/nsh", "test", *files, "--reporter", "json"]
+    if coverage:
+        cmd.append("--coverage")
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
+    t0 = time.perf_counter()
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, env=env, capture_output=True, text=True)
+    wall = time.perf_counter() - t0
+    parsed = None
+    if proc.stdout.strip():
+        try:
+            parsed = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            parsed = None
+    return proc.returncode, parsed, proc.stderr, wall
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Bip diagnostic test runner")
+    parser.add_argument("--tier", choices=["unit", "component", "feature"], help="Run only one pyramid tier")
+    parser.add_argument("--clock-sweep", action="store_true", help="Re-run unit suites across year-end, leap day, and DST/timezones")
+    parser.add_argument("--coverage", action="store_true", help="Pass --coverage to nsh test")
+    parser.add_argument("--compare", type=Path, help="Compare against a saved nsh --reporter json baseline")
+    parser.add_argument("--save", type=Path, help="Save raw nsh JSON report to this path")
+    parser.add_argument("--no-lint", action="store_true", help="Skip scripts/check-tests")
+    args = parser.parse_args()
+
+    os.chdir(REPO_ROOT)
+
+    if not args.no_lint:
+        lint = subprocess.run(["./scripts/check-tests"], cwd=REPO_ROOT)
+        if lint.returncode != 0:
+            return lint.returncode
+
+    files = discover_suites(args.tier)
+    if not files:
+        print("No test suites found.", file=sys.stderr)
+        return 1
+
+    code, data, stderr, wall = run_nsh_json(files, coverage=args.coverage)
+    if args.save and data is not None:
+        args.save.parent.mkdir(parents=True, exist_ok=True)
+        args.save.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    if code != 0 or data is None:
+        print(f"TEST RUN FAILED (exit={code}, wall={wall:.2f}s)", file=sys.stderr)
+        if data:
+            for f in data.get("files", []):
+                for t in f.get("tests", []):
+                    if t.get("status") != "passed":
+                        print(f"  FAIL {f['file']} :: {t['name']}", file=sys.stderr)
+                        msg = (t.get("failure") or {}).get("message") or t.get("error")
+                        if msg:
+                            print(f"       {msg}", file=sys.stderr)
+        if stderr:
+            print(stderr[-2000:], file=sys.stderr)
+        return code or 1
+
+    tier_stats: dict[str, dict[str, int]] = {
+        k: {"files": 0, "tests": 0, "sum_ms": 0, "over_budget": 0}
+        for k in ("unit", "component", "feature", "legacy")
+    }
+    all_tests: list[tuple[int, str, str, str]] = []
+    over_budget: list[tuple[int, int, str, str]] = []
+
+    for f in data["files"]:
+        tier = classify(f["file"])
+        tier_stats[tier]["files"] += 1
+        for t in f["tests"]:
+            ms = int(t.get("elapsed_ms", 0))
+            tier_stats[tier]["tests"] += 1
+            tier_stats[tier]["sum_ms"] += ms
+            all_tests.append((ms, tier, f["file"], t["name"]))
+            budget = BUDGET_MS.get(tier)
+            if budget is not None and ms > budget:
+                tier_stats[tier]["over_budget"] += 1
+                over_budget.append((ms, budget, f["file"], t["name"]))
+
+    summary = data["summary"]
+    total_sum_ms = sum(s["sum_ms"] for s in tier_stats.values())
+
+    print("\n=== BIP TEST DIAGNOSTICS ===")
+    print(
+        f"Result: {summary['passed']}/{summary['total']} passed "
+        f"(failed={summary['failed']}, skipped={summary['skipped']}, flaky={summary['flaky']})"
+    )
+    print(f"Wall time: {wall:.2f}s  |  NSH elapsed: {summary['elapsed_ms']}ms  |  Summed test time: {total_sum_ms}ms")
+
+    print("\nPyramid Shape:")
+    print(f"  {'TIER':<12} {'FILES':>5} {'TESTS':>6} {'SHARE':>7} {'SUM_MS':>8} {'AVG_MS':>8} {'OVER_BUDGET':>12}")
+    for tier in ("unit", "component", "feature", "legacy"):
+        st = tier_stats[tier]
+        if st["files"] == 0:
+            continue
+        share = (100.0 * st["tests"] / summary["total"]) if summary["total"] else 0.0
+        avg = (st["sum_ms"] / st["tests"]) if st["tests"] else 0.0
+        print(
+            f"  {tier:<12} {st['files']:>5} {st['tests']:>6} {share:>6.1f}% {st['sum_ms']:>8} {avg:>8.1f} {st['over_budget']:>12}"
+        )
+
+    print("\nTop 10 Slowest Tests:")
+    for ms, tier, fn, name in sorted(all_tests, reverse=True)[:10]:
+        print(f"  {ms:>5}ms  [{tier:<9}] {fn:<38} {name}")
+
+    if over_budget:
+        print(f"\nLatency Budget Warnings ({len(over_budget)}):")
+        for ms, budget, fn, name in sorted(over_budget, reverse=True)[:10]:
+            print(f"  {ms:>5}ms > {budget}ms  {fn} :: {name}")
+
+    if args.clock_sweep:
+        unit_files = discover_suites("unit")
+        print(f"\nClock & Timezone Sweep ({len(unit_files)} unit suites × {len(CLOCK_SWEEP)} instants):")
+        for label, ms_str, tz in CLOCK_SWEEP:
+            rc, sdata, serr, swall = run_nsh_json(
+                unit_files,
+                extra_env={"BIP_TEST_CLOCK_MS": ms_str, "TZ": tz},
+            )
+            if rc != 0 or sdata is None:
+                print(f"  FAIL  {label:<12} TZ={tz:<18} exit={rc}", file=sys.stderr)
+                if serr:
+                    print(serr[-1000:], file=sys.stderr)
+                return 1
+            print(
+                f"  PASS  {label:<12} TZ={tz:<18} "
+                f"{sdata['summary']['passed']}/{sdata['summary']['total']} in {swall:.2f}s"
+            )
+
+    if args.compare and args.compare.is_file():
+        base = json.loads(args.compare.read_text(encoding="utf-8"))
+        base_sum_ms = sum(
+            int(t.get("elapsed_ms", 0))
+            for f in base.get("files", [])
+            for t in f.get("tests", [])
+        )
+        base_elapsed = int(base["summary"]["elapsed_ms"])
+        base_total = int(base["summary"]["total"])
+        sum_delta = ((total_sum_ms - base_sum_ms) / base_sum_ms * 100.0) if base_sum_ms else 0.0
+        elapsed_delta = ((summary["elapsed_ms"] - base_elapsed) / base_elapsed * 100.0) if base_elapsed else 0.0
+        print("\nComparison vs Baseline:")
+        print(f"  Tests:            {base_total} -> {summary['total']} ({summary['total'] - base_total:+d})")
+        print(f"  Summed test time: {base_sum_ms}ms -> {total_sum_ms}ms ({sum_delta:+.1f}%)")
+        print(f"  NSH elapsed time: {base_elapsed}ms -> {summary['elapsed_ms']}ms ({elapsed_delta:+.1f}%)")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

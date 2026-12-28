@@ -70,6 +70,7 @@ function ClipboardRowLeading(p: {
         {color => (
           <View
             testID={`history-kind-${p.id}`}
+            accessibilityLabel="Color kind swatch"
             class="size-3.5 rounded-[4px] border border-border"
             style={{ backgroundColor: color() }}
           />
@@ -93,6 +94,7 @@ function ClipboardRowLeading(p: {
           size={14}
           tone={p.missing ? "destructive" : p.pinned ? "primary" : "secondary"}
           testID={`history-kind-${p.id}`}
+          accessibilityLabel={`${p.kind} kind icon`}
         />
       </If>
     </>
@@ -223,7 +225,11 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
     else panel.set("actions");
   }
 
+  const DOUBLE_CLICK_MS = 400;
+  let lastClick: { id: string; at: number } | undefined;
+
   function change(text: string, type = kind()) {
+    lastClick = undefined;
     query.set(text);
     kind.set(type);
     highlight.set(null);
@@ -231,12 +237,28 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
   }
 
   function select(id: string | null) {
+    if (id !== lastClick?.id) lastClick = undefined;
     highlight.set(id);
     if (message()?.id !== undefined && id !== String(message()?.id)) message.set(undefined);
   }
 
+  function onRowSelect(id: string) {
+    const now = Date.now();
+    if (lastClick?.id === id && now - lastClick.at <= DOUBLE_CLICK_MS) {
+      lastClick = undefined;
+      select(id);
+      field?.highlight(id);
+      void run("paste", Number(id));
+      return;
+    }
+    lastClick = { id, at: now };
+    select(id);
+    field?.highlight(id);
+  }
+
   async function run(action?: string, id = selected()?.id, range = "") {
     if (busy || draft() || !action) return;
+    lastClick = undefined;
     if (action === "filter" || action === "range") {
       fromActions = panel() === "actions";
       return panel.set(action);
@@ -378,13 +400,13 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
             listStyle={p.selectLens ? { marginTop: LENS_HEIGHT } : undefined}
             searchPrefix={
               p.selectLens ? (
-                <Icon testID="history-search-icon" name="clipboard" size={16} tone="muted" />
+                <Icon testID="history-search-icon" accessibilityLabel="Clipboard search icon" name="clipboard" size={16} tone="muted" />
               ) : (
                 <View class="flex-row items-center gap-2">
                   <View desktop={{ windowDrag: false }}>
                     <BackButton id="history-back" back={p.back} />
                   </View>
-                  <Icon testID="history-search-icon" name="clipboard" size={16} tone="muted" />
+                  <Icon testID="history-search-icon" accessibilityLabel="Clipboard search icon" name="clipboard" size={16} tone="muted" />
                 </View>
               )
             }
@@ -408,7 +430,7 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
               keywords: row.missing ? [row.kind, "Unavailable"] : [row.kind],
             }))}
             onHighlightChange={e => select(e.highlighted)}
-            onSelect={e => select(e.id)}
+            onSelect={e => onRowSelect(e.id)}
             onCancel={p.back}
             empty={
               <View class="pt-16 items-center gap-2" desktop={{ windowDrag: false }}>
@@ -447,7 +469,7 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
                     {entry.label}
                   </Text>
                   <If when={entry.checked}>
-                    <Icon name="pin" size={12} tone="primary" testID={`history-pin-${entry.id}`} />
+                    <Icon name="pin" size={12} tone="primary" testID={`history-pin-${entry.id}`} accessibilityLabel="Pinned" />
                   </If>
                   <If
                     when={missing()}

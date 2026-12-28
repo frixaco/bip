@@ -62,11 +62,11 @@ export function formatRing(pct: number): string {
   return `${Math.min(99, Math.floor(left + 1e-12))}%`;
 }
 
-export function formatReset(seconds: number | null): string {
+export function formatReset(seconds: number | null, nowMs = Date.now()): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) {
     return "Not started";
   }
-  const delta = Math.max(0, Math.floor(seconds - Date.now() / 1000));
+  const delta = Math.max(0, Math.floor(seconds - nowMs / 1000));
   if (delta < 60) return "Resets <1m";
   if (delta < 3600) return `Resets ${Math.floor(delta / 60)}m`;
   if (delta < 86400) {

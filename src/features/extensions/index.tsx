@@ -346,7 +346,7 @@ export function ManageExtensions(p: {
           });
 
           return (
-            <View testID={`extension-card-${row().name}`} class={`${cardSurface} p-3.5 gap-2.5`}>
+            <View testID={`extension-card-${row().name}`} role="region" accessibilityLabel={`${row().title} extension`} class={`${cardSurface} p-3.5 gap-2.5`}>
               <View class="flex-row items-center gap-3">
                 <View class="size-8 rounded-[9px] bg-secondary border border-divider items-center justify-center">
                   <Icon
@@ -526,6 +526,8 @@ export function ManageExtensions(p: {
               <If when={isInstalled() && settingsOpen() && settingsList().length > 0}>
                 <View
                   testID={`settings-drawer-${row().name}`}
+                  role="region"
+                  accessibilityLabel={`${row().title} settings`}
                   class="px-3 py-2 rounded-[8px] bg-secondary border border-divider gap-2.5"
                 >
                   <Each of={settingsList()} key={s => s.key}>

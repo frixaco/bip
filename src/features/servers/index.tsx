@@ -148,9 +148,9 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
   const displayAddress = (row: ServerRow) => row.url ? row.url.replace(/^https?:\/\//, "") : row.name;
 
   return (
-    <View testID="servers-view" class="flex-1">
+    <View testID="servers-view" role="region" accessibilityLabel="Dev servers" class="flex-1">
       <View testID="servers-bar" class={searchBar} desktop={{ windowDrag: true }}>
-        <Icon testID="servers-search-icon" name="server" size={16} tone="muted" />
+        <Icon testID="servers-search-icon" accessibilityLabel="Dev servers icon" name="server" size={16} tone="muted" />
         <Input
           testID="servers-search"
           accessibilityLabel="Filter dev servers"
@@ -201,6 +201,8 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
             return (
               <View
                 testID={`palette-server-${item().id}`}
+                role="region"
+                accessibilityLabel={`${item().name} server`}
                 accessibilityState={{ selected: active() }}
                 class={`h-10 flex-row items-center gap-2.5 px-2.5 rounded-[9px] ${active() ? "bg-accent" : "hover:bg-secondary"}`}
               >
