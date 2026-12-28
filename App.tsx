@@ -36,7 +36,7 @@ import { deliverCapturedShortcut } from "./src/settings/Bindings";
 import { Cleaning } from "./src/features/cleaning";
 import { Island, announce } from "./src/island";
 import { size } from "./src/ui/tokens";
-import { windowBackdrop } from "./src/ui/glass";
+import { paletteWindowLevel, windowBackdrop } from "./src/ui/glass";
 
 type KernelEvent =
   | { kind: "apps" | "config" | "headphones" | "media-keys" | "power" | "island" | "files" | "audio" | "copied" | "updates" }
@@ -279,11 +279,9 @@ function App(p: { interactive: boolean }) {
     }).catch(fail);
   }));
 
-  // A nonactivating popup can take the keyboard behind the active app.
-  // Float only while focused so Settings and other apps can cover it again.
   return <>
     <Window id="main" title="Bip" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false}
-      level={p.interactive && focused() ? "floating" : "normal"}
+      level={paletteWindowLevel(p.interactive && focused())}
       transparent backdrop={windowBackdrop(focused(), !!profile()?.reduceTransparency)}
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}

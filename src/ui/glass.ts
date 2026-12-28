@@ -2,6 +2,12 @@
 import { platform, token, type ViewStyle } from "nsh";
 import type { Backdrop } from "nsh/desktop";
 
+// A nonactivating Mac popup can take focus behind another app. Windows
+// already raises it on focus and treats floating as always on top.
+export function paletteWindowLevel(focusedPopup: boolean) {
+  return platform.os === "macos" && focusedPopup ? "floating" : "normal";
+}
+
 /** Window-level backdrop hint; transparent DirectComposition / Liquid Glass handles rounded corners cleanly without square DWM bleed. */
 export function windowBackdrop(_focused: boolean, _reduceTransparency: boolean): Backdrop {
   return "none";
