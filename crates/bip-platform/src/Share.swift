@@ -16,7 +16,7 @@ func shareFile(_ url: NSURL) -> Bool {
 // A socket request can arrive without a visible palette. Keep the picker and
 // its anchor alive until AppKit reports a selection or cancellation.
 @MainActor
-private final class FileShare: NSObject, @MainActor NSSharingServicePickerDelegate {
+private final class FileShare: NSObject, @preconcurrency NSSharingServicePickerDelegate {
     private static var current: FileShare?
     private let picker: NSSharingServicePicker
     private let anchor: NSPanel
