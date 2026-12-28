@@ -579,6 +579,15 @@ pub(crate) fn run_script(
     if let Some(cwd) = script.cwd {
         cmd.current_dir(cwd);
     }
+    // Silent launchers own their lifetime, including any apps they start.
+    if script.silent {
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not start script: {e}"))?;
+        return Ok(String::new());
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1277,6 +1286,7 @@ mod tests {
         let out = run_script(
             Script {
                 path: &ps1,
+                silent: false,
                 args: &["alpha".into(), "beta".into()],
                 env: &serde_json::json!({}),
                 cwd: Some(dir.path()),
@@ -1293,6 +1303,7 @@ mod tests {
         let out_cmd = run_script(
             Script {
                 path: &cmd,
+                silent: false,
                 args: &["one".into(), "two".into()],
                 env: &serde_json::json!({}),
                 cwd: None,
@@ -1310,6 +1321,7 @@ mod tests {
         let out_bare = run_script(
             Script {
                 path: &bare,
+                silent: false,
                 args: &[],
                 env: &serde_json::json!({"BIP_TEST_VAR": "ok123"}),
                 cwd: None,
@@ -1320,6 +1332,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out_bare, "arg=ok123");
+    }
+
+    #[test]
+    fn silent_script_leaves_detached_child_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("launch.ps1");
+        fs::write(&script, r#"Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList '-NoProfile -Command "Start-Sleep -Milliseconds 300; Set-Content launched.txt ready"'"#).unwrap();
+        run_script(
+            Script {
+                path: &script,
+                silent: true,
+                args: &[],
+                env: &serde_json::Value::Null,
+                cwd: Some(dir.path()),
+                approved: None,
+                timeout: Duration::from_secs(10),
+            },
+            &mut |_| {},
+        ).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dir.path().join("launched.txt").exists() {
+            assert!(Instant::now() < deadline, "launched child did not survive the script");
+            thread::sleep(Duration::from_millis(25));
+        }
     }
 
     #[test]

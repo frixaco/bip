@@ -796,8 +796,7 @@ test("Settings search filters and navigates panes, persists updates.mode, resets
   // Keep Awake paused header shows "Session paused" without duplicate "Paused" suffix.
   await app.press("id:settings-keep_awake");
   await app.waitFor("id:power-session-heading");
-  expect(app.texts()).toContain("Session paused");
-  expect(app.texts()).not.toContain("Paused");
+  expect(app.texts("id:power-session-heading")).toEqual(["Session paused"]);
   expect(app.shows("id:power-session-duration")).toBe(false);
 
   // Island tiles deduplicate repeated entries and move cleanly within bounds.

@@ -1,10 +1,9 @@
-import { Scroll, Storage, Text, View, computed, effect, keymap, signal, type ScrollRef } from "nsh";
+import { Scroll, Storage, Text, View, computed, effect, signal, type ScrollRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Window, displays } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { capabilities, configPathFor, message, profile, refresh, section, type DisplayLike } from "../state/profile";
-import { Surface } from "../ui";
-import { ConfigGear, Control } from "../ui/Controls";
+import { ConfigGear } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
 import { settingsSize } from "../ui/tokens";
 import { Bindings, HotkeysHeaderActions, clearRecording, recordingShortcut, resetHotkeysView } from "./Bindings";
@@ -103,7 +102,6 @@ function selectSection(id: string) {
 }
 
 export function Settings() {
-  keymap.bind("mod+w", () => selectSection(""), { when: "always" });
   const filter = signal("");
   let pane: ScrollRef | undefined;
   effect(() => { if (section()) pane?.scrollTo({ y: 0, animated: false }); });
@@ -140,7 +138,7 @@ export function Settings() {
   const activeMeta = () => SECTIONS.find(item => item.id === section()) ?? SECTIONS[0];
 
   return (
-    <Surface opaque>
+    <View class="flex-1 bg-background">
       <View class="flex-1 flex-row" desktop={{ windowDrag: true }}>
         <View testID="settings-sidebar" class="w-[216px] bg-sidebar border-r border-sidebar-border px-3 py-4 gap-2.5">
           <View class="h-8 px-2.5 rounded-[8px] bg-input border border-divider flex-row items-center gap-2" desktop={{ windowDrag: false }}>
@@ -214,7 +212,6 @@ export function Settings() {
                   press={() => open("settings")}
                 />
               </If>
-              <Control id="settings-close" label="Done" press={() => selectSection("")} />
             </View>
           </View>
 
@@ -245,7 +242,7 @@ export function Settings() {
           </If>
         </View>
       </View>
-    </Surface>
+    </View>
   );
 }
 
@@ -302,6 +299,7 @@ export function SettingsWindow(p: { close: () => void }) {
         if (!e.open) {
           persistOrigin(Window.get("settings")?.state()?.bounds.origin ?? lastOrigin);
           clearRecording();
+          resetHotkeysView();
           p.close();
         }
       }}
@@ -317,10 +315,7 @@ export function SettingsWindow(p: { close: () => void }) {
       defaultSize={settingsSize}
       defaultPosition={clampSettingsOrigin(savedOrigin, displays(), settingsSize)}
       closeOnEscape={!recordingShortcut()}
-      resizable={false}
-      maximizable={false}
-      frame="none"
-      transparent
+      closeOnBlur={false}
     >
       <Settings />
     </Window>

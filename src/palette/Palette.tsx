@@ -7,13 +7,13 @@ import { Mixer } from "../features/mixer";
 import { ServersView } from "../features/servers";
 import { power, runPower } from "../state/power";
 import { profile, quit, refresh } from "../state/profile";
-import { BackButton, LENSES, Surface, type LensId } from "../ui";
+import { BackButton, IconButton, LENSES, Surface, type LensId } from "../ui";
 import { searchBar } from "../ui/tokens";
 import { Prompt, hud, type Outcome } from "./Prompt";
 import { Search } from "./Search";
 
 type Props = {
-  hide: (clean?: boolean) => void;
+  hide: () => void;
   show: () => void;
   visible: boolean;
   focused?: boolean;
@@ -21,7 +21,6 @@ type Props = {
   connect: (
     run: (row: ResultRow, args: string[], background?: boolean) => void,
     search: (text: string) => void,
-    page: () => string,
     reset: () => void,
     onHide: () => void,
     activeScripts: () => number,
@@ -137,16 +136,15 @@ export function Palette(p: Props) {
     navigate("");
   }
 
-  const hide = () => p.hide(true);
   function view(id: string) {
     if (id in SETTINGS_VIEWS) return p.settings(SETTINGS_VIEWS[id]);
     if (id === "cleaning.start") return p.clean();
     p.show();
-    navigate(id);
+    if (page() !== id || prompt()) navigate(id);
   }
 
   async function run(row: ResultRow | undefined, action = row?.actions[0], args: string[] = [], token?: string, background = false) {
-    if (!row || !action || running) return;
+    if (!row || !action || (running && !background)) return;
     const request = running = {};
     error.set("");
     const input = page() === "web.search" ? `web ${query()}` : query();
@@ -159,13 +157,11 @@ export function Palette(p: Props) {
       if (POWER_ACTIONS.has(action)) {
         await runPower(action, row.target || undefined);
         if (running !== request) return;
-        if (!background) hide();
         return hud.set(`Keep Awake · ${power().label}`);
       }
       if (action === "extension") {
         const text = await Extensions.invoke(`action:${row.id.slice(4)}`, "");
         if (running !== request) return;
-        if (!background) hide();
         if (typeof text === "string") hud.set(text);
         return;
       }
@@ -198,7 +194,6 @@ export function Palette(p: Props) {
         if (running !== request) return;
         if (result?.kind === "done" && result.mode === "hud") {
           prompt.set(undefined);
-          if (!background) hide();
           return hud.set(result.output || "Finished");
         }
         if (result && (result.kind !== "done" || result.mode !== "silent")) {
@@ -211,7 +206,6 @@ export function Palette(p: Props) {
           return revision.update(n => n + 1);
         }
       }
-      if (!background || p.visible) hide();
     } catch (e) {
       if (running !== request) return;
       if (background) p.show();
@@ -232,7 +226,6 @@ export function Palette(p: Props) {
       void run(row, undefined, args, undefined, background);
     },
     text => navigate("", text),
-    () => page(),
     resetView,
     onHide,
     activeScriptCount,
@@ -251,18 +244,18 @@ export function Palette(p: Props) {
     <If when={!prompt()}>
       <Each of={searching() ? [page()] : []}>{id =>
         <Search page={id()} query={query()} set={query.set} revision={revision()} hidden={hidden()}
-          toggleHidden={toggleHidden} selectLens={selectLens} visible={p.visible} back={back} hide={hide}
+          toggleHidden={toggleHidden} selectLens={selectLens} visible={p.visible} back={back}
           settings={p.settings} run={run} error={error()} fail={error.set} />
       }</Each>
       <If when={page() === "clipboard.history"}>
-        <History back={back} hide={hide} settings={() => p.settings("clipboard")} selectLens={selectLens} />
+        <History back={back} settings={() => p.settings("clipboard")} selectLens={selectLens} />
       </If>
-      <If when={page() === "emoji"}><Emoji back={back} hide={hide} settings={() => p.settings()} /></If>
+      <If when={page() === "emoji"}><Emoji back={back} settings={() => p.settings()} /></If>
       <If when={page() === "mixer"}>
         <Mixer back={back} selectLens={selectLens} />
       </If>
       <If when={page() === "servers"}>
-        <ServersView selectLens={selectLens} back={back} hide={hide} />
+        <ServersView selectLens={selectLens} back={back} />
       </If>
       <If when={extensions()}>
         <View class={searchBar} desktop={{ windowDrag: true }}>
@@ -280,5 +273,8 @@ export function Palette(p: Props) {
       <Prompt title={task().row.label} result={task().result} error={error()} back={back}
         submit={(args, token) => run(task().row, task().action, args ?? task().args, token)} />}
     </If>
+    <View class="absolute right-3 top-3" desktop={{ windowDrag: false }}>
+      <IconButton id="palette-close" label="Close palette" icon="x" press={p.hide} />
+    </View>
   </Surface>;
 }

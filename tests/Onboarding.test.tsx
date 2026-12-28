@@ -360,7 +360,7 @@ test("Settings window restores and persists bip.settings.position and General ex
   await app.waitFor("id:check-updates");
   expect(app.shows("id:login")).toBe(true);
 
-  await app.press("id:settings-close");
+  await app.window("settings").pressClose();
   await app.waitUntil(() => !app.window("settings").state()?.visible);
   const stored = app.storage()[SETTINGS_POSITION_KEY];
   expect(parseSettingsPosition(stored)).not.toBeNull();

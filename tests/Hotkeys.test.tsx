@@ -10,7 +10,7 @@ import {
 } from "../src/state/hotkeys";
 import { SAFARI_ROW, makeProfile, openApp } from "./helpers";
 
-test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashing, and toggle Clipboard History with previews", async () => {
+test("custom hotkeys rebind in Settings, focus Bip, toggle apps without flashing, and open Clipboard History with previews", async () => {
   const toggledApps: string[] = [];
   const hotkeys: Record<string, string> = {
     "cmd+space": "bip.toggle",
@@ -31,7 +31,6 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
     modules: {
       "bip-native": {
         "Bip.start": state(),
-        "Bip.search": [SAFARI_ROW],
         "Bip.edit": (section: string, key: string, value: string | null) => {
           if (section === "hotkeys") {
             if (value === null) delete hotkeys[key];
@@ -69,15 +68,16 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
   await app.waitUntil(() => hotkeys["alt+space"] === "bip.toggle" && hotkeys["cmd+space"] === undefined);
   await app.press("id:settings-general");
   await app.waitFor("⌥Space");
-  await app.press("id:settings-close");
-  await app.waitFor("Suggestions");
-
-  // 2. Real kernel hotkey event for bip.toggle hides the palette.
+  // 2. Refocusing the palette leaves Settings open.
   await Bip.request({ method: "run", id: "bip.toggle" });
+  await app.waitFor("Suggestions");
+  expect(app.window("settings").state()?.visible).toBe(true);
+  await app.window("settings").pressClose();
+  await app.press("id:palette-close");
   await app.waitUntil(() => app.window("main").state()?.visible === false);
 
   // 3. App hotkey toggles the app directly without opening the palette.
-  const targetApp = "com.apple.Safari";
+  const targetApp = Bip.search("").find(row => row.kind === "Application")!.id;
   await Bip.request({ method: "run", id: `app:${targetApp}` });
   await app.waitUntil(() => toggledApps.length === 1);
   expect(toggledApps).toEqual([targetApp]);
@@ -91,13 +91,12 @@ test("custom hotkeys rebind in Settings, toggle Bip, toggle apps without flashin
   expect(app.window("main").state()?.visible).toBe(true);
   expect(app.texts()).toContain("Hello from clipboard preview");
 
-  // 5. Firing clipboard.history again toggles Clipboard History closed.
+  // 5. Repeated shortcuts leave the current view open.
   await Bip.request({ method: "run", id: "clipboard.history" });
-  await app.waitUntil(() => app.window("main").state()?.visible === false);
-
-  // 6. Firing bip.toggle reopens the palette cleanly.
   await Bip.request({ method: "run", id: "bip.toggle" });
-  await app.waitUntil(() => app.window("main").state()?.visible === true);
+  await app.clock!.fastForward(100);
+  expect(app.window("main").state()?.visible).toBe(true);
+  expect(app.shows("id:history-preview")).toBe(true);
 });
 
 test("hotkey registration conflicts are reported in Settings and Palette and structured via hotkeyConflicts()", async () => {

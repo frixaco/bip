@@ -480,6 +480,7 @@ pub fn run(
         args,
         env: &env,
         cwd: resolved_cwd.as_deref(),
+        silent: h.mode == "silent",
         approved: (h.inherit || fallback).then_some(&bytes),
         timeout: h.timeout,
     };

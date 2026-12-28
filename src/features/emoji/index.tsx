@@ -78,7 +78,7 @@ function applyPreferredTone(symbol: string, preferredTone: string): string {
   return match ?? symbol;
 }
 
-export function Emoji(p: { back: () => void; hide: () => void; settings: () => void }) {
+export function Emoji(p: { back: () => void; settings: () => void }) {
   let field: InputRef | undefined;
   let grid: ListRef | undefined;
   let first = 0, last = 0, column = 0;
@@ -254,7 +254,6 @@ export function Emoji(p: { back: () => void; hide: () => void; settings: () => v
       const result = await Bip.write(action === "code" ? unicode(resolved) : resolved, action === "paste" || action === "keep");
       if (disposed) return;
       message.set(result);
-      if (!result && action !== "keep") p.hide();
     } catch (e) {
       if (!disposed) message.set(String(e));
     } finally {

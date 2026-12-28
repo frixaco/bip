@@ -99,7 +99,7 @@ function ClipboardRowLeading(p: {
   );
 }
 
-export function History(p: { back: () => void; hide: () => void; settings: () => void; selectLens?: (lens: LensId) => void }) {
+export function History(p: { back: () => void; settings: () => void; selectLens?: (lens: LensId) => void }) {
   let field: CommandRef | undefined;
   let fromActions = false;
   let busy = false;
@@ -307,7 +307,6 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
       ) as string;
       if (disposed) return;
       report(result);
-      if (output && !result && effectiveAction !== "keep") p.hide();
     } catch (e) {
       if (!disposed) report(String(e), true);
     } finally {
@@ -326,8 +325,8 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
     if (panel()) return;
     if (!searchParams()) {
       keymap.bind("escape", () => p.back(), { when: "always" });
-      keymap.bind("enter", () => run(primary()?.id), { when: "always" });
     }
+    keymap.bind("enter", () => run(primary()?.id), { when: "always", overFocused: true });
     for (const item of choices()) {
       if (item.shortcut && item.shortcut !== "enter") {
         keymap.bind(item.shortcut, () => run(item.id), { when: "always" });
@@ -409,7 +408,7 @@ export function History(p: { back: () => void; hide: () => void; settings: () =>
               keywords: row.missing ? [row.kind, "Unavailable"] : [row.kind],
             }))}
             onHighlightChange={e => select(e.highlighted)}
-            onSelect={e => run("paste", Number(e.id))}
+            onSelect={e => select(e.id)}
             onCancel={p.back}
             empty={
               <View class="pt-16 items-center gap-2" desktop={{ windowDrag: false }}>

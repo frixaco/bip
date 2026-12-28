@@ -325,7 +325,7 @@ impl Catalog {
     pub fn bindable_targets(&self) -> Vec<Value> {
         let mut out = vec![json!({
             "id": "bip.toggle",
-            "label": "Toggle Bip Launcher",
+            "label": "Open Bip Launcher",
             "kind": "Command",
         })];
         let mut seen = HashSet::from(["bip.toggle".to_owned()]);

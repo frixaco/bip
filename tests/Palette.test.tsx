@@ -82,7 +82,8 @@ test("Bip settings opens over a search and returns to that search", async () => 
   await app.waitFor("Keep Awake Settings");
   await app.keyboard.press("mod+,");
   expect(app.windowIds()).toContain("settings");
-  await app.press("id:settings-close");
+  expect(app.window("main").state()?.visible).toBe(true);
+  await app.window("settings").pressClose();
   expect(app.windowIds()).not.toContain("settings");
   await app.waitFor("Keep Awake Settings");
   expect(app.texts()).not.toContain("Suggestions");
@@ -91,7 +92,7 @@ test("Bip settings opens over a search and returns to that search", async () => 
     await app.type("id:palette", query);
     await app.keyboard.press("enter");
     await app.waitFor(option);
-    await app.press("id:settings-close");
+    await app.window("settings").pressClose();
   }
 });
 
@@ -143,7 +144,7 @@ test("default widgets (AI Limits + Keep Awake) and action menus follow keyboard 
   expect(app.texts()).not.toContain(reveal);
   await app.press("Widget Settings");
   await app.waitFor("id:widgets-stage");
-  await app.press("id:settings-close");
+  await app.window("settings").pressClose();
   await app.keyboard.press("down");
   await app.keyboard.press("mod+k");
   await app.waitFor(reveal);
@@ -197,7 +198,7 @@ test("timed Keep Awake queries and preferences use different actions", async () 
   await app.type("id:power-until", "26:42");
   await app.press("id:power-start-until");
   await app.waitFor("Enter a 24-hour time, like 18:30.");
-  await app.press("id:settings-close");
+  await app.window("settings").pressClose();
   await app.waitFor("Keep Awake Settings");
 });
 
@@ -384,12 +385,13 @@ test("calculator Recent answers strip duplicate equations, stay clear of ⌘K po
   await app.type("id:palette", " + 4");
   await app.waitFor("4,294,967,300");
 
-  // Copy Equation action copies full equation, remembers calculation, and hides the palette.
+  // Copy Equation remembers the calculation without dismissing the palette.
   await app.keyboard.press("mod+k");
   await app.press("id:action-panel >> Copy Equation");
   await app.waitUntil(() => writes.length === 1);
   expect(writes[0]).toEqual(["4,294,967,296 + 4 = 4,294,967,300", false]);
   expect(remembered[0]).toEqual(["4,294,967,296 + 4", "4,294,967,300"]);
+  expect(app.window("main").state()?.visible).toBe(true);
 });
 
 test("script # bip.icon renders emoji, monochrome icon names, and local image paths", async () => {
@@ -512,10 +514,11 @@ test("File Search matchesRoot enforces path boundaries, filters scopes, toggles 
   await app.keyboard.press("shift+mod+.");
   await app.waitUntil(() => !app.texts().includes(".env"));
 
-  // Keyboard shortcut: ⌘Y -> quick-look (hides palette after action).
+  // Keyboard shortcut: ⌘Y -> quick-look without dismissing the palette.
   await app.keyboard.press("mod+y");
   await app.waitUntil(() => performed.length === 1);
   expect(performed).toEqual(["quick-look"]);
+  expect(app.window("main").state()?.visible).toBe(true);
 
   // Keyboard shortcut: ⌘Return -> open on a fresh Files lens session.
   const openApp = await open("../App.tsx", {

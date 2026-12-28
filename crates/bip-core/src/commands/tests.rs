@@ -165,6 +165,7 @@ fn passes_configuration_as_environment_data_and_rechecks_approved_bytes() {
         args: &[],
         env: &Value::Null,
         cwd: None,
+        silent: false,
         approved: Some(b"different version"),
         timeout: Duration::from_secs(1),
     };

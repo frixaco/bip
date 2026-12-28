@@ -82,7 +82,7 @@ test("displayForPointer and paletteOrigin handle multi-monitor negative coordina
   expect(paletteOrigin(undefined, { width: 748, height: 476 })).toBe("center");
 });
 
-test("5-lens Tab/Shift+Tab cycling traverses all 5 lenses, clipboard hotkey toggles cleanly, and Servers handles errors and force-stop confirmation", async () => {
+test("5-lens Tab/Shift+Tab cycling traverses all 5 lenses, clipboard hotkey refocuses, and Servers handles errors and force-stop confirmation", async () => {
   let failServers = true;
   const serverOps: Array<{ method: string; id?: string; force?: boolean }> = [];
   const app = await open("../App.tsx", {
@@ -178,8 +178,11 @@ test("5-lens Tab/Shift+Tab cycling traverses all 5 lenses, clipboard hotkey togg
   await app.keyboard.press("shift+tab");
   await app.waitFor("id:history");
 
-  // Triggering clipboard.history hotkey while already on Clipboard lens hides cleanly (never gets stuck).
+  // Only an explicit close dismisses the lens.
   await Bip.request({ method: "run", id: "clipboard.history" });
+  await app.waitFor("id:history");
+  expect(app.window("main").state()?.visible).toBe(true);
+  await app.press("id:palette-close");
   await app.waitUntil(() => app.window("main").state()?.visible === false);
   // Triggering again reopens Clipboard cleanly.
   await Bip.request({ method: "run", id: "clipboard.history" });

@@ -74,21 +74,21 @@ function App(p: { interactive: boolean }) {
   const revision = signal(0);
   let execute: ((row: ResultRow, args: string[], background?: boolean) => void) | undefined;
   let search: ((text: string) => void) | undefined;
-  let currentPage: (() => string) | undefined;
   let resetPalette: (() => void) | undefined;
   let onPaletteHide: (() => void) | undefined;
   let activeScriptCount: (() => number) | undefined;
   let hiddenAt = 0;
 
-  function hide(clean = false) {
+  function hide() {
     visible.set(false);
-    hiddenAt = clean ? 0 : Date.now();
+    hiddenAt = Date.now();
     onPaletteHide?.();
     Window.get("main")?.hide();
   }
 
   function show(resume = false) {
     const win = Window.get("main");
+    if (visible()) return win?.focus();
     const ms = parseDurationMs(profile()?.values.launcher?.reopen_within, 30_000);
     if (!resume && (hiddenAt === 0 || Date.now() - hiddenAt >= ms)) resetPalette?.();
     const origin = position();
@@ -110,22 +110,8 @@ function App(p: { interactive: boolean }) {
   function settings(name = "general", row?: ResultRow) {
     assignment.set(row);
     section.set(name);
+    queueMicrotask(() => Window.get("settings")?.focus());
   }
-  const modalOpen = computed(() => !!section() || onboardingOpen());
-  let editing = false;
-  effect(() => {
-    const open = modalOpen();
-    if (open === editing) return;
-    editing = open;
-    queueMicrotask(() => {
-      if (disposed || modalOpen() !== open) return;
-      if (open) {
-        if (visible()) hide();
-      } else if (!visible()) {
-        show(true);
-      }
-    });
-  });
 
   const adjusted = signal(false);
   async function checkMixer() {
@@ -183,7 +169,7 @@ function App(p: { interactive: boolean }) {
         if (consumeSelfUpdateEvent()) return;
         const mode = profile()?.values.updates?.mode ?? "ask";
         await checkForUpdates({ quiet: true, force: true, mode });
-        if (!disposed && mode === "install" && readyUpdate()?.canInstall && !visible() && !cleaning()) {
+        if (!disposed && mode === "install" && readyUpdate()?.canInstall && !visible() && !section() && !cleaning()) {
           await installReadyUpdate({
             force: false,
             paletteVisible: visible(),
@@ -210,19 +196,13 @@ function App(p: { interactive: boolean }) {
         const id = ev.id;
         const args = ev.kind === "run" ? ev.args : [];
         if (id === "bip.toggle") {
-          if (section()) return section.set("");
-          if (onboardingOpen()) return Window.get("onboarding")?.focus();
-          return visible() ? hide() : show();
+          return show();
         }
         if (id.startsWith("app:")) return Bip.toggleApp(id.slice(4));
         const row = Bip.find(id);
         if (!row) {
-          section.set("");
-          if (!visible()) show(true);
+          show(true);
           return message.set("Command unavailable");
-        }
-        if (visible() && currentPage?.() === row.id && row.actions[0] === "view") {
-          return hide();
         }
         execute?.(row, args, true);
       }
@@ -261,7 +241,6 @@ function App(p: { interactive: boolean }) {
     };
     if (ev.kind === "toast" && ev.message) message.set(ev.message);
     else if (ev.kind === "hud" && ev.title) announce(ev.title, ev.detail ?? "");
-    else if (ev.kind === "close") hide(true);
     else if (ev.kind === "card-actions" && typeof ev.widget === "string" && ev.widget) {
       const next = Array.isArray(ev.actions) ? ev.actions : [];
       cardActions.update(prev => ({ ...prev, [ev.widget!]: next }));
@@ -282,7 +261,7 @@ function App(p: { interactive: boolean }) {
     const mode = profile()?.values.updates?.mode ?? "ask";
     await checkForUpdates({ quiet: true, mode });
     if (disposed) return;
-    if (mode === "install" && readyUpdate()?.canInstall && !visible() && !cleaning()) {
+    if (mode === "install" && readyUpdate()?.canInstall && !visible() && !section() && !cleaning()) {
       await installReadyUpdate({
         force: false,
         paletteVisible: visible(),
@@ -294,7 +273,6 @@ function App(p: { interactive: boolean }) {
     if (disposed || cleaning()) return;
     ready.then(() => openLink(url)).then(link => {
       if (disposed || !link || cleaning()) return;
-      section.set("");
       show(true);
       if (link.kind === "search") search?.(link.text);
       else execute?.(link.row, link.args);
@@ -304,16 +282,17 @@ function App(p: { interactive: boolean }) {
   // An NSPanel can take the real keyboard even in a background-only AppKit host.
   return <>
     <Window id="main" title="Bip" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false}
+      level="normal"
       transparent backdrop={windowBackdrop(focused(), !!profile()?.reduceTransparency)}
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
-      onFocusChange={({ focused: next }) => { focused.set(next); if (!next && visible()) hide(); }}>
-      <Palette hide={hide} show={() => { section.set(""); if (!visible()) show(true); }}
+      onFocusChange={({ focused: next }) => focused.set(next)}>
+      <Palette hide={hide} show={() => show(true)}
         visible={visible()} focused={focused()} settings={settings}
-        connect={(run, find, page, reset, onHide, activeScripts) => {
-          execute = run; search = find; currentPage = page; resetPalette = reset; onPaletteHide = onHide; activeScriptCount = activeScripts;
+        connect={(run, find, reset, onHide, activeScripts) => {
+          execute = run; search = find; resetPalette = reset; onPaletteHide = onHide; activeScriptCount = activeScripts;
         }}
-        clean={() => { cleaning.set(true); hide(true); }} />
+        clean={() => cleaning.set(true)} />
     </Window>
     <SettingsWindow close={() => section.set("")} />
     <OnboardingWindow />
@@ -322,7 +301,7 @@ function App(p: { interactive: boolean }) {
       <Island revision={revision()} openOn={profile()?.values.island?.open_on ?? "hover"} settings={() => settings("island")} />
     </If>
     <If when={cleaning()}>
-      <Cleaning close={warning => { cleaning.set(false); show(); if (warning) message.set(warning); }} />
+      <Cleaning close={warning => { cleaning.set(false); if (warning) message.set(warning); }} />
     </If>
   </>;
 }

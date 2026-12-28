@@ -452,7 +452,7 @@ A script command is an executable in `commands/` with a comment header. Your cur
 open -a Helium --args --remote-debugging-port=9222
 ```
 
-Up to three `# bip.argument = Label` lines ask for nonempty positional arguments, in order. Bip passes each answer as one argument, without shell interpolation. `# bip.cwd = <path>` sets the command's starting folder (expanding `~`, defaulting to your home folder when omitted). `# bip.timeout = 30s` is the default, in whole seconds from 1 to 3600. `silent` closes the palette, `hud` shows the final line for two seconds without taking focus, and `output` streams stdout into a dismissible view. Dismissing the view lets the command finish in the background. A failure shows the exit status and stderr.
+Up to three `# bip.argument = Label` lines ask for nonempty positional arguments, in order. Bip passes each answer as one argument, without shell interpolation. `# bip.cwd = <path>` sets the command's starting folder (expanding `~`, defaulting to your home folder when omitted). `# bip.timeout = 30s` is the default, in whole seconds from 1 to 3600. `silent` leaves the palette alone, `hud` shows the final line for two seconds without taking focus, and `output` streams stdout into a dismissible view. Dismissing the view lets the command finish in the background. Windows starts silent commands without waiting or tracking their children. Only launch errors are reported for these commands. For monitored commands, the timeout applies and a failure shows the exit status and stderr.
 
 You never have to create scripts or touch `config.toml` by hand: **Settings → Hotkeys** provides **+ Command** (a dedicated Command Editor with name & icon picker, multiline command, inline shortcut recorder, optional alias, `Run In` folder picker, output mode, up to three arguments, and `Show in root search`) and **+ Shortcut** (a searchable picker across installed apps, custom commands, built-in tools, and extensions). Both write the underlying executable script (`0755`) in `commands/` and `[hotkeys]`/`[aliases]`/`[hidden]` entries via the unified `commands.*` kernel API (`commands.list`, `commands.save`, `commands.delete`, `commands.targets`), rescanning the catalog immediately.
 
@@ -472,13 +472,15 @@ The login agent is opt-in through the signed package's General settings. Its reg
 
 ## The palette is a full window, and ⌘K lists what you can do with a row
 
+Settings opens in its own normal window. Each window stays open until you press Esc or its close button. Changing focus, running actions and opening the other window never dismiss it. `bip.toggle` and repeated view shortcuts show or refocus the palette. Extensions cannot dismiss it with `launcher.close`.
+
 The palette opens at its fixed full size (`748×476`) centered horizontally with its top edge 18% of the way down the usable part of the display, and it does not move or resize while you type. Across all 5 lenses (`All`, `Clipboard`, `Mixer`, `Files`, `Servers`, switched with `Tab`/`⇧Tab` or click), the `54 pt` top search/header bar stays locked at the top with a muted monochrome `16 pt` leading icon at the exact same coordinates, and the `38 pt` **lens strip** sits directly underneath it with zero vertical or horizontal shift (Clipboard uses stale-while-revalidate status and entry caching so switching `All` ↔ `Clipboard` never flickers). Below the lens strip sits the central content area (widgets, generic Pinned items, and Recent items on `All`, or the active lens view). There is no bulky bottom footer bar; a single subtle **`?`** button at bottom-right opens the keyboard shortcuts reference so central content expands vertically.
 
 | Moment | What happens |
 | --- | --- |
 | Esc | clears the text, then goes back one view, then closes the palette |
 | You close it halfway and reopen it within 30 seconds | the same view, text and selected row come back |
-| You reopen it later, or after an action ran | a clean start |
+| You reopen it later | a clean start |
 | Nothing matches | the list says so and offers nothing else |
 
 Web search is therefore something you ask for. A site shortcut is a short word followed by your search, such as `yt lofi`. Bip comes with `g` for Google, `yt` for YouTube, `gh` for GitHub and `tr` for Google Translate. Each is a quicklink whose alias is that word, so you change, remove and add them as quicklinks.
@@ -608,7 +610,7 @@ The kernel registers hotkeys through its platform trait, so reloading TSX never 
 | OS | Mechanism | Limits |
 | --- | --- | --- |
 | macOS | Carbon `RegisterEventHotKey` | No permission needed. The key is consumed system-wide, so ⌥1 stops typing its character while bound. macOS 15.0 refused Option-only hotkeys; Apple reversed that in 15.2. |
-| Windows | `RegisterHotKey` | Fails when another app already holds the key. |
+| Windows | `RegisterHotKey` and a low-level keyboard hook for Win chords and conflicts | The hook is refreshed on foreground changes. Secure desktops and system security shortcuts are outside its reach. |
 | Linux, Hyprland | Quickshell's `GlobalShortcut` under the app id `bip`, one per line of `[hotkeys]`, and a Lua file bip writes that binds each key to it | The shortcut protocol registers a name, not a key, so Hyprland's config must load bip's file: one line you add once. Hyprland 0.55 and later only, because bip writes Lua. |
 | Linux, elsewhere | the GlobalShortcuts portal where the desktop has one (KDE); otherwise a key binding in the compositor's own config that calls `bip run <action>` | The desktop may ask you to confirm or rebind a key. Whether the portal accepts a daemon with no window is not verified, and the compositor binding is the fallback. |
 
@@ -617,6 +619,8 @@ A key that cannot be registered stays in the file, and both the settings window 
 Tinycast's modifier-only bindings, double taps and hyper key need an event tap and the Accessibility permission. They come after M4.
 
 ## Clipboard history is captured by the kernel and pasted into the app you came from
+
+Clicking a row selects it for preview without writing to the clipboard or pasting. Enter pastes and leaves the palette open.
 
 Once you have opened clipboard history and allowed it, the kernel watches the clipboard from every launch, whether or not any window is open, and stores every format the source app offered, as Raycast does. The list sorts entries into text, links, emails, colors, images and files, and several files copied together are one entry. `clipboard.history` opens it as a palette view with its own hotkey, and a pane beside the list previews the selected entry. Enter pastes into the app you were in with the original formatting, ⌘Enter only copies, and [⌘K](#k-shows-every-action-with-raycasts-keys) has the rest. Copying something that is already in the history moves the old entry to the top. A pinned entry keeps its place. History starts empty: bip imports nothing from Tinycast.
 

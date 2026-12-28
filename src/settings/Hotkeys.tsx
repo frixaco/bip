@@ -13,7 +13,7 @@ import { CommandEditor, resolveCommandIcon, type ScriptCommand } from "./Command
 const values = () => profile()?.values;
 
 const COMMAND_PRESETS = [
-  { value: "bip.toggle", label: "Toggle Bip Launcher (bip.toggle)" },
+  { value: "bip.toggle", label: "Open Bip Launcher (bip.toggle)" },
   { value: "clipboard.history", label: "Clipboard History (clipboard.history)" },
   { value: "files.search", label: "Search Files (files.search)" },
   { value: "mixer", label: "Volume Mixer (mixer)" },

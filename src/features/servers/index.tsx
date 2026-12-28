@@ -34,7 +34,7 @@ const SERVERS_SHORTCUTS: readonly ShortcutHint[] = [
   { label: "Clear / Back", keys: "Esc" },
 ];
 
-export function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; hide: () => void }) {
+export function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void }) {
   const filter = signal("");
   const selectedId = signal<string | null>(null);
   const panel = signal(false);
@@ -89,10 +89,8 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
     try {
       if (action === "open") {
         await Bip.request({ method: "servers.open", id: row.id });
-        p.hide();
       } else if (action === "copy" && row.url) {
         await Bip.write(row.url, false);
-        p.hide();
       } else if (action === "stop") {
         await executeStop(row, false);
       }

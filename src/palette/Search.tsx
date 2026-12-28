@@ -54,7 +54,7 @@ export function Search(p: {
   page: string; query: string; revision: number; hidden: boolean; visible: boolean; error: string;
   toggleHidden: () => void;
   selectLens: (lens: LensId) => void;
-  set: (s: string) => void; fail: (s: string) => void; back: () => void; hide: () => void;
+  set: (s: string) => void; fail: (s: string) => void; back: () => void;
   settings: (section: string) => void; run: (item?: ResultRow, action?: string, args?: string[]) => void;
 }) {
   let field: CommandRef | undefined;
@@ -539,7 +539,7 @@ export function Search(p: {
       <If when={cards().length > 0}>
         <View class="absolute inset-x-0" style={{ top: SEARCH_HEIGHT + lensHeight() + updateBannerHeight() }}>
           <Widgets rows={cards()} selected={card()} select={card.set} visible={p.visible} active={active()}
-            hide={p.hide} settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
+            settings={() => p.settings("widgets")} error={p.fail} onReady={items => controls = items} />
         </View>
       </If>
       <If when={notice()}>

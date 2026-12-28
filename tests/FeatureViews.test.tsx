@@ -108,6 +108,13 @@ test("Clipboard History: clean header dropdown, split view with icons/pin, 3-row
   expect(app.texts()).toContain("Rex");
   expect(app.texts()).toContain("Plain Text · 19 chars");
 
+  await app.press("id:history-2");
+  await app.waitFor("id:history-color-swatch");
+  expect(calls.some(c => c.action === "paste")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => calls.some(c => c.action === "paste" && c.id === 2));
+  expect(app.shows("id:history-preview")).toBe(true);
+
   // HelpButton (?) opens shortcuts popover
   expect(app.shows("id:history-help")).toBe(true);
   await app.press("id:history-help");

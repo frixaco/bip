@@ -18,9 +18,10 @@ use std::{
     thread,
 };
 use windows::Win32::{
-    Foundation::{LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
     UI::{
+        Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
             KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
@@ -32,10 +33,10 @@ use windows::Win32::{
             VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
+            CallNextHookEx, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW,
             GetWindowThreadProcessId, HHOOK, KBDLLHOOKSTRUCT, MSG, PM_NOREMOVE, PeekMessageW,
             PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-            WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
+            WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
         },
     },
 };
@@ -44,6 +45,7 @@ const WM_UPDATE_BINDINGS: u32 = WM_USER + 1;
 const WM_HOOK_HOTKEY: u32 = WM_USER + 2;
 const WM_SET_CAPTURE: u32 = WM_USER + 3;
 const WM_CAPTURE_RESULT: u32 = WM_USER + 4;
+const WM_REFRESH_HOOK: u32 = WM_USER + 5;
 
 /// Maximum valid application hotkey ID per Win32 `RegisterHotKey` (`0x0000..=0xBFFF`).
 const MAX_HOTKEY_ID: i32 = 0xBFFF;
@@ -339,6 +341,16 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+// Windows can silently remove a timed-out low-level hook. Re-arm it as focus
+// moves between apps, without polling or dropping a key-up in flight.
+unsafe extern "system" fn foreground_changed(
+    _: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32,
+) {
+    unsafe {
+        let _ = PostThreadMessageW(GetCurrentThreadId(), WM_REFRESH_HOOK, WPARAM(0), LPARAM(0));
+    }
+}
+
 fn sync_hook(hook: &mut Option<HHOOK>) -> bool {
     let needed = HOOK_RUNTIME.with(|cell| {
         let rt = cell.borrow();
@@ -406,6 +418,15 @@ fn service() -> &'static HotkeyService {
                 let mut active_notify: Option<NotifyFn> = None;
                 let mut capture_cb: Option<CaptureFn> = None;
                 let mut hook: Option<HHOOK> = None;
+                // Let Windows grant foreground activation for intercepted Win chords.
+                // ID zero is reserved for the mask; only the hook dispatches the action.
+                let mask = unsafe { RegisterHotKey(None, 0, MOD_WIN, VK_MASK_NONAME.into()) };
+                let foreground = unsafe {
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None,
+                        Some(foreground_changed), 0, 0, WINEVENT_OUTOFCONTEXT,
+                    )
+                };
 
                 loop {
                     let rc = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
@@ -446,9 +467,17 @@ fn service() -> &'static HotkeyService {
                             capture_cb = if req.active { req.on_chord } else { None };
                             let _ = sync_hook(&mut hook);
                         }
+                    } else if msg.message == WM_REFRESH_HOOK {
+                        if hook.is_some()
+                            && let Ok(next) = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0) }
+                            && let Some(old) = hook.replace(next)
+                        {
+                            let _ = unsafe { UnhookWindowsHookEx(old) };
+                        }
                     } else if msg.message == WM_HOTKEY {
                         let id = msg.wParam.0 as i32;
-                        let capturing = HOOK_RUNTIME.with(|c| c.borrow().capture_active);
+                        let capturing = HOOK_RUNTIME.with(|c| c.borrow().capture_active)
+                            && foreground_belongs_to_current_process();
                         if !capturing && let Some((_, action, _, _)) = registered.get(&id) {
                             focus::remember_foreground();
                             if let Some(ref notify) = active_notify {
@@ -488,6 +517,10 @@ fn service() -> &'static HotkeyService {
                             DispatchMessageW(&msg);
                         }
                     }
+                }
+                let _ = unsafe { UnhookWinEvent(foreground) };
+                if mask.is_ok() {
+                    let _ = unsafe { UnregisterHotKey(None, 0) };
                 }
             });
         let thread_id = tid_rx.recv().unwrap_or(0);
@@ -557,6 +590,11 @@ fn apply_diff(
             warnings.push(format!("{chord}: unsupported Windows shortcut"));
             continue;
         };
+        // The shell can claim Win chords after login, even after registration succeeds.
+        if mods & MOD_WIN.0 != 0 {
+            next_hook_bindings.insert((mods, vk), action);
+            continue;
+        }
         let Some(id) = alloc_hotkey_id(registered, next_id) else {
             next_hook_bindings.insert((mods, vk), action);
             continue;

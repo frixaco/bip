@@ -99,7 +99,7 @@ export function General() {
       <ToggleOnboarding />
 
       <View class={`${cardSurface} px-4 py-1`}>
-        <Option title="Open Bip" note="Global shortcut to toggle Bip" configPath={overridePath("hotkeys")}>
+        <Option title="Open Bip" note="Global shortcut to show or focus Bip" configPath={overridePath("hotkeys")}>
           <Control id="go-hotkeys" label={toggleKey()} press={() => section.set("hotkeys")} />
         </Option>
         <Option title="Start at login" note={loginNote()}>

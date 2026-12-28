@@ -7,6 +7,12 @@
   "schemes": ["bip"],
   "capabilities": {
     "application": true,
+    "fs": {
+      "read": [
+        "${homeDir}/AppData/Local/bip/clipboard/images",
+        "${homeDir}/Library/Application Support/com.frixaco.bip/clipboard/images"
+      ]
+    },
     "notifications": true,
     "picker": true,
     "statusBar": true,

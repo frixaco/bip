@@ -113,7 +113,7 @@ function Player(p: { track?: Track; status: string; checking: boolean; toggling:
 export function Widgets(p: {
   rows: string[][]; visible: boolean; active: boolean; selected: number; select: (index: number) => void;
   onReady: (controls: (id: string) => CardAction[]) => void;
-  settings: () => void; error: (message: string) => void; hide: () => void;
+  settings: () => void; error: (message: string) => void;
 }) {
   const grid = computed(() => {
     let index = 0;
@@ -156,8 +156,7 @@ export function Widgets(p: {
       }
       await Bip.media(action);
       if (started !== session) return;
-      if (action === "open") p.hide();
-      else if (hasPlayer()) {
+      if (action !== "open" && hasPlayer()) {
         if (toggle) toggling.set(true);
         media.refetch();
       }
