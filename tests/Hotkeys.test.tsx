@@ -56,6 +56,8 @@ test("custom hotkeys rebind in Settings, focus Bip, toggle apps without flashing
   });
 
   await app.waitFor("Suggestions");
+  await app.type("id:palette", "37 * 23");
+  await app.waitFor("851");
 
   // 1. Settings shows the custom toggle shortcut and lets the user rebind it directly in place on the row.
   await app.keyboard.press("mod+,");
@@ -68,9 +70,12 @@ test("custom hotkeys rebind in Settings, focus Bip, toggle apps without flashing
   await app.waitUntil(() => hotkeys["alt+space"] === "bip.toggle" && hotkeys["cmd+space"] === undefined);
   await app.press("id:settings-general");
   await app.waitFor("⌥Space");
-  // 2. Refocusing the palette leaves Settings open.
+  // 2. A covered palette is still open, even past the reopen timeout.
+  await app.clock!.fastForward(45000);
+  expect(app.window("settings").state()?.focused).toBe(true);
   await Bip.request({ method: "run", id: "bip.toggle" });
-  await app.waitFor("Suggestions");
+  await app.waitUntil(() => app.window("main").state()?.focused === true);
+  expect(app.shows("851")).toBe(true);
   expect(app.window("settings").state()?.visible).toBe(true);
   await app.window("settings").pressClose();
   await app.press("id:palette-close");

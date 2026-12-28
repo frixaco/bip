@@ -279,10 +279,11 @@ function App(p: { interactive: boolean }) {
     }).catch(fail);
   }));
 
-  // An NSPanel can take the real keyboard even in a background-only AppKit host.
+  // A nonactivating popup can take the keyboard behind the active app.
+  // Float only while focused so Settings and other apps can cover it again.
   return <>
     <Window id="main" title="Bip" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false}
-      level="normal"
+      level={p.interactive && focused() ? "floating" : "normal"}
       transparent backdrop={windowBackdrop(focused(), !!profile()?.reduceTransparency)}
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
