@@ -1498,7 +1498,9 @@ mod tests {
                 let view = share_package(path).unwrap().GetView().unwrap();
                 let items = view.GetStorageItemsAsync().unwrap().join().unwrap();
                 assert_eq!(items.Size().unwrap(), 1);
-                assert_eq!(items.GetAt(0).unwrap().Path().unwrap().to_os_string(), path);
+                // WinRT expands short names in the temporary directory path.
+                let shared = items.GetAt(0).unwrap().Path().unwrap().to_os_string();
+                assert_eq!(fs::canonicalize(shared).unwrap(), path.canonicalize().unwrap());
                 assert_eq!(
                     view.Properties().unwrap().Title().unwrap().to_os_string(),
                     path.file_name().unwrap()
