@@ -1029,6 +1029,7 @@ fn share_package(path: &Path) -> windows::core::Result<DataPackage> {
 }
 
 fn share(path: &Path) -> windows::core::Result<()> {
+    use std::sync::Arc;
     use windows::{
         Foundation::TypedEventHandler,
         Win32::{
@@ -1045,7 +1046,7 @@ fn share(path: &Path) -> windows::core::Result<()> {
     let _guard = SHARING
         .try_lock()
         .map_err(|_| Error::new(E_FAIL, "Share is busy"))?;
-    let package = AgileReference::new(&share_package(path)?)?;
+    let package = Arc::new(AgileReference::new(&share_package(path)?)?);
     let interop = factory::<DataTransferManager, IDataTransferManagerInterop>()?;
     // Never attach a socket request to another application's window.
     let hwnd = unsafe { GetForegroundWindow() };
@@ -1056,8 +1057,13 @@ fn share(path: &Path) -> windows::core::Result<()> {
     }
     let manager: DataTransferManager = unsafe { interop.GetForWindow(hwnd) }?;
     let (tx, rx) = mpsc::channel();
+    // A failed unsubscribe must not leave this item available to later requests.
+    let pending = Arc::downgrade(&package);
     let handler = TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(
         move |_, args| {
+            let Some(package) = pending.upgrade() else {
+                return Ok(());
+            };
             let result = (|| args.ok()?.Request()?.SetData(&package.resolve()?))();
             let _ = tx.send(result.clone());
             result
@@ -1074,6 +1080,7 @@ fn share(path: &Path) -> windows::core::Result<()> {
             )
         })?
     });
+    drop(package);
     manager.RemoveDataRequested(token)?;
     result
 }

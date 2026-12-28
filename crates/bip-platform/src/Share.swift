@@ -1,10 +1,16 @@
 import AppKit
 
+// Claim the picker before queuing UI work. Never replace a file while the
+// user is choosing where to send it.
+private let shareSlot = DispatchSemaphore(value: 1)
+
 @_cdecl("bip_share_file")
-func shareFile(_ url: NSURL) {
+func shareFile(_ url: NSURL) -> Bool {
+    guard shareSlot.wait(timeout: .now()) == .success else { return false }
     DispatchQueue.main.async {
         FileShare.present(url as URL)
     }
+    return true
 }
 
 // A socket request can arrive without a visible palette. Keep the picker and
@@ -17,8 +23,10 @@ private final class FileShare: NSObject, @MainActor NSSharingServicePickerDelega
 
     static func present(_ url: URL) {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
-            ?? NSScreen.main else { return }
-        current?.picker.close()
+            ?? NSScreen.main else {
+            shareSlot.signal()
+            return
+        }
         let share = FileShare(url, screen.visibleFrame)
         current = share
         share.anchor.orderFrontRegardless()
@@ -40,7 +48,9 @@ private final class FileShare: NSObject, @MainActor NSSharingServicePickerDelega
     }
 
     func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {
+        guard Self.current === self else { return }
         anchor.orderOut(nil)
-        if Self.current === self { Self.current = nil }
+        Self.current = nil
+        shareSlot.signal()
     }
 }

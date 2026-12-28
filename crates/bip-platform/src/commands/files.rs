@@ -61,11 +61,14 @@ pub(in crate::commands) fn copy(board: &impl Pasteboard, url: &NSURL, paste: boo
 
 pub(in crate::commands) fn share(url: Retained<NSURL>) -> Result<(), String> {
     unsafe extern "C" {
-        fn bip_share_file(url: *const NSURL);
+        fn bip_share_file(url: *const NSURL) -> bool;
     }
     // SAFETY: Swift retains the borrowed URL when dispatching to the main queue.
-    unsafe { bip_share_file(Retained::as_ptr(&url)) };
-    Ok(())
+    if unsafe { bip_share_file(Retained::as_ptr(&url)) } {
+        Ok(())
+    } else {
+        Err("Share is busy".into())
+    }
 }
 
 fn item_url(path: &Path) -> Result<Retained<NSURL>, String> {
