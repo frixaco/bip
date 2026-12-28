@@ -270,6 +270,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows",
+ "windows-collections",
  "windows-core",
 ]
 

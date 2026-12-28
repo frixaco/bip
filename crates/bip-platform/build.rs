@@ -11,6 +11,7 @@ fn main() {
         _ => panic!("Unsupported Mac architecture"),
     };
     let sources = [
+        "src/Share.swift",
         "src/Translation.swift",
         "src/Windows.swift",
         "src/SwitcherPanel.swift",

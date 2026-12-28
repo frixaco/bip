@@ -15,15 +15,9 @@ mod mac {
     use super::OpenWith;
     use crate::{Bundle, Mac, pasteboard::Pasteboard};
     use block2::RcBlock;
-    use objc2::{
-        available, class, msg_send,
-        rc::{Allocated, Retained, autoreleasepool},
-        runtime::AnyObject,
-    };
+    use objc2::rc::{Retained, autoreleasepool};
     use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
-    use objc2_foundation::{
-        NSArray, NSBundle, NSError, NSFileManager, NSOperationQueue, NSPoint, NSString, NSURL,
-    };
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSFileManager, NSString, NSURL};
     use std::{
         collections::HashSet,
         path::{Component, Path},
@@ -66,27 +60,15 @@ pub(in crate::commands) fn copy(board: &impl Pasteboard, url: &NSURL, paste: boo
 }
 
 pub(in crate::commands) fn share(url: Retained<NSURL>) -> Result<(), String> {
-    if !available!(macos = 13.0) {
-        return Err("Sharing requires macOS 13 or later".into());
+    unsafe extern "C" {
+        fn bip_share_file(url: *const NSURL) -> bool;
     }
-    // showRelativeToRect: requires mouseDown. The standard Share menu item also
-    // works for keyboard actions, with no dependency on the palette's lifetime.
-    // SAFETY: mainQueue owns the block and the retained URL is thread-safe. All
-    // AppKit objects live on the main thread through synchronous menu tracking.
-    unsafe {
-        NSOperationQueue::mainQueue().addOperationWithBlock(&RcBlock::new(move || {
-            let items = NSArray::from_slice(&[&*url]);
-            let alloc: Allocated<AnyObject> = msg_send![class!(NSSharingServicePicker), alloc];
-            let picker: Retained<AnyObject> = msg_send![alloc, initWithItems: &*items];
-            let item: Retained<AnyObject> = msg_send![&*picker, standardShareMenuItem];
-            let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
-            let _: () = msg_send![&*menu, addItem: &*item];
-            let point: NSPoint = msg_send![class!(NSEvent), mouseLocation];
-            let _: bool = msg_send![&*menu, popUpMenuPositioningItem: &*item,
-                atLocation: point, inView: None::<&AnyObject>];
-        }));
+    // SAFETY: Swift retains the borrowed URL when dispatching to the main queue.
+    if unsafe { bip_share_file(Retained::as_ptr(&url)) } {
+        Ok(())
+    } else {
+        Err("Share is busy".into())
     }
-    Ok(())
 }
 
 fn item_url(path: &Path) -> Result<Retained<NSURL>, String> {
