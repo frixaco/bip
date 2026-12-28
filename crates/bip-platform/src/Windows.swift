@@ -1,6 +1,23 @@
 import AppKit
 import ApplicationServices
 
+@_cdecl("bip_track_pointer")
+func trackPointer() {
+    DispatchQueue.main.async {
+        // Preserve intermediate trackpad positions when crossing narrow controls.
+        NSEvent.isMouseCoalescingEnabled = false
+        NSApp.keyWindow?.acceptsMouseMovedEvents = true
+        // Installed once at launch. New panels also need moves without a button down.
+        _ = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { notification in
+            MainActor.assumeIsolated {
+                (notification.object as? NSWindow)?.acceptsMouseMovedEvents = true
+            }
+        }
+    }
+}
+
 struct BipWindow: Codable {
     let id: UInt32
     let pid: Int32

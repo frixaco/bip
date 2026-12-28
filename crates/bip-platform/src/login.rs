@@ -59,6 +59,7 @@ mod mac {
     unsafe extern "C" {}
 
     unsafe extern "C" {
+        fn bip_track_pointer();
         fn dispatch_get_global_queue(priority: isize, flags: usize) -> *mut c_void;
         fn notify_register_dispatch(
             name: *const c_char,
@@ -280,6 +281,10 @@ fn preflight() -> Result<(Launch, Option<File>), String> {
     let agent = env::var_os("BIP_LAUNCH_AGENT").is_some_and(|v| v == "1")
         && unsafe { libc::getppid() } == 1;
     let launch = route(status, agent, || kickstart().map(|_| ()))?;
+    if launch != Launch::HandedOff && Mac.interactive() {
+        // SAFETY: The Swift bridge schedules AppKit setup on the main queue once per process.
+        unsafe { bip_track_pointer() };
+    }
     if status == LoginStatus::Unavailable || launch == Launch::HandedOff {
         return Ok((launch, None));
     }
