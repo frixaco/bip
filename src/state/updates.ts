@@ -72,18 +72,26 @@ let selfUpdateClearTimer: ReturnType<typeof setTimeout> | undefined;
 export const updateStatus: Accessor<UpdateStatusView> = () => statusSignal();
 export const readyUpdate: Accessor<ReadyUpdate | null> = computed(() => statusSignal().ready);
 
-function markSelfUpdateEcho() {
+// Both recording a check and preparing a restart emit `updates` before the
+// request returns. A second check would compete with NSH's install operation.
+async function requestWithUpdateEcho(payload: Record<string, unknown>): Promise<void> {
   selfUpdateEchoes++;
   if (selfUpdateClearTimer) clearTimeout(selfUpdateClearTimer);
   selfUpdateClearTimer = setTimeout(() => {
     selfUpdateEchoes = 0;
     selfUpdateClearTimer = undefined;
   }, 1000);
+  try {
+    await runtime.request(payload);
+  } catch (err) {
+    consumeSelfUpdateEvent();
+    throw err;
+  }
 }
 
 /**
  * Returns true if the incoming `updates` kernel event was emitted in response
- * to `updates.ts` recording its own check/ready state (preventing an echo loop).
+ * to the UI's own check or restart request.
  */
 export function consumeSelfUpdateEvent(): boolean {
   if (selfUpdateEchoes > 0) {
@@ -98,21 +106,16 @@ export function consumeSelfUpdateEvent(): boolean {
 }
 
 async function recordKernelUpdateCheck(force: boolean, ready: ReadyUpdate | null): Promise<void> {
-  markSelfUpdateEcho();
-  try {
-    const payload: Record<string, unknown> = {
-      method: "updates.check",
-      force,
-      recorded: true,
-    };
-    if (ready?.canInstall) {
-      payload.ready_version = ready.version;
-      payload.ready_notes = ready.notes ?? null;
-    }
-    await runtime.request(payload);
-  } catch {
-    if (selfUpdateEchoes > 0) selfUpdateEchoes--;
+  const payload: Record<string, unknown> = {
+    method: "updates.check",
+    force,
+    recorded: true,
+  };
+  if (ready?.canInstall) {
+    payload.ready_version = ready.version;
+    payload.ready_notes = ready.notes ?? null;
   }
+  await requestWithUpdateEcho(payload).catch(() => {});
 }
 
 /** @internal Swap native updater/bridge bindings and reset reactive state in tests. */
@@ -358,7 +361,7 @@ export async function installReadyUpdate(
     return;
   }
   try {
-    await runtime.request({
+    await requestWithUpdateEcho({
       method: "updates.restart",
       force: options?.force ?? true,
       palette_visible: options?.paletteVisible ?? false,

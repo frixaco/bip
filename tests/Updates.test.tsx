@@ -15,6 +15,7 @@ test("OTA package update takes priority and persists restart snapshot before res
   const progressSeen: (number | null)[] = [];
   let appChecked = false;
   let appRestarted = false;
+  let restartEchoConsumed = false;
 
   configureUpdaterForTest({
     checkForPackage: async () => ({
@@ -38,6 +39,8 @@ test("OTA package update takes priority and persists restart snapshot before res
         order.push(`rpc:updates.check:recorded=${String(payload.recorded)}:ready=${String(payload.ready_version ?? "")}`);
         return { skipped: false };
       }
+      // The kernel emits `updates` before returning the restart snapshot.
+      restartEchoConsumed = consumeSelfUpdateEvent();
       order.push(`rpc:${String(payload.method)}:force=${String(payload.force)}:vis=${String(payload.palette_visible)}:scripts=${String(payload.active_script_count)}`);
       return { ready: true };
     },
@@ -62,8 +65,11 @@ test("OTA package update takes priority and persists restart snapshot before res
   expect(readyUpdate()).toEqual(result);
   expect(updateStatus().phase).toBe("ready");
   expect(updateStatus().progress).toBe(1);
+  expect(consumeSelfUpdateEvent()).toBe(true);
 
   await installReadyUpdate({ force: true, paletteVisible: false, activeScriptCount: 0 });
+  expect(restartEchoConsumed).toBe(true);
+  expect(consumeSelfUpdateEvent()).toBe(false);
   expect(order).toEqual([
     "rpc:updates.check:recorded=true:ready=0.1.0",
     "rpc:updates.restart:force=true:vis=false:scripts=0",
@@ -229,6 +235,7 @@ test("failed updates.restart RPC prevents restart and surfaces error while keepi
   expect(updateStatus().phase).toBe("error");
   expect(updateStatus().message).toContain("Cleaning Mode");
   expect(readyUpdate()?.build).toBe(15);
+  expect(consumeSelfUpdateEvent()).toBe(false);
 
   configureUpdaterForTest(null);
 });
