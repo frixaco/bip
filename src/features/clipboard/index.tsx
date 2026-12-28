@@ -321,6 +321,7 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
         effectiveAction = "permissions";
       }
       if (effectiveAction === "copy-image-text") report("Reading text from image…");
+      const submitted = query();
       const result = await Bip.clipboard(
         effectiveAction === "keep" ? "paste" : effectiveAction,
         needsEntry ? id : 0,
@@ -328,7 +329,11 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
         "",
       ) as string;
       if (disposed) return;
-      report(result);
+      const copied = effectiveAction === "copy" || effectiveAction === "copy-image-text";
+      if (output && effectiveAction !== "quick-look" && submitted && query() === submitted && (copied || !result)) {
+        change("");
+        if (result) message.set({ text: result, error: false });
+      } else report(result);
     } catch (e) {
       if (!disposed) report(String(e), true);
     } finally {

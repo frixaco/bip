@@ -147,7 +147,11 @@ export function Palette(p: Props) {
     if (!row || !action || (running && !background)) return;
     const request = running = {};
     error.set("");
-    const input = page() === "web.search" ? `web ${query()}` : query();
+    const submitted = query();
+    const input = page() === "web.search" ? `web ${submitted}` : submitted;
+    function clearSubmitted() {
+      if (!background && running === request && query() === submitted) query.set("");
+    }
     const isScriptRun = action === "run";
     if (isScriptRun) runningScripts.update(n => n + 1);
     try {
@@ -157,11 +161,13 @@ export function Palette(p: Props) {
       if (POWER_ACTIONS.has(action)) {
         await runPower(action, row.target || undefined);
         if (running !== request) return;
+        clearSubmitted();
         return hud.set(`Keep Awake · ${power().label}`);
       }
       if (action === "extension") {
         const text = await Extensions.invoke(`action:${row.id.slice(4)}`, "");
         if (running !== request) return;
+        clearSubmitted();
         if (typeof text === "string") hud.set(text);
         return;
       }
@@ -180,10 +186,12 @@ export function Palette(p: Props) {
       if (action === "swap") { p.show(); return navigate("", Bip.calculationText(input, row.target, action)); }
       if (COPY_ACTIONS.has(action)) {
         const warning = await Bip.write(textForCopyAction(row, action, input), action === "paste");
+        if (running !== request) return;
         if (warning) {
           if (background) p.show();
           return error.set(warning);
         }
+        return clearSubmitted();
       } else {
         const result = (action === "run" ? await Bip.runCommand(row.id, input, args, output => {
           if (running === request) {
@@ -192,6 +200,7 @@ export function Palette(p: Props) {
           }
         }, token) : await Bip.perform(row.id, input, action, page() === "files.search", hidden(), args, token)) as Outcome | null;
         if (running !== request) return;
+        if (result?.kind === "done" || (!result && !REFRESH_ACTIONS.has(action) && action !== "quick-look")) clearSubmitted();
         if (result?.kind === "done" && result.mode === "hud") {
           prompt.set(undefined);
           return hud.set(result.output || "Finished");

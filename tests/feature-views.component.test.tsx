@@ -43,6 +43,8 @@ describe("Clipboard History component", () => {
           if (action === "status") {
             return { enabled: true, consented: true, always_allowed: true, running: true, warning: null, bytes: 4096 };
           }
+          if (action === "copy") return "Copied";
+          if (action === "paste") return "";
           if (action === "search") {
             return entries.filter(e =>
               (!kind || e.kind === kind)
@@ -104,11 +106,20 @@ describe("Clipboard History component", () => {
     expect(pasteIds()).toEqual([3]);
 
     // Selecting then pressing Enter pastes while preview stays mounted
+    await app.type("label:Search clipboard", "E85D");
+    await findGone(app, "gone.png");
     await app.press("#E85D3F");
     await find(app, "label:Color swatch #E85D3F");
     await app.keyboard.press("enter");
     expect(pasteIds()).toEqual([3, 2]);
+    await find(app, "gone.png");
     expect(app.shows("role:region[Clipboard preview]")).toBe(true);
+
+    await app.type("label:Search clipboard", "docs");
+    await findGone(app, "gone.png");
+    await app.keyboard.press("mod+enter");
+    expect(clipboardCalls.some(c => c.action === "copy" && c.id === 3)).toBe(true);
+    await find(app, "gone.png");
 
     // Help popover
     await app.press("label:Keyboard shortcuts");

@@ -6,6 +6,28 @@ import { SAFARI_ROW, makeProfile, mockPowerOff } from "./harness/fixtures";
 const SEARCH_INPUT = "label:Search apps, files, or calculate…";
 
 describe("Palette core flows", () => {
+  test("opening an app clears the submitted search only on success", async () => {
+    const attempts: string[] = [];
+    const app = await openApp({
+      bipNative: {
+        "Bip.search": [SAFARI_ROW],
+        "Bip.perform": (_id: string, query: string) => {
+          attempts.push(query);
+          if (attempts.length === 1) throw new Error("Launch failed");
+          return null;
+        },
+      },
+    });
+    await find(app, "Suggestions");
+    await app.type(SEARCH_INPUT, "safri");
+    await app.keyboard.press("enter");
+    await find(app, "label:Clear search");
+    await app.keyboard.press("enter");
+    expect(attempts).toEqual(["safri", "safri"]);
+    await findGone(app, "label:Clear search");
+    expect(app.shows("label:Palette lenses")).toBe(true);
+  });
+
   test("search, narrow and filter app actions with icons, destructive ordering, and keyboard focus restore", async () => {
     const app = await openApp({
       bipNative: { "Bip.search": [SAFARI_ROW] },

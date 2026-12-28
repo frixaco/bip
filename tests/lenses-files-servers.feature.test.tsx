@@ -114,6 +114,12 @@ describe("Lenses, Files search, Servers, and Clipboard transition flows", () => 
     await app.press("Force Stop");
     expect(serverOps).toEqual([{ method: "servers.stop", id: "srv-2", force: true }]);
 
+    await app.type(SERVERS_INPUT, "vite");
+    await findGone(app, "text:localhost:8080");
+    await app.keyboard.press("enter");
+    expect(serverOps.slice(1)).toEqual([{ method: "servers.open", id: "srv-1" }]);
+    await find(app, "text:localhost:8080");
+
     // Tab wraps Servers -> All; Shift+Tab walks backward
     await app.keyboard.press("tab");
     await find(app, "Suggestions");

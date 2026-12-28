@@ -48,6 +48,8 @@ describe("Calculator, exchange rates, site search, and translation flows", () =>
     expect(writes).toEqual([["10.5 kg", false]]);
     expect(remembered).toEqual([["10kg + 500g", "10.5 kg"]]);
 
+    await find(app, "Suggestions");
+    await app.type(SEARCH_INPUT, "10kg + 500g");
     await app.submit(SEARCH_INPUT);
     expect(writes).toEqual([["10.5 kg", false], ["10.5 kg", false]]);
     expect(remembered).toEqual([["10kg + 500g", "10.5 kg"], ["10kg + 500g", "10.5 kg"]]);
@@ -55,6 +57,8 @@ describe("Calculator, exchange rates, site search, and translation flows", () =>
     remembered.length = 0;
 
     // Recent answers strip duplicate "= <answer>" suffix
+    await find(app, "Suggestions");
+    await app.type(SEARCH_INPUT, "10kg + 500g");
     await find(app, "role:region[Recent calculations]");
     expect(app.texts()).toContain("15% tip on $8");
     expect(app.texts()).toContain("9.20 USD");
@@ -215,14 +219,18 @@ describe("Calculator, exchange rates, site search, and translation flows", () =>
     await app.type(SEARCH_INPUT, "ish");
     await app.submit(SEARCH_INPUT);
     expect(writes).toEqual([["Now is now", false]]);
+    expect(requests).toEqual(["hello in german", "今は今 in engl"]);
     writes.length = 0;
 
+    await find(app, "Suggestions");
+    await app.paste(SEARCH_INPUT, { text: "今は今 in english" });
+    await find(app, "Now is now");
     await app.keyboard.press("mod+k");
     await find(app, "Paste Translation");
     await app.press("label:Actions >> Copy Translation");
 
     expect(writes).toEqual([["Now is now", false]]);
     expect(history).toEqual([]);
-    expect(requests).toEqual(["hello in german", "今は今 in engl"]);
+    expect(requests).toEqual(["hello in german", "今は今 in engl", "今は今 in english"]);
   });
 });

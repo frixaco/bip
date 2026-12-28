@@ -85,6 +85,7 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
       confirmForce.set(row);
       return;
     }
+    const submitted = filter();
     error.set("");
     try {
       if (action === "open") {
@@ -92,8 +93,9 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
       } else if (action === "copy" && row.url) {
         await Bip.write(row.url, false);
       } else if (action === "stop") {
-        await executeStop(row, false);
+        return executeStop(row, false);
       }
+      if (filter() === submitted) filter.set("");
     } catch (e) {
       error.set(String(e));
     }

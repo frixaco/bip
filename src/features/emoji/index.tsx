@@ -249,10 +249,12 @@ export function Emoji(p: { back: () => void; settings: () => void }) {
       return editing.set(base);
     }
     const resolved = symbol ? symbol : applyPreferredTone(base, preferredTone());
+    const submitted = query();
     busy = true;
     try {
       const result = await Bip.write(action === "code" ? unicode(resolved) : resolved, action === "paste" || action === "keep");
       if (disposed) return;
+      if (!result && submitted && query() === submitted) change("");
       message.set(result);
     } catch (e) {
       if (!disposed) message.set(String(e));

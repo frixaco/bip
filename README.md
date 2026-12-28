@@ -131,7 +131,7 @@ For fast local TSX iteration against an already-installed `~/Applications/Bip.ap
 
 ## Quick start (Windows 11)
 
-The palette and Settings are independent windows. Esc or the close button dismisses each one. Shortcuts bring the palette forward, even when it is already open. Windows starts `silent` commands without waiting for exit or applying a timeout. Use `hud` or `output` for exit errors and timeouts.
+The palette and Settings are independent windows. Esc or the close button dismisses each one. Shortcuts bring the palette forward, even when it is already open. Opening, copying, pasting or running a result clears the search on success and keeps the current lens open. Windows starts `silent` commands without waiting for exit or applying a timeout. Use `hud` or `output` for exit errors and timeouts.
 
 Requires Rust, Visual Studio C++ Build Tools + Windows 11 SDK, and Zig (`mise install` reads `mise.toml`). The first run fetches the pinned NSH `0.11.0` Windows SDK into `target/`.
 

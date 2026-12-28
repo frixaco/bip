@@ -479,6 +479,7 @@ The palette opens at its fixed full size (`748×476`) centered horizontally with
 | Moment | What happens |
 | --- | --- |
 | Esc | clears the text, then goes back one view, then closes the palette |
+| You open, copy, paste or run a result | success clears the submitted search in place; failures, previews and edits made while the action runs keep the text |
 | You close it halfway and reopen it within 30 seconds | the same view, text and selected row come back |
 | You reopen it later | a clean start |
 | Nothing matches | the list says so and offers nothing else |
