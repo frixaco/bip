@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
+    ApplicationModel::DataTransfer::{DataPackage, DataRequestedEventArgs, DataTransferManager},
     Win32::{
         Foundation::{CloseHandle, HANDLE, HWND, LPARAM, NTSTATUS, WPARAM},
         Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
@@ -1008,8 +1009,78 @@ pub(crate) fn trash(path: &Path, expected: (u64, u64)) -> Result<(), String> {
     }
 }
 
+fn share_package(path: &Path) -> windows::core::Result<DataPackage> {
+    use windows::{
+        Storage::{IStorageItem, StorageFile, StorageFolder},
+        core::{HSTRING, Interface},
+    };
+    use windows_collections::IIterable;
+
+    let name = HSTRING::from(path.as_os_str());
+    let item: IStorageItem = if path.is_dir() {
+        StorageFolder::GetFolderFromPathAsync(&name)?.join()?.cast()?
+    } else {
+        StorageFile::GetFileFromPathAsync(&name)?.join()?.cast()?
+    };
+    let data = DataPackage::new()?;
+    data.Properties()?.SetTitle(&item.Name()?)?;
+    data.SetStorageItemsReadOnly(&IIterable::<IStorageItem>::from(vec![Some(item)]))?;
+    Ok(data)
+}
+
+fn share(path: &Path) -> windows::core::Result<()> {
+    use windows::{
+        Foundation::TypedEventHandler,
+        Win32::{
+            Foundation::E_FAIL,
+            UI::{
+                Shell::IDataTransferManagerInterop, WindowsAndMessaging::GetWindowThreadProcessId,
+            },
+        },
+        core::{AgileReference, Error, factory},
+    };
+
+    // DataRequested is per window. Overlapping handlers could supply the wrong file.
+    static SHARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SHARING
+        .try_lock()
+        .map_err(|_| Error::new(E_FAIL, "Share is busy"))?;
+    let package = AgileReference::new(&share_package(path)?)?;
+    let interop = factory::<DataTransferManager, IDataTransferManagerInterop>()?;
+    // Never attach a socket request to another application's window.
+    let hwnd = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid != std::process::id() {
+        return Err(Error::new(E_FAIL, "Focus Bip before sharing"));
+    }
+    let manager: DataTransferManager = unsafe { interop.GetForWindow(hwnd) }?;
+    let (tx, rx) = mpsc::channel();
+    let handler = TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(
+        move |_, args| {
+            let result = (|| args.ok()?.Request()?.SetData(&package.resolve()?))();
+            let _ = tx.send(result.clone());
+            result
+        },
+    );
+    let token = manager.DataRequested(&handler)?;
+    // Windows can accept the call without requesting data if the window loses focus.
+    // Wait on the command worker only until handoff, never for the user's choice.
+    let result = unsafe { interop.ShowShareUIForWindow(hwnd) }.and_then(|_| {
+        rx.recv_timeout(Duration::from_secs(5)).map_err(|_| {
+            Error::new(
+                E_FAIL,
+                "Windows did not request the item. Run Bip without administrator privileges and retry.",
+            )
+        })?
+    });
+    manager.RemoveDataRequested(token)?;
+    result
+}
+
 pub(crate) fn file_action(action: &str, path: &Path) -> Result<(), String> {
     match action {
+        "share" => super::win_util::with_mta(|| share(path)).map_err(|e| e.to_string()),
         "duplicate" => {
             let parent = path.parent().ok_or("Missing parent folder")?;
             let stem = path
@@ -1408,6 +1479,27 @@ mod tests {
             "unexpected stdout: {:?}",
             rpc.stdout
         );
+    }
+
+    #[test]
+    fn share_supplies_one_storage_item_with_its_original_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("résumé 2.txt");
+        fs::write(&file, "hello").unwrap();
+        super::super::win_util::with_mta(|| {
+            for path in [file.as_path(), dir.path()] {
+                let view = share_package(path).unwrap().GetView().unwrap();
+                let items = view.GetStorageItemsAsync().unwrap().join().unwrap();
+                assert_eq!(items.Size().unwrap(), 1);
+                assert_eq!(items.GetAt(0).unwrap().Path().unwrap().to_os_string(), path);
+                assert_eq!(
+                    view.Properties().unwrap().Title().unwrap().to_os_string(),
+                    path.file_name().unwrap()
+                );
+            }
+            fs::remove_file(&file).unwrap();
+            assert!(share_package(&file).is_err());
+        });
     }
 
     #[test]
