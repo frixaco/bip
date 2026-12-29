@@ -285,6 +285,15 @@ export function quit() {
 
 // Order file saves with watcher events, including rapid successive changes to one setting.
 let pending: Promise<unknown> = Promise.resolve();
+let saving: Promise<boolean> | undefined;
+
+export async function flushProfileChanges() {
+  // Rebinding a shortcut can queue a second edit after the first one resolves.
+  while (saving) {
+    if (!(await saving)) throw new Error(message() || "Could not save settings before updating.");
+  }
+}
+
 function update(load: () => Promise<unknown>): Promise<boolean> {
   const next = pending.then(async (): Promise<boolean> => {
     try {
@@ -314,4 +323,9 @@ export const save = (
   group: string,
   key: string,
   value: string | number | boolean | string[] | string[][] | null,
-): Promise<boolean> => update(() => Bip.edit(group, key, value));
+): Promise<boolean> => {
+  const write = update(() => Bip.edit(group, key, value));
+  saving = write;
+  void write.then(() => { if (saving === write) saving = undefined; });
+  return write;
+};

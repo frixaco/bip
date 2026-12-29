@@ -1,4 +1,5 @@
 import { appInfo, computed, openUrl, signal, type Accessor } from "nsh";
+import { Application } from "nsh/desktop";
 import {
   checkForPackage,
   checkForUpdate,
@@ -11,7 +12,7 @@ import {
   type UpdateProgress,
 } from "nsh/updater";
 import { Bip } from "bip-native";
-import { profile } from "./profile";
+import { flushProfileChanges, profile } from "./profile";
 
 export type ReadyUpdate = {
   kind: "package" | "app";
@@ -361,16 +362,24 @@ export async function installReadyUpdate(
     return;
   }
   try {
+    await flushProfileChanges();
     await requestWithUpdateEcho({
       method: "updates.restart",
       force: options?.force ?? true,
       palette_visible: options?.paletteVisible ?? false,
       active_script_count: options?.activeScriptCount ?? 0,
     });
-    if (ready.kind === "package") {
-      await runtime.restartToPackage();
-    } else {
-      await runtime.installAndRestart();
+    // NSH restarts skip quitRequest. Close the guard on actual quit, never
+    // during staging: an install error must leave the live session running.
+    const off = Application.on("quit", () => Bip.prepareQuit());
+    try {
+      if (ready.kind === "package") {
+        await runtime.restartToPackage();
+      } else {
+        await runtime.installAndRestart();
+      }
+    } finally {
+      off();
     }
   } catch (err) {
     statusSignal.set({

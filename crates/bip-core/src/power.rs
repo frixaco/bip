@@ -76,27 +76,21 @@ fn save(data: &Path, saved: &Saved) -> io::Result<()> {
     crate::store::write_atomic(&data.join("power.json"), &bytes)
 }
 
-/// Apply a pre-restart Keep Awake snapshot into `power.json` so the next `Manager::start`
-/// resumes the active session cleanly without relying on untyped JSON manipulation.
+/// The session file tracks every change, including stops after staging an update.
+/// Only seed a missing file from a manual session, never from an automatic hold.
 pub(crate) fn restore_restart_snapshot(data: &Path, keep_awake: &crate::updater::KeepAwakeSnapshot) {
-    if !keep_awake.active {
+    if !keep_awake.active
+        || !keep_awake.manual
+        || data.join("power.json").try_exists().unwrap_or(true)
+    {
         return;
     }
-    let power_path = data.join("power.json");
-    let mut saved: Saved = fs::read(&power_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    let manual = if keep_awake.manual {
-        Some(keep_awake.until_epoch.filter(|&t| t > 0).unwrap_or(0))
-    } else {
-        keep_awake.until_epoch.filter(|&t| t > 0)
+    let until = keep_awake.until_epoch.filter(|&t| t > 0);
+    let saved = Saved {
+        manual: Some(until.unwrap_or(0)),
+        until,
+        ..Default::default()
     };
-    if let Some(target) = manual {
-        saved.manual = Some(target);
-        saved.until = (target > 0).then_some(target);
-    }
-    saved.suppression = None;
     let _ = save(data, &saved);
 }
 
@@ -270,11 +264,7 @@ impl Manager {
         }
         let opts = Options::from_settings(settings);
         let manual = run.sessions.saved.manual.is_some();
-        let until_epoch = run
-            .sessions
-            .saved
-            .until
-            .or_else(|| run.sessions.saved.manual.filter(|&t| t > 0));
+        let until_epoch = run.sessions.saved.manual.filter(|&t| t > 0);
         Some(crate::updater::KeepAwakeSnapshot {
             active,
             manual,

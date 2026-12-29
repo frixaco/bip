@@ -1225,6 +1225,46 @@ mod tests {
     }
 
     #[test]
+    fn update_restart_preserves_custom_bindings_and_newer_power_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let data = dir.path().join("data");
+        let open = || Kernel::open(bip_platform::Native, config.clone(), data.clone()).unwrap();
+        let kernel = open();
+        kernel
+            .edit("hotkeys", "ctrl+alt+space", json!("bip.toggle"))
+            .unwrap();
+        kernel.edit("keep_awake", "lid_closed", json!(false)).unwrap();
+        kernel
+            .edit("keep_awake", "stop_at_battery", json!(37))
+            .unwrap();
+        let profile = fs::read(config.join("config.toml")).unwrap();
+        let snapshot = crate::updater::KeepAwakeSnapshot {
+            active: true,
+            manual: true,
+            until_epoch: Some(1_900_000_000),
+            lid_closed: true,
+            ..Default::default()
+        };
+        kernel.updater.prepare_restart(Some(snapshot), None).unwrap();
+        // A session stopped after the snapshot must not be resurrected on launch.
+        let power = json!({
+            "manual": null, "suppression": null, "duration": 1800,
+            "until": null, "saw_power": false, "withheld": true
+        });
+        fs::write(data.join("power.json"), power.to_string()).unwrap();
+        drop(kernel);
+        let next = open();
+        let settings = next.current_settings();
+        assert_eq!(settings.hotkeys["ctrl+alt+space"], "bip.toggle");
+        assert_eq!(settings.keep_awake.lid_closed, Some(false));
+        assert_eq!(settings.keep_awake.stop_at_battery, Some(37));
+        assert_eq!(fs::read(config.join("config.toml")).unwrap(), profile);
+        let saved = fs::read(data.join("power.json")).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), power);
+    }
+
+    #[test]
     fn reload_with_broken_config_sets_warning_and_returns_err_without_deadlocking() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
