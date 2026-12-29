@@ -129,6 +129,20 @@ roots = ["~/Projects", "~/Documents"]
 
 For fast local TSX iteration against an already-installed `~/Applications/Bip.app`, see `./scripts/local-patch` in [AGENTS.md](AGENTS.md#commands).
 
+### Publishing from the release Mac
+
+By default, a push only updates Git. Builds run locally on an Apple silicon Mac. The first release builds both native archives. Later UI-only releases reuse those archives when cached and add a signed OTA patch. Devices that missed a native release can still download the archive they need.
+
+Installed copies with this updater check GitHub Releases every five minutes by default. **Ask** downloads an update and waits for you to restart. **Install** waits until Bip is idle. **Off** disables background checks. An explicit `updates.check_interval_hours` overrides the interval. A custom `updates.feed_url` overrides GitHub, including the local development feed.
+
+`scripts/push-release` builds the committed `HEAD` without uploading. The first release and native changes require a Developer ID Application identity, the keys listed by `scripts/release-patch --help`, authenticated `gh`, Python 3, LLVM with LLD, `cargo-xwin` and the `x86_64-pc-windows-msvc` Rust target. Review the [Microsoft license](https://go.microsoft.com/fwlink/?LinkId=2086102) before using `cargo-xwin`. The Windows output is a portable x64 update ZIP, without an installer or Authenticode signature. Apple notarization is separate.
+
+Inspect the dry run in `target/push-release/dry-run/<tag>/`. It contains the macOS arm64 `.tar.gz`, Windows x64 `.zip`, `.nshpkg`, `latest.json` and `latest.json.sig`. A dry run never publishes or enables the hook.
+
+To opt into **automatic public releases**, copy `scripts/push-release` to `.git/hooks/reference-transaction` on the release Mac only, preserving executable permissions. Do this only if the hook is unused. Refresh the copy when the publisher changes. Remove it to stop publishing.
+
+The hook queues a background build after a successful push to `origin/main` from that checkout. It requires Git's default remote-tracking refs and reflogs. Fetches, other branches and failed pushes do nothing. Check `target/push-release/publish.log` for results and GitHub for leftover drafts before retrying with `scripts/push-release --publish origin/main`.
+
 ## Quick start (Windows 11)
 
 The palette and Settings are independent windows. Esc or the close button dismisses each one. Shortcuts bring the palette forward, even when it is already open. Opening, copying, pasting or running a result clears the search on success and keeps the current lens open. Windows starts `silent` commands without waiting for exit or applying a timeout. Use `hud` or `output` for exit errors and timeouts.

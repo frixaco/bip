@@ -79,12 +79,13 @@ Items that cannot be verified headlessly or need dedicated measurement/VM runs b
 
 ## 4. Already Built on `main` (Verified Baseline)
 
-Implemented across `crates/bip-core`, `crates/bip-platform`, `crates/bip-calc`, `crates/bip-cli`, `ext/bip-native`, and `src/` with **265 Rust tests + 86 UI tests** passing and boundary/CI checks active.
+Implemented across `crates/bip-core`, `crates/bip-platform`, `crates/bip-calc`, `crates/bip-cli`, `ext/bip-native`, and `src/` with local tests and boundary checks.
 
 ### Groundwork, Kernel & Infrastructure
 - [x] `G-1` Pinned NSH `0.11.0` via `scripts/nsh` (with isolated dev/test profiles).
 - [x] `M1-01` Workspace layout (`bip-core`, `bip-platform`, `bip-calc`, `bip-cli`, `ext/bip-native`, `App.tsx`, `src/`), accessory app (`LSUIElement`), no Dock icon.
-- [x] `M1-02` GitHub Actions CI (`.github/workflows/ci.yml`) running boundary checks, `cargo test --workspace`, `scripts/nsh check`, and all `tests/*.test.tsx`.
+- [x] `M1-02` Local verification with `scripts/check-boundaries`, `scripts/check-tests`, `cargo test --workspace`, `scripts/nsh check`, and `scripts/nsh test tests/*.test.ts*`.
+- [x] Local release dry run on Apple silicon: `codesign` verified the Mac archive's app, `llvm-readobj` found no Visual C++ redistributable imports in either Windows x64 executable, and NSH verified the signed patch, both archive hashes and update selection. Running this cross-build on Windows and delivering it through GitHub Releases remain unverified.
 - [x] `M1-03` Automated boundary enforcement (`scripts/check-boundaries`).
 - [x] `M1-04` Packaging script (`scripts/package`) bundling `Bip.app`, `Contents/Helpers/bip`, `Contents/Library/LaunchAgents/com.frixaco.bip.agent.plist`, Extension SDK, Hardened Runtime signing, and `codesign --verify --deep --strict`.
 - [x] `M1-05` Unified kernel API (`crates/bip-core/src/api.rs`) & typed `Event` stream behind trait-abstracted `bip_platform::Platform`.

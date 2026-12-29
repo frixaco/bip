@@ -15,7 +15,7 @@ Usage: scripts/local-patch [OPTIONS]
 Build and serve a signed local NSH 0.11 OTA patch for the installed Bip.app.
 
 Options:
-  --build N         Override build number (default: auto-increment in target/local-updates/.build, starting at 2)
+  --build N         Override build number (default: Unix time or the next local build, whichever is higher)
   --port PORT       Loopback HTTP port (default: 4199)
   --out DIR         Output/serve directory (default: target/local-updates)
   --key-dir DIR     Signing key directory (default: ${BIP_SIGNING_DIR:-$HOME/.config/bip-signing})
@@ -118,6 +118,9 @@ if [ -z "$build" ]; then
     base_build=$(python3 -c 'import json; print(json.load(open("nsh.json")).get("build", 1))' 2>/dev/null || echo 1)
     build=$((base_build + 1))
   fi
+  # Public builds use the same counter. A low local build would be ignored.
+  now=$(date +%s)
+  if [ "$now" -gt "$build" ]; then build=$now; fi
 fi
 
 # Collect existing .nshpkg files as --previous-package inputs for zstd delta patches.

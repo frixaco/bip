@@ -1124,6 +1124,7 @@ dependencies = [
  "glidesort",
  "globset",
  "heed",
+ "ignore",
  "libc",
  "memchr",
  "memmap2",

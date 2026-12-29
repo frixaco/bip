@@ -410,23 +410,14 @@ fn updates_settings_validate_serialize_and_expose_schema() {
     let defaults = empty.settings().unwrap();
     assert_eq!(defaults.updates_mode(), "ask");
     assert_eq!(defaults.updates_feed_url(), DEFAULT_UPDATE_FEED_URL);
-    assert_eq!(
-        defaults.updates_check_interval_hours(),
-        DEFAULT_UPDATE_CHECK_INTERVAL_HOURS
-    );
+    assert_eq!(defaults.updates_check_interval().as_secs(), 300);
 
     // Explicit clamping guard on direct struct construction
     let mut clamped = defaults.clone();
     clamped.updates.check_interval_hours = Some(0);
-    assert_eq!(
-        clamped.updates_check_interval_hours(),
-        MIN_UPDATE_CHECK_INTERVAL_HOURS
-    );
+    assert_eq!(clamped.updates_check_interval().as_secs(), 3600);
     clamped.updates.check_interval_hours = Some(999);
-    assert_eq!(
-        clamped.updates_check_interval_hours(),
-        MAX_UPDATE_CHECK_INTERVAL_HOURS
-    );
+    assert_eq!(clamped.updates_check_interval().as_secs(), 168 * 3600);
 
     // Valid overrides
     fs::write(
@@ -446,7 +437,7 @@ check_interval_hours = 12
         settings.updates_feed_url(),
         "https://updates.example.com/bip/manifest.json"
     );
-    assert_eq!(settings.updates_check_interval_hours(), 12);
+    assert_eq!(settings.updates_check_interval().as_secs(), 12 * 3600);
 
     // JSON serialization
     let json = serde_json::to_value(&settings).unwrap();

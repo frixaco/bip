@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Build a pushed Bip revision locally. Only --publish writes to GitHub."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = "frixaco/bip"
+WINDOWS = "x86_64-pc-windows-msvc"
+ROOT = Path.cwd()
+CACHE = ROOT / "target/push-release"
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def run(*args, cwd=ROOT):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def stamp(source, version, build):
+    # NSH checks the package's required module version *before* offering it.
+    # Old shells must take the native archive even after subsequent UI pushes.
+    config = source / "nsh.json"
+    app = json.loads(config.read_text())
+    app.update(version=version, build=build)
+    config.write_text(json.dumps(app, indent=2))
+    lock = source / "nsh.lock"
+    modules = json.loads(lock.read_text())
+    native = next(m for m in modules["packages"] if m["name"] == "bip-native")
+    old = f'version = "{native["version"]}"'
+    new = f'version = "{version}"'
+    native["version"] = version
+    lock.write_text(json.dumps(modules, indent=2))
+    for name in ["ext/bip-native/Cargo.toml", "Cargo.lock"]:
+        path = source / name
+        prefix = 'name = "bip-native"\n'
+        text = path.read_text()
+        if text.count(prefix + old) != 1:
+            sys.exit(f"Check bip-native version in {name} against nsh.lock")
+        path.write_text(text.replace(prefix + old, prefix + new))
+
+
+def build_windows(source, out, version):
+    stage = source / "out/windows"
+    # Match NSH's portable runner: the CLI cannot depend on a separate VC++ install.
+    os.environ["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"] = "-C target-feature=+crt-static"
+    run("scripts/nsh", "package", "--target", "windows", "-o", stage, cwd=source)
+    run(
+        "cargo",
+        "xwin",
+        "build",
+        "--locked",
+        "--release",
+        "--target",
+        WINDOWS,
+        "-p",
+        "bip-cli",
+        cwd=source,
+    )
+    app = stage / "Bip"
+    (app / "bin").mkdir()
+    shutil.copy2(source / "target" / WINDOWS / "release/bip.exe", app / "bin")
+    # Reuse the same SDK, license and bundled extensions as the Mac archive.
+    resources = source / "out/Bip.app/Contents/Resources"
+    for name in ["Extensions", "ExtensionSDK"]:
+        shutil.copytree(resources / name, app / name)
+    shutil.copy2(source / "LICENSE", app)
+    for binary in ["Bip.exe", "bin/bip.exe"]:
+        with (app / binary).open("rb") as f:
+            if f.read(2) != b"MZ":
+                sys.exit(f"Invalid Windows executable: {binary}")
+    shutil.make_archive(str(out / f"Bip-{version}-windows-x86_64"), "zip", stage, "Bip")
+
+
+def current(sha):
+    return output("gh", "api", f"repos/{REPO}/git/ref/heads/main", "--jq", ".object.sha") == sha
+
+
+def after_push():
+    # Git also updates the remote-tracking ref on fetch. Only a successful
+    # push writes this reflog entry, and only the committed phase sees it.
+    if sys.argv[1:] != ["committed"]:
+        return
+    for line in sys.stdin:
+        _, sha, ref = line.split()
+        if ref != "refs/remotes/origin/main" or not sha.strip("0"):
+            continue
+        if output("git", "reflog", "-1", "--format=%H %gs", ref) != f"{sha} update by push":
+            return
+        CACHE.mkdir(parents=True, exist_ok=True)
+        log = CACHE / "publish.log"
+        with log.open("a") as stream:
+            subprocess.Popen(
+                [sys.executable, "-u", __file__, "--publish", sha],
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=stream,
+                start_new_session=True,
+            )
+        print(f"Bip: queued {sha[:10]} (see {log})", file=sys.stderr)
+
+
+def release(sha, publish):
+    if publish and not current(sha):
+        print("Skipped: main has moved.")
+        return
+    releases = json.loads(
+        output(
+            "gh",
+            "release",
+            "list",
+            "-R",
+            REPO,
+            "--exclude-drafts",
+            "--exclude-pre-releases",
+            "--json",
+            "tagName,isLatest",
+        )
+    )
+    latest = next((r["tagName"] for r in releases if r["isLatest"]), None)
+    if releases and not latest:
+        sys.exit("Cannot determine the current public release")
+    app = json.loads(output("git", "show", f"{sha}:nsh.json"))
+    version = app["version"]
+    build = max(int(time.time()), app["build"] + 1)
+    local_build = ROOT / "target/local-updates/.build"
+    if local_build.exists():
+        build = max(build, int(local_build.read_text()) + 1)
+    previous = CACHE / "assets" / (latest or "none")
+    native = True
+    if latest:
+        match = re.fullmatch(r"v(\d+\.\d+\.\d+)-b(\d+)", latest)
+        if not match:
+            sys.exit(f"Unrecognized latest release: {latest}")
+        base = output("gh", "api", f"repos/{REPO}/git/ref/tags/{latest}", "--jq", ".object.sha")
+        run("git", "merge-base", "--is-ancestor", base, sha)
+        paths = output("git", "diff", "--no-renames", "--name-only", "-z", base, sha).split("\0")
+        changes = [
+            p
+            for p in paths
+            if p
+            and not p.startswith(("docs/", "tests/", ".github/"))
+            and p not in ("README.md", "TODO.md", "AGENTS.md", ".gitignore")
+        ]
+        if not changes:
+            print("No application changes.")
+            return
+        version = match[1]
+        build = max(build, int(match[2]) + 1)
+        native = any(
+            p not in ("App.tsx", "theme.json", "tsconfig.json") and not p.startswith("src/")
+            for p in changes
+        )
+        if not previous.is_dir():
+            native = True
+    if native:
+        major, minor, patch = map(int, version.split("."))
+        requested = tuple(map(int, app["version"].split(".")))
+        version = ".".join(map(str, max((major, minor, patch + 1), requested)))
+    tag = f"v{version}-b{build}"
+    print(f"{sha}: {tag} ({'native' if native else 'OTA'})", flush=True)
+    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+        source = Path(tmp)
+        with subprocess.Popen(["git", "archive", sha], stdout=subprocess.PIPE) as archive:
+            subprocess.run(["tar", "-xf", "-", "-C", source], stdin=archive.stdout, check=True)
+            if archive.wait():
+                sys.exit("Cannot export pushed revision")
+        stamp(source, version, build)
+        for key in output("git", "rev-parse", "--local-env-vars").splitlines():
+            os.environ.pop(key, None)
+        target = CACHE / "target"
+        target.mkdir(exist_ok=True)
+        (source / "target").symlink_to(target)
+        out = source / "assets-release"
+        out.mkdir()
+        archives = [
+            out / f"Bip-{version}-{suffix}" for suffix in ("macos-aarch64.tar.gz", "windows-x86_64.zip")
+        ]
+        flags = []
+        if native:
+            if not os.environ.get("BIP_SIGN_IDENTITY"):
+                identities = re.findall(
+                    r'\b([A-F0-9]{40}) "Developer ID Application:',
+                    output("security", "find-identity", "-v", "-p", "codesigning"),
+                )
+                if len(identities) != 1:
+                    sys.exit("Set BIP_SIGN_IDENTITY to the Developer ID signing identity")
+                os.environ["BIP_SIGN_IDENTITY"] = identities[0]
+            if os.environ["BIP_SIGN_IDENTITY"] == "-":
+                sys.exit("Refusing ad hoc release signing")
+            run("scripts/package", "--archive", "out", cwd=source)
+            shutil.move(source / "out" / archives[0].name, archives[0])
+            build_windows(source, out, version)
+            for old in sorted(previous.glob("Bip-*")):
+                if old.name.endswith((".tar.gz", ".zip")):
+                    flags += ["--previous", old]
+        else:
+            # Keep the native fallback for devices that missed that release.
+            for path in archives:
+                os.link(previous / path.name, path)
+            for old in previous.glob("*.nshpkg"):
+                flags += ["--previous-package", old]
+        run("scripts/release-patch", "-o", out, "--tag", tag, *flags, *archives, cwd=source)
+        manifest = json.loads((out / "latest.json").read_text())
+        if manifest["package"]["requires"]["bip-native"]["version"] != version:
+            sys.exit("Unsafe package: missing native version gate")
+        if set(manifest["platforms"]) != {"macos-aarch64", "windows-x86_64"}:
+            sys.exit("Incomplete platform coverage")
+        if not publish:
+            dest = CACHE / "dry-run" / tag
+            dest.parent.mkdir(exist_ok=True)
+            out.rename(dest)
+            print(f"Dry run complete: {dest}. No release published.")
+            return
+        if not current(sha):
+            print("Skipped: main changed during build.")
+            return
+        dest = CACHE / "assets" / tag
+        dest.parent.mkdir(exist_ok=True)
+        out.rename(dest)
+        run(
+            "gh",
+            "release",
+            "create",
+            tag,
+            "-R",
+            REPO,
+            "--target",
+            sha,
+            "--draft",
+            "--title",
+            f"Bip {version} ({build})",
+            "--notes",
+            f"Built from {sha}",
+            *sorted(dest.iterdir()),
+        )
+        if not current(sha):
+            sys.exit(f"Main moved during upload. Left {tag} as a draft.")
+        run("gh", "release", "edit", tag, "-R", REPO, "--draft=false", "--latest")
+        if previous.is_dir():
+            shutil.rmtree(previous)
+
+
+if __name__ == "__main__":
+    if Path(__file__).name == "reference-transaction" and sys.argv[1:2] != ["--publish"]:
+        after_push()
+        sys.exit(0)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("revision", nargs="?", default="HEAD")
+    args = parser.parse_args()
+    CACHE.mkdir(parents=True, exist_ok=True)
+    os.environ.pop("CARGO_TARGET_DIR", None)
+    os.environ["PATH"] = (
+        f"{ROOT}/target/push-tools/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld@20/bin:"
+        + os.environ["PATH"]
+    )
+    with (CACHE / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        release(output("git", "rev-parse", "--verify", f"{args.revision}^{{commit}}"), args.publish)

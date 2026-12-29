@@ -9,8 +9,8 @@ use toml_edit::DocumentMut;
 pub const ISLAND_MODULES: &[&str] = &["servers", "shelf"];
 pub const DEFAULT_ISLAND_MODULES: &[&str] = &["ai-usage/limits", "servers", "shelf"];
 pub const DEFAULT_UPDATE_FEED_URL: &str =
-    "https://github.com/frixaco/bip/releases/latest/download/manifest.json";
-pub const DEFAULT_UPDATE_CHECK_INTERVAL_HOURS: u32 = 24;
+    "https://github.com/frixaco/bip/releases/latest/download/latest.json";
+pub const DEFAULT_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(300);
 pub const MIN_UPDATE_CHECK_INTERVAL_HOURS: u32 = 1;
 pub const MAX_UPDATE_CHECK_INTERVAL_HOURS: u32 = 168;
 
@@ -363,13 +363,14 @@ impl Settings {
             .unwrap_or(DEFAULT_UPDATE_FEED_URL)
     }
 
-    pub fn updates_check_interval_hours(&self) -> u32 {
-        self.updates
-            .check_interval_hours
-            .unwrap_or(DEFAULT_UPDATE_CHECK_INTERVAL_HOURS)
-            .clamp(
-                MIN_UPDATE_CHECK_INTERVAL_HOURS,
-                MAX_UPDATE_CHECK_INTERVAL_HOURS,
-            )
+    pub fn updates_check_interval(&self) -> Duration {
+        let Some(hours) = self.updates.check_interval_hours else {
+            return DEFAULT_UPDATE_CHECK_INTERVAL;
+        };
+        let hours = hours.clamp(
+            MIN_UPDATE_CHECK_INTERVAL_HOURS,
+            MAX_UPDATE_CHECK_INTERVAL_HOURS,
+        );
+        Duration::from_secs(u64::from(hours) * 3600)
     }
 }

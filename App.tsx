@@ -149,6 +149,15 @@ function App(p: { interactive: boolean }) {
       ],
     });
   });
+  async function updateInBackground(force = false) {
+    if (disposed) return;
+    const mode = profile()?.values.updates?.mode ?? "ask";
+    if (mode === "off") return;
+    if (force || !readyUpdate()) await checkForUpdates({ quiet: true, force, mode });
+    if (disposed || profile()?.values.updates?.mode !== "install" || !readyUpdate()?.canInstall) return;
+    if (visible() || section() || onboardingOpen() || cleaning() || activeScriptCount?.()) return;
+    await installReadyUpdate({ force: false });
+  }
   async function event(ev: KernelEvent) {
     if (disposed) return;
     switch (ev.kind) {
@@ -165,19 +174,9 @@ function App(p: { interactive: boolean }) {
         return fileRevision.update(n => n + 1);
       case "audio":
         return checkMixer();
-      case "updates": {
+      case "updates":
         if (consumeSelfUpdateEvent()) return;
-        const mode = profile()?.values.updates?.mode ?? "ask";
-        await checkForUpdates({ quiet: true, force: true, mode });
-        if (!disposed && mode === "install" && readyUpdate()?.canInstall && !visible() && !section() && !cleaning()) {
-          await installReadyUpdate({
-            force: false,
-            paletteVisible: visible(),
-            activeScriptCount: activeScriptCount?.() ?? 0,
-          });
-        }
-        return;
-      }
+        return updateInBackground(true);
       case "reload":
         if (!(await Extensions.list()).some(e => e.name === ev.name && e.enabled)) return message.set("Extension unavailable");
         if (disposed) return;
@@ -256,19 +255,10 @@ function App(p: { interactive: boolean }) {
   ready.then(checkMixer).catch(fail);
   ready.then(() => runPower("status")).catch(fail);
   ready.then(() => initOnboarding()).catch(fail);
-  ready.then(async () => {
-    if (disposed) return;
-    const mode = profile()?.values.updates?.mode ?? "ask";
-    await checkForUpdates({ quiet: true, mode });
-    if (disposed) return;
-    if (mode === "install" && readyUpdate()?.canInstall && !visible() && !section() && !cleaning()) {
-      await installReadyUpdate({
-        force: false,
-        paletteVisible: visible(),
-        activeScriptCount: activeScriptCount?.() ?? 0,
-      });
-    }
-  }).catch(() => {});
+  ready.then(() => updateInBackground()).catch(fail);
+  // The kernel persists the network cadence. Retry a deferred restart when idle.
+  const updateTimer = setInterval(() => void updateInBackground().catch(fail), 60_000);
+  cleanup(() => clearInterval(updateTimer));
   cleanup(UrlScheme.on("open", ({ url }) => {
     if (disposed || cleaning()) return;
     ready.then(() => openLink(url)).then(link => {

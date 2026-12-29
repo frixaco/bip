@@ -5,13 +5,12 @@
 //! Cryptographic verification (Ed25519 manifest/package/delta signatures) and
 //! archive downloads are handled by NSH 0.11's `nsh/updater` runtime.
 
-use crate::config::{MAX_UPDATE_CHECK_INTERVAL_HOURS, MIN_UPDATE_CHECK_INTERVAL_HOURS};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const RESTART_STATE_FILE: &str = "update-restart.json";
@@ -188,7 +187,7 @@ impl UpdateManager {
         inner.state.clone()
     }
 
-    pub fn is_check_due(&self, now_epoch: u64, interval_hours: u32) -> bool {
+    pub fn is_check_due(&self, now_epoch: u64, interval: Duration) -> bool {
         let last = self
             .0
             .lock()
@@ -197,12 +196,7 @@ impl UpdateManager {
         let Some(last) = last else {
             return true;
         };
-        let clamped_hours = interval_hours.clamp(
-            MIN_UPDATE_CHECK_INTERVAL_HOURS,
-            MAX_UPDATE_CHECK_INTERVAL_HOURS,
-        );
-        let interval_secs = u64::from(clamped_hours) * 3600;
-        now_epoch.saturating_sub(last) >= interval_secs
+        now_epoch.saturating_sub(last) >= interval.as_secs()
     }
 
     pub fn prepare_restart(
@@ -341,29 +335,26 @@ mod tests {
     }
 
     #[test]
-    fn record_check_persists_cadence_and_clamps_interval() {
+    fn record_check_persists_cadence() {
         let dir = tempdir().unwrap();
         let mgr = UpdateManager::open(dir.path().to_path_buf());
         assert_eq!(mgr.status(), UpdateState::Idle);
         assert_eq!(mgr.last_checked_epoch(), None);
-        assert!(mgr.is_check_due(1_700_000_000, 24));
+        let interval = crate::config::DEFAULT_UPDATE_CHECK_INTERVAL;
+        assert!(mgr.is_check_due(1_700_000_000, interval));
 
         let state = mgr.record_check(1_700_000_000);
         assert_eq!(state, UpdateState::UpToDate);
         assert_eq!(mgr.last_checked_epoch(), Some(1_700_000_000));
-        assert!(!mgr.is_check_due(1_700_000_000 + 3600 * 23, 24));
-        assert!(mgr.is_check_due(1_700_000_000 + 3600 * 24, 24));
-
-        // Clamping: 0 hours clamps to MIN (1h), 999 clamps to MAX (168h).
-        assert!(!mgr.is_check_due(1_700_000_000 + 1800, 0));
-        assert!(mgr.is_check_due(1_700_000_000 + 3600, 0));
-        assert!(!mgr.is_check_due(1_700_000_000 + 3600 * 167, 999));
-        assert!(mgr.is_check_due(1_700_000_000 + 3600 * 168, 999));
+        assert!(!mgr.is_check_due(1_700_000_299, interval));
+        assert!(mgr.is_check_due(1_700_000_300, interval));
 
         // Persisted across reopen.
         let reopened = UpdateManager::open(dir.path().to_path_buf());
         assert_eq!(reopened.last_checked_epoch(), Some(1_700_000_000));
-        assert!(!reopened.is_check_due(1_700_000_000 + 1000, 24));
+        assert!(!reopened.is_check_due(1_700_000_299, interval));
+        assert!(!reopened.is_check_due(1_700_000_000 + 3600 * 23, Duration::from_secs(86400)));
+        assert!(reopened.is_check_due(1_700_000_000 + 86400, Duration::from_secs(86400)));
     }
 
     #[test]

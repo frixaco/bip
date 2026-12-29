@@ -573,7 +573,7 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                 }
                 let settings = k.current_settings();
                 let mode = settings.updates_mode();
-                let interval_hours = settings.updates_check_interval_hours();
+                let interval = settings.updates_check_interval();
                 if !force && mode == "off" {
                     return Ok(json!({
                         "skipped": true,
@@ -581,7 +581,7 @@ pub fn dispatch<P: Platform>(k: &Kernel<P>, request: Value) -> Result<Value, Str
                         "status": updates_status_json(k, manager),
                     }));
                 }
-                if !force && !manager.is_check_due(now_epoch, interval_hours) {
+                if !force && !manager.is_check_due(now_epoch, interval) {
                     return Ok(json!({
                         "skipped": true,
                         "reason": "not_due",
@@ -666,16 +666,16 @@ fn updates_status_json<P: Platform>(
     let settings = k.current_settings();
     let mode = settings.updates_mode();
     let feed_url = settings.updates_feed_url();
-    let interval_hours = settings.updates_check_interval_hours();
+    let interval = settings.updates_check_interval();
     let now_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let check_due = mode != "off" && manager.is_check_due(now_epoch, interval_hours);
+    let check_due = mode != "off" && manager.is_check_due(now_epoch, interval);
     json!({
         "mode": mode,
         "feedUrl": feed_url,
-        "checkIntervalHours": interval_hours,
+        "checkIntervalHours": interval.as_secs_f64() / 3600.0,
         "currentVersion": env!("CARGO_PKG_VERSION"),
         "lastCheckedEpoch": manager.last_checked_epoch(),
         "checkDue": check_due,
@@ -900,7 +900,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(status["mode"], "ask");
-        assert_eq!(status["checkIntervalHours"], 24);
+        assert_eq!(status["checkIntervalHours"], 5.0 / 60.0);
+        assert_eq!(
+            status["feedUrl"],
+            "https://github.com/frixaco/bip/releases/latest/download/latest.json"
+        );
         assert_eq!(status["state"]["state"], "idle");
         assert_eq!(status["checkDue"], true);
 
