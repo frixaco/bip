@@ -79,11 +79,13 @@ function App(p: { interactive: boolean }) {
   let activeScriptCount: (() => number) | undefined;
   let hiddenAt = 0;
 
-  function hide() {
-    visible.set(false);
-    hiddenAt = Date.now();
-    onPaletteHide?.();
+  function hide(forAction = false) {
     Window.get("main")?.hide();
+    visible.set(false);
+    // A user reopening during a launch starts fresh. Only the action itself
+    // can resume the submitted search for a prompt or failure.
+    hiddenAt = forAction ? 0 : Date.now();
+    if (!forAction) onPaletteHide?.();
   }
 
   function show(resume = false) {
@@ -276,7 +278,7 @@ function App(p: { interactive: boolean }) {
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
       onFocusChange={({ focused: next }) => focused.set(next)}>
-      <Palette hide={hide} show={() => show(true)}
+      <Palette hide={() => hide()} show={() => show(true)} hideForAction={() => hide(true)}
         visible={visible()} focused={focused()} settings={settings}
         connect={(run, find, reset, onHide, activeScripts) => {
           execute = run; search = find; resetPalette = reset; onPaletteHide = onHide; activeScriptCount = activeScripts;

@@ -14,6 +14,7 @@ import { Search } from "./Search";
 
 type Props = {
   hide: () => void;
+  hideForAction: () => void;
   show: () => void;
   visible: boolean;
   focused?: boolean;
@@ -61,6 +62,10 @@ const REFRESH_ACTIONS = new Set([
   "favorite", "unfavorite", "move-up", "move-down", "forget", "exclude", "duplicate", "trash", "delete-link",
 ]);
 const POWER_ACTIONS = new Set(["start", "stop", "extend", "toggle"]);
+const EXIT_ACTIONS = new Set([
+  ...COPY_ACTIONS, ...POWER_ACTIONS, "extension", "run", "open", "open-with", "reveal", "link",
+  "contents", "info", "terminal", "edit", "copy-file", "paste-file", "restart-app",
+]);
 
 function textForCopyAction(row: ResultRow, action: string, input: string) {
   switch (action) {
@@ -149,8 +154,14 @@ export function Palette(p: Props) {
     error.set("");
     const submitted = query();
     const input = page() === "web.search" ? `web ${submitted}` : submitted;
+    const exiting = !background && EXIT_ACTIONS.has(action);
+    if (exiting) p.hideForAction();
+    function resume() {
+      // Once output is streaming, dismissing it must stick across later chunks.
+      if ((background || exiting) && prompt()?.result.kind !== "running") p.show();
+    }
     function clearSubmitted() {
-      if (!background && running === request && query() === submitted) query.set("");
+      if (exiting && query() === submitted) query.set("");
     }
     const isScriptRun = action === "run";
     if (isScriptRun) runningScripts.update(n => n + 1);
@@ -188,25 +199,25 @@ export function Palette(p: Props) {
         const warning = await Bip.write(textForCopyAction(row, action, input), action === "paste");
         if (running !== request) return;
         if (warning) {
-          if (background) p.show();
+          resume();
           return error.set(warning);
         }
         return clearSubmitted();
       } else {
         const result = (action === "run" ? await Bip.runCommand(row.id, input, args, output => {
           if (running === request) {
-            if (background) p.show();
+            resume();
             prompt.set({ row, action, args, result: { kind: "running", output } });
           }
         }, token) : await Bip.perform(row.id, input, action, page() === "files.search", hidden(), args, token)) as Outcome | null;
         if (running !== request) return;
-        if (result?.kind === "done" || (!result && !REFRESH_ACTIONS.has(action) && action !== "quick-look")) clearSubmitted();
+        if (!result || result.kind === "done") clearSubmitted();
         if (result?.kind === "done" && result.mode === "hud") {
           prompt.set(undefined);
           return hud.set(result.output || "Finished");
         }
         if (result && (result.kind !== "done" || result.mode !== "silent")) {
-          if (background) p.show();
+          resume();
           return prompt.set({ row, action, result, args });
         }
         prompt.set(undefined);
@@ -217,7 +228,7 @@ export function Palette(p: Props) {
       }
     } catch (e) {
       if (running !== request) return;
-      if (background) p.show();
+      resume();
       const task = prompt();
       if (action === "run" && row.kind === "Script") {
         const output = task?.result.kind === "running" ? task.result.output : "";
@@ -257,14 +268,16 @@ export function Palette(p: Props) {
           settings={p.settings} run={run} error={error()} fail={error.set} />
       }</Each>
       <If when={page() === "clipboard.history"}>
-        <History back={back} settings={() => p.settings("clipboard")} selectLens={selectLens} />
+        <History back={back} hide={p.hideForAction} show={p.show} settings={() => p.settings("clipboard")} selectLens={selectLens} />
       </If>
-      <If when={page() === "emoji"}><Emoji back={back} settings={() => p.settings()} /></If>
+      <If when={page() === "emoji"}>
+        <Emoji back={back} hide={p.hideForAction} show={p.show} settings={() => p.settings()} />
+      </If>
       <If when={page() === "mixer"}>
         <Mixer back={back} selectLens={selectLens} />
       </If>
       <If when={page() === "servers"}>
-        <ServersView selectLens={selectLens} back={back} />
+        <ServersView selectLens={selectLens} back={back} hide={p.hideForAction} show={p.show} />
       </If>
       <If when={extensions()}>
         <View class={searchBar} desktop={{ windowDrag: true }}>

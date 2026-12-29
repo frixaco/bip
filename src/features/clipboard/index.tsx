@@ -101,7 +101,10 @@ function ClipboardRowLeading(p: {
   );
 }
 
-export function History(p: { back: () => void; settings: () => void; selectLens?: (lens: LensId) => void }) {
+export function History(p: {
+  back: () => void; settings: () => void; selectLens?: (lens: LensId) => void;
+  hide: () => void; show: () => void;
+}) {
   let field: CommandRef | undefined;
   let fromActions = false;
   let busy = false;
@@ -273,6 +276,7 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
     const output = [
       "copy", "copy-image-text", "paste", "keep", "paste-plain", "paste-png", "open", "reveal", "quick-look", "share",
     ].includes(effectiveAction);
+    const exiting = output && !["keep", "quick-look", "share"].includes(effectiveAction);
     const needsEntry = output || ["pin", "unpin", "delete", "edit", "rename"].includes(effectiveAction);
     const row = rows().find(entry => entry.id === id);
     if (needsEntry && (!row || entries.loading() || (output && row.missing))) return;
@@ -320,8 +324,8 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
         prompted.set(true);
         effectiveAction = "permissions";
       }
-      if (effectiveAction === "copy-image-text") report("Reading text from image…");
       const submitted = query();
+      if (exiting) p.hide();
       const result = await Bip.clipboard(
         effectiveAction === "keep" ? "paste" : effectiveAction,
         needsEntry ? id : 0,
@@ -330,12 +334,15 @@ export function History(p: { back: () => void; settings: () => void; selectLens?
       ) as string;
       if (disposed) return;
       const copied = effectiveAction === "copy" || effectiveAction === "copy-image-text";
+      if (exiting && !copied && result) p.show();
       if (output && effectiveAction !== "quick-look" && submitted && query() === submitted && (copied || !result)) {
         change("");
         if (result) message.set({ text: result, error: false });
       } else report(result);
     } catch (e) {
-      if (!disposed) report(String(e), true);
+      if (disposed) return;
+      if (exiting) p.show();
+      report(String(e), true);
     } finally {
       busy = false;
       if (!disposed) {

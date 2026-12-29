@@ -1,4 +1,4 @@
-import { Scroll, Text, View, computed, effect, keymap, resource, signal } from "nsh";
+import { Scroll, Text, View, cleanup, computed, effect, keymap, resource, signal } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Bip } from "bip-native";
 import {
@@ -34,7 +34,9 @@ const SERVERS_SHORTCUTS: readonly ShortcutHint[] = [
   { label: "Clear / Back", keys: "Esc" },
 ];
 
-export function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void }) {
+export function ServersView(p: { selectLens: (lens: LensId) => void; back: () => void; hide: () => void; show: () => void }) {
+  let disposed = false;
+  cleanup(() => { disposed = true; });
   const filter = signal("");
   const selectedId = signal<string | null>(null);
   const panel = signal(false);
@@ -85,18 +87,20 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
       confirmForce.set(row);
       return;
     }
-    const submitted = filter();
+    if (action === "stop") return executeStop(row, false);
+    if (!row.url) return;
     error.set("");
+    p.hide();
     try {
       if (action === "open") {
         await Bip.request({ method: "servers.open", id: row.id });
-      } else if (action === "copy" && row.url) {
+      } else if (action === "copy") {
         await Bip.write(row.url, false);
-      } else if (action === "stop") {
-        return executeStop(row, false);
       }
-      if (filter() === submitted) filter.set("");
+      if (!disposed) filter.set("");
     } catch (e) {
+      if (disposed) return;
+      p.show();
       error.set(String(e));
     }
   }

@@ -452,7 +452,7 @@ A script command is an executable in `commands/` with a comment header. Your cur
 open -a Helium --args --remote-debugging-port=9222
 ```
 
-Up to three `# bip.argument = Label` lines ask for nonempty positional arguments, in order. Bip passes each answer as one argument, without shell interpolation. `# bip.cwd = <path>` sets the command's starting folder (expanding `~`, defaulting to your home folder when omitted). `# bip.timeout = 30s` is the default, in whole seconds from 1 to 3600. `silent` leaves the palette alone, `hud` shows the final line for two seconds without taking focus, and `output` streams stdout into a dismissible view. Dismissing the view lets the command finish in the background. Windows starts silent commands without waiting or tracking their children. Only launch errors are reported for these commands. For monitored commands, the timeout applies and a failure shows the exit status and stderr.
+Up to three `# bip.argument = Label` lines ask for nonempty positional arguments, in order. Bip passes each answer as one argument, without shell interpolation. `# bip.cwd = <path>` sets the command's starting folder (expanding `~`, defaulting to your home folder when omitted). `# bip.timeout = 30s` is the default, in whole seconds from 1 to 3600. `silent` shows no output, `hud` shows the final line for two seconds without taking focus, and `output` streams stdout into a dismissible view. Dismissing the view lets the command finish in the background. Windows starts silent commands without waiting or tracking their children. Only launch errors are reported for these commands. For monitored commands, the timeout applies and a failure shows the exit status and stderr.
 
 You never have to create scripts or touch `config.toml` by hand: **Settings → Hotkeys** provides **+ Command** (a dedicated Command Editor with name & icon picker, multiline command, inline shortcut recorder, optional alias, `Run In` folder picker, output mode, up to three arguments, and `Show in root search`) and **+ Shortcut** (a searchable picker across installed apps, custom commands, built-in tools, and extensions). Both write the underlying executable script (`0755`) in `commands/` and `[hotkeys]`/`[aliases]`/`[hidden]` entries via the unified `commands.*` kernel API (`commands.list`, `commands.save`, `commands.delete`, `commands.targets`), rescanning the catalog immediately.
 
@@ -472,14 +472,16 @@ The login agent is opt-in through the signed package's General settings. Its reg
 
 ## The palette is a full window, and ⌘K lists what you can do with a row
 
-Settings opens in its own normal window. Each window stays open until you press Esc or its close button. Changing focus, running actions and opening the other window never dismiss it. `bip.toggle` and repeated view shortcuts show or refocus the palette. Extensions cannot dismiss it with `launcher.close`.
+Settings opens in its own normal window. Changing focus or opening the other window leaves both windows open. `bip.toggle` and repeated view shortcuts show or refocus the palette. Extensions cannot dismiss it with `launcher.close`.
 
 The palette opens at its fixed full size (`748×476`) centered horizontally with its top edge 18% of the way down the usable part of the display, and it does not move or resize while you type. Across all 5 lenses (`All`, `Clipboard`, `Mixer`, `Files`, `Servers`, switched with `Tab`/`⇧Tab` or click), the `54 pt` top search/header bar stays locked at the top with a muted monochrome `16 pt` leading icon at the exact same coordinates, and the `38 pt` **lens strip** sits directly underneath it with zero vertical or horizontal shift (Clipboard uses stale-while-revalidate status and entry caching so switching `All` ↔ `Clipboard` never flickers). Below the lens strip sits the central content area (widgets, generic Pinned items, and Recent items on `All`, or the active lens view). There is no bulky bottom footer bar; a single subtle **`?`** button at bottom-right opens the keyboard shortcuts reference so central content expands vertically.
 
 | Moment | What happens |
 | --- | --- |
 | Esc | clears the text, then goes back one view, then closes the palette |
-| You open, copy, paste or run a result | success clears the submitted search in place; failures, previews and edits made while the action runs keep the text |
+| You open, copy, paste or run a result | the palette hides before the action starts; reopening starts at All with an empty search, even while the action runs |
+| An action fails or needs input, confirmation or script output | the palette returns for the error, prompt or output unless you already started another search |
+| You navigate, edit, preview or choose Paste and Keep Open | the palette stays open |
 | You close it halfway and reopen it within 30 seconds | the same view, text and selected row come back |
 | You reopen it later | a clean start |
 | Nothing matches | the list says so and offers nothing else |
@@ -621,7 +623,7 @@ Tinycast's modifier-only bindings, double taps and hyper key need an event tap a
 
 ## Clipboard history is captured by the kernel and pasted into the app you came from
 
-Clicking a row selects it for preview without writing to the clipboard or pasting. Enter pastes and leaves the palette open.
+Clicking a row selects it for preview without writing to the clipboard or pasting. Enter hides the palette before pasting. ⌥Enter pastes and keeps it open.
 
 Clipboard and Search Files preview the first 16 KiB of a selected UTF-8 text file, marking longer previews as truncated. The kernel reads the current file on demand, without indexing or saving its contents. Markdown files and recognizable Markdown snippets copied as text render with formatting, without loading images or interpreting embedded HTML. Other text files keep their literal formatting. Folders, binary or unreadable files, and groups of copied files keep their icon or path preview. Pasting a copied file still pastes the file reference.
 

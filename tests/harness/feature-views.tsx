@@ -62,6 +62,8 @@ export function FeatureViewsHarness(p: { initialTab?: HarnessTab } = {}) {
           <If when={tab() === "clipboard"}>
             <History
               back={() => lastEvent.set("clipboard:back")}
+              hide={() => lastEvent.set("clipboard:hide")}
+              show={() => lastEvent.set("clipboard:show")}
               settings={() => lastEvent.set("clipboard:settings")}
             />
           </If>
@@ -69,6 +71,8 @@ export function FeatureViewsHarness(p: { initialTab?: HarnessTab } = {}) {
           <If when={tab() === "emoji"}>
             <Emoji
               back={() => lastEvent.set("emoji:back")}
+              hide={() => lastEvent.set("emoji:hide")}
+              show={() => lastEvent.set("emoji:show")}
               settings={() => lastEvent.set("emoji:settings")}
             />
           </If>

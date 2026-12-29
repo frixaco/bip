@@ -156,6 +156,10 @@ describe("Lenses, Files search, Servers, and Clipboard transition flows", () => 
     await findGone(app, "text:localhost:8080");
     await app.keyboard.press("enter");
     expect(serverOps.slice(1)).toEqual([{ method: "servers.open", id: "srv-1" }]);
+    expect(app.window("main").state()?.visible).toBe(false);
+    await app.reopen();
+    await find(app, "Suggestions");
+    await app.press("role:tab[Servers]");
     await find(app, "text:localhost:8080");
 
     // Tab wraps Servers -> All; Shift+Tab walks backward
@@ -275,6 +279,9 @@ describe("Lenses, Files search, Servers, and Clipboard transition flows", () => 
     await app.press("In: Documents >> nth=0");
     expect(app.texts()).toContain("DESIGN.md");
     expect(app.texts()).not.toContain("archive.zip");
+    await app.press("label:Search scope");
+    await app.press("In: All folders");
+    expect(app.texts()).toContain("archive.zip");
 
     // Shift+Cmd+. toggles hidden files; Cmd+Y Quick Looks without hiding window; Cmd+Enter opens
     await app.keyboard.press("shift+mod+.");
@@ -287,10 +294,12 @@ describe("Lenses, Files search, Servers, and Clipboard transition flows", () => 
     expect(app.window("main").state()?.visible).toBe(true);
     await app.keyboard.press("mod+enter");
     expect(performed).toEqual(["quick-look", "quick-look", "open"]);
+    expect(app.window("main").state()?.visible).toBe(false);
+    await app.reopen();
+    await find(app, ALL_INPUT);
+    await app.press("role:tab[Files]");
 
     // Duplicate filename disambiguation + 0 bytes / 1 byte / 1.5 KB size formatting
-    await app.press("label:Search scope");
-    await app.press("In: All folders");
     await app.type(FILES_INPUT, "quartz");
     await find(app, "1 byte");
     expect(app.texts()).toContain("Documents");
@@ -382,6 +391,34 @@ describe("Lenses, Files search, Servers, and Clipboard transition flows", () => 
     expect(setupApp.shows("label:Back")).toBe(false);
     expect(setupApp.layout("label:Clipboard setup icon")).toMatchObject({ x: allIcon.x, y: allIcon.y });
     expect(setupApp.layout("role:tablist[Palette lenses]")).toMatchObject({ x: allLens.x, y: allLens.y, height: allLens.height });
+  });
+
+  test("Clipboard Enter hides before paste, while Paste and Keep Open stays visible", async () => {
+    const visibleAtPaste: boolean[] = [];
+    const app = await openApp({
+      bipNative: {
+        "Bip.search": [SAFARI_ROW],
+        "Bip.clipboard": (action: string) => {
+          if (action === "status") return { enabled: true, consented: true, always_allowed: true, running: true };
+          if (action === "search") return [{
+            id: 1, kind: "text", preview: "Draft note", image: null, files: [], name: "", has_png: false,
+            missing: false, pinned: false, copied_at: FIXED_NOW_SEC - 30, source: "Rex",
+          }];
+          if (action === "paste") visibleAtPaste.push(app.window("main").state()!.visible);
+          return "";
+        },
+      },
+    });
+    await find(app, "Suggestions");
+    await app.press("role:tab[Clipboard]");
+    await find(app, "Draft note");
+    await app.keyboard.press("alt+enter");
+    expect(app.window("main").state()?.visible).toBe(true);
+    await app.keyboard.press("enter");
+    expect(visibleAtPaste).toEqual([true, false]);
+    expect(app.window("main").state()?.visible).toBe(false);
+    await app.reopen();
+    await find(app, ALL_INPUT);
   });
 
   test("switching between All and Clipboard lenses with async status avoids flashing setup copy", async () => {

@@ -47,7 +47,9 @@ describe("Calculator, exchange rates, site search, and translation flows", () =>
     await app.keyboard.press("enter");
     expect(writes).toEqual([["10.5 kg", false]]);
     expect(remembered).toEqual([["10kg + 500g", "10.5 kg"]]);
+    expect(app.window("main").state()?.visible).toBe(false);
 
+    await app.reopen();
     await find(app, "Suggestions");
     await app.type(SEARCH_INPUT, "10kg + 500g");
     await app.submit(SEARCH_INPUT);
@@ -57,6 +59,7 @@ describe("Calculator, exchange rates, site search, and translation flows", () =>
     remembered.length = 0;
 
     // Recent answers strip duplicate "= <answer>" suffix
+    await app.reopen();
     await find(app, "Suggestions");
     await app.type(SEARCH_INPUT, "10kg + 500g");
     await find(app, "role:region[Recent calculations]");
@@ -100,10 +103,10 @@ describe("Calculator, exchange rates, site search, and translation flows", () =>
     await app.press("label:Actions >> Copy Equation");
     expect(writes).toEqual([["4,294,967,296 + 4 = 4,294,967,300", false]]);
     expect(remembered).toContainEqual(["4,294,967,296 + 4", "4,294,967,300"]);
-    expect(app.window("main").state()?.visible).toBe(true);
+    expect(app.window("main").state()?.visible).toBe(false);
 
     // Unknown query shows No results without Actions
-    await app.clear(SEARCH_INPUT);
+    await app.reopen();
     await app.type(SEARCH_INPUT, "zzqvvzzqvv");
     await find(app, "No results");
     expect(app.shows("label:Actions")).toBe(false);
@@ -222,6 +225,7 @@ describe("Calculator, exchange rates, site search, and translation flows", () =>
     expect(requests).toEqual(["hello in german", "今は今 in engl"]);
     writes.length = 0;
 
+    await app.reopen();
     await find(app, "Suggestions");
     await app.paste(SEARCH_INPUT, { text: "今は今 in english" });
     await find(app, "Now is now");
