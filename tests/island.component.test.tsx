@@ -45,6 +45,18 @@ describe("Dynamic Island component", () => {
     await find(app, "role:region[Dynamic Island expanded]");
     expect(app.texts()).toContain("Compiling");
 
+    // Returning mid-collapse reverses immediately, without a second hover delay.
+    app.clock!.pause();
+    await app.hover("Keep Awake");
+    await advance(app, 300);
+    expect(app.layout("label:Dynamic Island, drop files here")?.width).toBeLessThan(620);
+    await app.hover("label:Dynamic Island, drop files here");
+    await advance(app, 50);
+    expect(app.layout("label:Dynamic Island, drop files here")?.width).toBe(620);
+    await advance(app, 400);
+    expect(app.texts()).toContain("Compiling");
+    app.clock!.resume();
+
     // Exiting hover collapses again
     await app.hover("Keep Awake");
     await advance(app, 210);

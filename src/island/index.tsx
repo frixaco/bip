@@ -1,4 +1,4 @@
-import { Text, View, cleanup, computed, effect, reduceMotion, resource, signal } from "nsh";
+import { Easing, Text, View, cleanup, computed, createAnimatedValue, effect, reduceMotion, resource, signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { Window, displays, type Display } from "nsh/desktop";
 import { Bip } from "bip-native";
@@ -143,7 +143,10 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
   });
   effect(() => { Window.get("island")?.setBounds({ origin: origin() }); });
 
+  let surface: ViewRef | undefined;
   const expanded = signal(false);
+  const closing = signal(false);
+  const progress = createAnimatedValue(0);
   const dragOver = signal(false);
   const dragCount = signal(0);
   const message = signal("");
@@ -174,8 +177,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     return first && (second ? [first.brief, second.brief] : [first.title, first.detail]);
   });
 
-  const visible = () => !!notch() || expanded() || dragOver() || !!activeHud() || !!summary();
-  const motionClass = () => (reduceMotion() ? "" : "transition-all duration-150");
+  const visible = () => !!notch() || expanded() || closing() || dragOver() || !!activeHud() || !!summary();
   const dropLabel = () => {
     const count = dragCount();
     if (count <= 0) return "Drop to shelf";
@@ -199,12 +201,25 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     if (!open) leaveDrag();
     if (expanded() === open) return;
     if (open) tick(true);
+    if (reduceMotion()) {
+      progress.set(open ? 1 : 0);
+      closing.set(false);
+    } else {
+      const duration = open ? 390 : 290;
+      const bezier: [number, number, number, number] = open ? [0.25, 0.05, 0.12, 1] : [0.4, 0, 0.2, 1];
+      surface?.animateLayout({ type: "bezier", bezier, duration });
+      closing.set(!open);
+      void progress.timing(open ? 1 : 0, { duration, easing: Easing.bezier(...bezier) }).then(({ finished }) => {
+        if (!disposed && finished && !open) closing.set(false);
+      });
+    }
     expanded.set(open);
     message.set("");
   }
   function hover(inside: boolean) {
     cancel();
     if (p.openOn !== "click" && inside !== expanded()) {
+      if (inside && closing()) return resize(true);
       if (inside && p.context.haptics) {
         for (const ms of [80, 150, 205]) delays.push(setTimeout(() => tick(false), ms));
       }
@@ -233,16 +248,8 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     dragCount.set(0);
   }
 
-  const surfaceStyle = computed(() => {
+  const collapsedStyle = computed(() => {
     const n = notch();
-    if (expanded()) {
-      return {
-        width: islandWidth,
-        maxHeight: frame.height,
-        borderBottomLeftRadius: radius.island,
-        borderBottomRightRadius: radius.island,
-      };
-    }
     if (dragOver()) {
       return {
         width: Math.max(244, (n?.size.width ?? 0) + 64),
@@ -274,21 +281,18 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
       borderBottomRightRadius: 10,
     };
   });
+  const surfaceStyle = computed(() => expanded() ? {
+    width: islandWidth,
+    maxHeight: frame.height,
+    borderBottomLeftRadius: radius.island,
+    borderBottomRightRadius: radius.island,
+  } : collapsedStyle());
 
   const surfaceClass = computed(() => {
-    const motion = motionClass();
-    if (expanded()) {
-      return `overflow-hidden bg-blackout text-on-blackout border-x border-b ${
-        dragOver() ? "border-primary" : "border-island-border"
-      } ${motion}`;
-    }
-    if (dragOver()) {
-      return `overflow-hidden bg-blackout text-on-blackout border-x border-b border-primary ${motion}`;
-    }
-    if (activeHud() || !notch()) {
-      return `overflow-hidden bg-blackout text-on-blackout border-x border-b border-island-border ${motion}`;
-    }
-    return `overflow-hidden bg-blackout text-on-blackout ${motion}`;
+    const base = "overflow-hidden bg-blackout text-on-blackout";
+    if (dragOver()) return `${base} border-x border-b border-primary`;
+    if (expanded() || activeHud() || !notch()) return `${base} border-x border-b border-island-border`;
+    return base;
   });
 
   return (
@@ -314,10 +318,12 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
     >
       <View class="flex-1 items-center" style={{ pointerEvents: "box-none" }}>
         <View
+          ref={ref => { surface = ref; }}
           testID="island-surface"
           accessibilityLabel="Dynamic Island, drop files here"
           class={surfaceClass()}
-          style={surfaceStyle()}
+          style={{ ...surfaceStyle(), transitionProperty: "border-radius", transitionDuration: reduceMotion() ? 0 : 220 }}
+          onPress={closing() ? open : undefined}
           onMouseEnter={() => hover(true)}
           onMouseLeave={() => hover(false)}
           onFileDragEnter={e => {
@@ -336,7 +342,7 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
           }}
         >
           <If
-            when={expanded()}
+            when={expanded() || closing()}
             else={
               <If
                 when={dragOver()}
@@ -374,6 +380,9 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
             }
           >
             <Expanded
+              progress={progress}
+              handle={collapsedStyle()}
+              closing={closing()}
               revision={p.revision}
               items={items() ?? []}
               message={String(message() || items.error() || "")}

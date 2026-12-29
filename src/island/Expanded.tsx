@@ -1,4 +1,4 @@
-import { Scroll, Text, View, cleanup, computed, keymap, resource, signal, type JSX } from "nsh";
+import { Easing, Scroll, Text, View, cleanup, computed, keymap, resource, signal, type AnimatedValue, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { Menu, revealPath } from "nsh/desktop";
 import { Bip, ExtensionSurface, FileDragSource } from "bip-native";
@@ -6,6 +6,7 @@ import { poll } from "../state/media";
 import { power, runPower } from "../state/power";
 import { capabilities, extensionWidgets } from "../state/profile";
 import { Icon, IconButton, type IconName } from "../ui";
+import { islandWidth } from "../ui/tokens";
 
 export type Activity = {
   id: string;
@@ -357,8 +358,11 @@ function ShelfTile(p: {
   );
 }
 
-// This subtree (and in particular the process scan) only lives while expanded.
+// This subtree (and in particular the process scan) unmounts when the island finishes closing.
 export function Expanded(p: {
+  progress: AnimatedValue;
+  handle: { width: number; height: number };
+  closing: boolean;
   revision: number;
   items: Activity[];
   message: string;
@@ -375,6 +379,10 @@ export function Expanded(p: {
   topBarHeight?: number;
   onCopyStack?: (count: number) => void;
 }) {
+  // Unfold the lower rows a beat behind the first, reversing the same path on exit.
+  const easing = Easing.out(Easing.quad);
+  const leading = p.progress.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1], easing });
+  const trailing = p.progress.interpolate({ inputRange: [0.35, 1], outputRange: [0, 1], easing });
   const showAwake = () => p.showAwake !== false;
   const showServers = () => p.showServers !== false;
   const showShelf = () => p.showShelf !== false;
@@ -494,7 +502,20 @@ export function Expanded(p: {
   }
 
   return (
-    <View testID="island-content" role="region" accessibilityLabel="Dynamic Island expanded" class="px-4 pb-4 gap-3">
+    <View
+      testID="island-content"
+      role="region"
+      accessibilityLabel="Dynamic Island expanded"
+      class="shrink-0 px-4 pb-4 gap-3"
+      style={{
+        // Lay out once inside the 1 pt borders, then grow from the bottom
+        // center of the handle so the rows stay below the camera.
+        width: islandWidth - 2,
+        scale: p.progress,
+        transformOrigin: [p.handle.width / 2, p.handle.height],
+        pointerEvents: p.closing ? "none" : "auto",
+      }}
+    >
       <View
         testID="island-top-bar"
         role="region"
@@ -565,10 +586,11 @@ export function Expanded(p: {
       {p.hud}
 
       <Each of={rows()} key={row => row.join("+")}>
-        {row => (
+        {(row, index) => (
           <View
             testID={`island-row-${row().join("-")}`}
             class={row().length > 1 ? "flex-row gap-3" : "flex-row w-full"}
+            style={{ scale: index() === 0 ? leading : trailing, transformOrigin: "top center" }}
           >
             <Each of={row()} key={id => id}>{id => renderTile(id())}</Each>
           </View>
