@@ -1,4 +1,4 @@
-import { Easing, Scroll, Text, View, cleanup, computed, keymap, resource, signal, type AnimatedValue, type JSX } from "nsh";
+import { Scroll, Text, View, cleanup, computed, keymap, resource, signal, type AnimatedValue, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { Menu, revealPath } from "nsh/desktop";
 import { Bip, ExtensionSurface, FileDragSource } from "bip-native";
@@ -379,10 +379,10 @@ export function Expanded(p: {
   topBarHeight?: number;
   onCopyStack?: (count: number) => void;
 }) {
-  // Unfold the lower rows a beat behind the first, reversing the same path on exit.
-  const easing = Easing.out(Easing.quad);
-  const leading = p.progress.interpolate({ inputRange: [0, 1], outputRange: [0.55, 1], easing });
-  const trailing = p.progress.interpolate({ inputRange: [0.35, 1], outputRange: [0, 1], easing });
+  // The island closes to the handle's width, but the space below it closes to zero.
+  const widthScale = computed(() => p.progress.interpolate({
+    inputRange: [0, 1], outputRange: [p.handle.width / islandWidth, 1],
+  }));
   const showAwake = () => p.showAwake !== false;
   const showServers = () => p.showServers !== false;
   const showShelf = () => p.showShelf !== false;
@@ -508,11 +508,9 @@ export function Expanded(p: {
       accessibilityLabel="Dynamic Island expanded"
       class="shrink-0 px-4 pb-4 gap-3"
       style={{
-        // Lay out once inside the 1 pt borders, then grow from the bottom
-        // center of the handle so the rows stay below the camera.
         width: islandWidth - 2,
-        scale: p.progress,
-        transformOrigin: [p.handle.width / 2, p.handle.height],
+        scale: [widthScale(), p.progress],
+        transformOrigin: [0, p.handle.height],
         pointerEvents: p.closing ? "none" : "auto",
       }}
     >
@@ -586,11 +584,10 @@ export function Expanded(p: {
       {p.hud}
 
       <Each of={rows()} key={row => row.join("+")}>
-        {(row, index) => (
+        {row => (
           <View
             testID={`island-row-${row().join("-")}`}
             class={row().length > 1 ? "flex-row gap-3" : "flex-row w-full"}
-            style={{ scale: index() === 0 ? leading : trailing, transformOrigin: "top center" }}
           >
             <Each of={row()} key={id => id}>{id => renderTile(id())}</Each>
           </View>
