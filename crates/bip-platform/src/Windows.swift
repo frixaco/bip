@@ -55,15 +55,25 @@ private enum WindowServer {
     static let connection: (@convention(c) () -> Int32)? = lookup("CGSMainConnectionID")
     static let spaces: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?)? =
         lookup("CGSCopySpacesForWindows")
+    static let displays: (@convention(c) (Int32) -> Unmanaged<CFArray>?)? =
+        lookup("CGSCopyManagedDisplaySpaces")
     static let process: (@convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus)? =
         lookup("GetProcessForPID")
     static let front: (@convention(c) (UnsafePointer<ProcessSerialNumber>, UInt32, UInt32) -> OSStatus)? =
         lookup("_SLPSSetFrontProcessWithOptions")
 
-    static func onSpace(_ id: UInt32) -> Bool {
+    static func activeSpaces() -> Set<UInt64> {
+        guard let connection, let displays,
+              let screens = displays(connection())?.takeRetainedValue() as? [[String: Any]] else { return [] }
+        return Set(screens.compactMap { screen in
+            (screen["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? UInt64
+        })
+    }
+
+    static func onOtherSpace(_ id: UInt32, active: Set<UInt64>) -> Bool {
         guard let connection, let spaces,
-              let result = spaces(connection(), 7, [id] as CFArray)?.takeRetainedValue() else { return false }
-        return CFArrayGetCount(result) > 0
+              let ids = spaces(connection(), 7, [id] as CFArray)?.takeRetainedValue() as? [UInt64] else { return false }
+        return !ids.isEmpty && active.isDisjoint(with: ids)
     }
 }
 
@@ -125,14 +135,18 @@ private func candidates() -> [Candidate] {
 
 // A window may open or close without activating another app. Reconcile IDs
 // at key-down without waiting on any other process's Accessibility server.
-func currentOwners(_ snapshot: [BipWindow]) -> Set<pid_t> {
+func currentOwners(_ snapshot: [BipWindow]) -> [pid_t: UInt32] {
     let known = Set(snapshot.map(\.id))
-    return Set(candidates().compactMap { row in
-        row.visible || known.contains(row.id) ? row.pid : nil
-    })
+    // WindowServer lists windows front to back, including focus changes
+    // within one app that don't trigger a workspace activation notification.
+    var owners: [pid_t: UInt32] = [:]
+    for row in candidates() where row.visible || known.contains(row.id) {
+        if owners[row.pid] == nil { owners[row.pid] = row.id }
+    }
+    return owners
 }
 
-private func inventory(_ rows: [Candidate], deadline: DispatchTime) -> [BipWindow] {
+private func inventory(_ rows: [Candidate], active: Set<UInt64>, deadline: DispatchTime) -> [BipWindow] {
     guard let pid = rows.first?.pid, let owner = NSRunningApplication(processIdentifier: pid),
           owner.activationPolicy == .regular, !owner.isTerminated else { return [] }
     let app = AXUIElementCreateApplication(pid)
@@ -159,11 +173,11 @@ private func inventory(_ rows: [Candidate], deadline: DispatchTime) -> [BipWindo
                 minimized = fields[2] as? Bool ?? false
             }
         } else {
-            // AXWindows can omit other Spaces. Don't count every ordered-out
-            // backing window as an open document just because it has a CG ID.
+            // AXWindows can omit other Spaces, but closed settings panels can
+            // retain their WindowServer ID and membership on the active Space.
             if row.visible {
                 guard listed == nil || WindowServer.getID == nil || DispatchTime.now() >= deadline else { return nil }
-            } else if !WindowServer.onSpace(row.id) { return nil }
+            } else if !WindowServer.onOtherSpace(row.id, active: active) { return nil }
         }
         let name = owner.localizedName ?? owner.bundleIdentifier ?? ""
         return BipWindow(id: row.id, pid: pid, title: title.isEmpty ? name : title,
@@ -176,12 +190,13 @@ func bipWindows() -> [BipWindow] {
     guard trustedForWindows() else { return [] }
     let rows = candidates()
     let groups = Array(Dictionary(grouping: rows, by: \.pid).values)
+    let active = WindowServer.activeSpaces()
     let deadline = DispatchTime.now() + .milliseconds(80)
     let lock = NSLock()
     var windows: [UInt32: BipWindow] = [:]
     // Query different processes in parallel, never the same app per window.
     DispatchQueue.concurrentPerform(iterations: groups.count) { index in
-        let batch = inventory(groups[index], deadline: deadline)
+        let batch = inventory(groups[index], active: active, deadline: deadline)
         lock.withLock {
             for window in batch { windows[window.id] = window }
         }
@@ -197,7 +212,7 @@ func bipFocusWindow(_ id: UInt32) -> Bool {
     let app = AXUIElementCreateApplication(row.pid)
     AXUIElementSetMessagingTimeout(app, 0.1)
     var target = app.window(id)
-    guard target?.switchable ?? (!row.visible && WindowServer.onSpace(id)) else { return false }
+    guard target?.switchable ?? (!row.visible && WindowServer.onOtherSpace(id, active: WindowServer.activeSpaces())) else { return false }
     if owner.isHidden { owner.unhide() }
 
     // Activating an app while its only window is in the Dock can leave it

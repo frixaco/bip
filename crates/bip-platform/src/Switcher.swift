@@ -12,7 +12,7 @@ func focusWindow(_ id: UInt32) -> Bool { bipFocusWindow(id) }
 
 private typealias TrustCheck = @convention(c) () -> Bool
 private typealias KeyDecider = @convention(c) (Bool, Int32, Bool, Bool) -> UInt8
-private typealias InitialSelector = @convention(c) (Int32, Int32, Bool) -> Int32
+private typealias InitialSelector = @convention(c) (Int32, Int32, Int32, Bool) -> Int32
 private typealias SelectionStepper = @convention(c) (Int32, Int32, Bool, Bool) -> Int32
 private var current: AppSwitcher?
 
@@ -31,7 +31,7 @@ private enum KeyAction: UInt8 {
 func configureSwitcher(_ enabled: Bool, _ pictures: Bool, _ filter: UInt8,
                        _ trusted: @escaping @convention(c) () -> Bool,
                        _ decide: @escaping @convention(c) (Bool, Int32, Bool, Bool) -> UInt8,
-                       _ initial: @escaping @convention(c) (Int32, Int32, Bool) -> Int32,
+                       _ initial: @escaping @convention(c) (Int32, Int32, Int32, Bool) -> Int32,
                        _ step: @escaping @convention(c) (Int32, Int32, Bool, Bool) -> Int32) -> UInt8 {
     guard Thread.isMainThread else { return 3 }
     if enabled, let active = current, active.pictures == pictures, active.filter == filter,
@@ -62,6 +62,8 @@ private final class AppSwitcher {
     private var observers: [NSObjectProtocol] = []
     private var monitor: Timer?
     private var knownOrder: [pid_t] = []
+    private var recent: [pid_t] = []
+    private var lastWindow: [pid_t: UInt32] = [:]
     private var windows: [BipWindow] = []
     private var updating = false
     private var pendingWindowRefresh = false
@@ -107,7 +109,10 @@ private final class AppSwitcher {
             workspace.notificationCenter.addObserver(
                 forName: NSWorkspace.didActivateApplicationNotification,
                 object: nil, queue: .main
-            ) { [weak self] _ in
+            ) { [weak self] note in
+                if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                    self?.trackActivation(app)
+                }
                 self?.updateWindows()
             },
             workspace.notificationCenter.addObserver(
@@ -124,11 +129,14 @@ private final class AppSwitcher {
             ) { [weak self] note in
                 if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
                     self?.knownOrder.removeAll { $0 == app.processIdentifier }
+                    self?.recent.removeAll { $0 == app.processIdentifier }
+                    self?.lastWindow[app.processIdentifier] = nil
                     self?.updateWindows()
                 }
             },
         ]
         syncOrder(runningRegularApps())
+        if let front = workspace.frontmostApplication { trackActivation(front) }
         updateWindows()
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -166,6 +174,14 @@ private final class AppSwitcher {
 
     private func runningRegularApps() -> [NSRunningApplication] {
         workspace.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated }
+    }
+
+    private func trackActivation(_ app: NSRunningApplication) {
+        guard app.activationPolicy == .regular else { return }
+        let pid = app.processIdentifier
+        recent.removeAll { $0 == pid }
+        recent.insert(pid, at: 0)
+        lastWindow[pid] = nil
     }
 
     private func trackLaunched(_ app: NSRunningApplication) {
@@ -219,7 +235,7 @@ private final class AppSwitcher {
         let running = runningRegularApps()
         syncOrder(running)
         if !pictures && filter == 1 && running.contains(where: {
-            $0.bundleIdentifier == "com.apple.finder" && owners.contains($0.processIdentifier)
+            $0.bundleIdentifier == "com.apple.finder" && owners[$0.processIdentifier] != nil
         }) { return false }
         var ranks: [pid_t: Int] = [:]
         ranks.reserveCapacity(knownOrder.count)
@@ -228,14 +244,21 @@ private final class AppSwitcher {
         }
         func rank(_ app: NSRunningApplication) -> Int { ranks[app.processIdentifier] ?? Int.max }
         apps = running.filter {
-            owners.contains($0.processIdentifier) || filter == 0 || (filter == 1 && $0.bundleIdentifier != "com.apple.finder")
+            owners[$0.processIdentifier] != nil || filter == 0 || (filter == 1 && $0.bundleIdentifier != "com.apple.finder")
         }.sorted { rank($0) < rank($1) }
         guard !apps.isEmpty else { return false }
-        let frontPid = workspace.frontmostApplication?.processIdentifier
-        let frontIndex = frontPid.flatMap { pid in
-            apps.firstIndex(where: { $0.processIdentifier == pid })
-        } ?? -1
-        selection = Int(initial(Int32(apps.count), Int32(frontIndex), backwards))
+        let front = workspace.frontmostApplication
+        if let front {
+            trackActivation(front)
+            lastWindow[front.processIdentifier] = owners[front.processIdentifier]
+        }
+        let pids = apps.map(\.processIdentifier)
+        let frontIndex = pids.firstIndex { $0 == front?.processIdentifier } ?? -1
+        // Before the first activation, use the front-to-back window snapshot.
+        let previous = recent.first { $0 != front?.processIdentifier && pids.contains($0) }
+            ?? windows.first { $0.pid != front?.processIdentifier && pids.contains($0.pid) }?.pid
+        let previousIndex = previous.flatMap { pids.firstIndex(of: $0) } ?? -1
+        selection = Int(initial(Int32(apps.count), Int32(frontIndex), Int32(previousIndex), backwards))
         return true
     }
 
@@ -268,8 +291,9 @@ private final class AppSwitcher {
         let app = apps[index]
         let own = windows.filter { $0.pid == app.processIdentifier }
         cancel()
-        if let first = own.first, own.allSatisfy(\.minimized) {
-            DispatchQueue.global(qos: .userInitiated).async { _ = bipFocusWindow(first.id) }
+        let remembered = own.first { $0.id == lastWindow[app.processIdentifier] }
+        if let target = (own.count > 1 ? remembered : nil) ?? (own.allSatisfy(\.minimized) ? own.first : nil) {
+            DispatchQueue.global(qos: .userInitiated).async { _ = bipFocusWindow(target.id) }
         } else {
             if app.isHidden { app.unhide() }
             app.activate(options: [])

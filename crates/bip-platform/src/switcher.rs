@@ -59,7 +59,7 @@ fn decide_key(active: bool, key: i32, shift: bool, repeating: bool) -> KeyAction
     }
 }
 
-/// Initial selection index when the switcher opens in fixed app order.
+/// Fallback when there is no previous app or the user opens in reverse.
 /// When the frontmost app is present, step forward/backward from its fixed slot;
 /// otherwise start at the first (forward) or last (backward) app.
 fn initial_selection(count: usize, front_index: Option<usize>, backward: bool) -> usize {
@@ -101,7 +101,7 @@ unsafe extern "C" {
         filter: u8,
         trusted: extern "C" fn() -> bool,
         decide: extern "C" fn(bool, i32, bool, bool) -> u8,
-        initial: extern "C" fn(i32, i32, bool) -> i32,
+        initial: extern "C" fn(i32, i32, i32, bool) -> i32,
         step: extern "C" fn(i32, i32, bool, bool) -> i32,
     ) -> u8;
     fn bip_windows() -> *mut c_char;
@@ -119,9 +119,12 @@ extern "C" fn decide(active: bool, key: i32, shift: bool, repeating: bool) -> u8
     decide_key(active, key, shift, repeating) as u8
 }
 
-extern "C" fn initial(count: i32, front_index: i32, backward: bool) -> i32 {
+extern "C" fn initial(count: i32, front_index: i32, previous: i32, backward: bool) -> i32 {
     if count <= 0 {
         return 0;
+    }
+    if !backward && previous != front_index && (0..count).contains(&previous) {
+        return previous;
     }
     let front = usize::try_from(front_index).ok();
     initial_selection(count as usize, front, backward) as i32
@@ -400,30 +403,31 @@ mod tests {
         front = selection;
         active = false;
 
-        // Re-opening after switching to Finder keeps exact app order and advances from Finder (2) -> Notes (3).
+        // A fresh press returns to Safari, skipping Notes without moving the tiles.
         assert_eq!(
             decide_key(active, KEY_TAB, false, false),
             KeyAction::BeginForward
         );
         active = true;
-        selection = initial_selection(apps.len(), Some(front), false);
+        selection = initial(apps.len() as i32, front as i32, 0, false) as usize;
         assert_eq!(apps, vec!["Safari", "Rex", "Finder", "Notes"]);
-        assert_eq!(apps[selection], "Notes");
+        assert_eq!(apps[selection], "Safari");
+        assert_eq!(initial(4, selection as i32, front as i32, false), 2);
 
-        // Cycle backward with ⇧⌘Tab -> Finder, then Left arrow -> Rex, then Esc cancels.
+        // Cycle backward with ⇧⌘Tab -> Notes, then Left arrow -> Finder, then Esc cancels.
         assert_eq!(
             decide_key(active, KEY_TAB, true, false),
             KeyAction::SelectPrev
         );
         selection = next_selection(apps.len(), selection, true, false);
-        assert_eq!(apps[selection], "Finder");
+        assert_eq!(apps[selection], "Notes");
 
         assert_eq!(
             decide_key(active, KEY_LEFT, false, false),
             KeyAction::SelectPrev
         );
         selection = next_selection(apps.len(), selection, true, false);
-        assert_eq!(apps[selection], "Rex");
+        assert_eq!(apps[selection], "Finder");
 
         assert_eq!(
             decide_key(active, KEY_ESCAPE, false, false),
@@ -441,14 +445,14 @@ mod tests {
         );
         assert_eq!(decide(true, KEY_H, false, false), KeyAction::PassThrough as u8);
         assert_eq!(decide(true, KEY_Q, false, false), KeyAction::PassThrough as u8);
-        assert_eq!(initial(4, 0, false), 1);
-        assert_eq!(initial(4, 0, true), 3);
-        assert_eq!(initial(4, 2, false), 3);
-        assert_eq!(initial(4, 2, true), 1);
-        assert_eq!(initial(4, -1, false), 0);
-        assert_eq!(initial(4, -1, true), 3);
-        assert_eq!(initial(0, 0, false), 0);
-        assert_eq!(initial(-5, 0, false), 0);
+        assert_eq!(initial(4, 0, -1, false), 1);
+        assert_eq!(initial(4, 0, 2, true), 3);
+        assert_eq!(initial(4, 2, 2, false), 3);
+        assert_eq!(initial(4, 2, 0, true), 1);
+        assert_eq!(initial(4, -1, 4, false), 0);
+        assert_eq!(initial(4, -1, -1, true), 3);
+        assert_eq!(initial(0, 0, -1, false), 0);
+        assert_eq!(initial(-5, 0, -1, false), 0);
         assert_eq!(step(3, 2, false, false), 0);
         assert_eq!(step(3, 2, false, true), 2);
         assert_eq!(step(0, 0, false, false), 0);
