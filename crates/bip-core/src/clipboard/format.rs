@@ -61,6 +61,9 @@ pub(super) fn plain(item: &Item) -> Option<&str> {
         "public.plain-text",
         "NSStringPboardType",
         "public.url",
+        "net.daringfireball.markdown",
+        "text/markdown",
+        "text/markdown;charset=utf-8",
     ]
     .iter()
     .find_map(|name| {

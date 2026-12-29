@@ -319,6 +319,49 @@ fn all_formats_round_trip_and_the_copy_fallback_explains_why() {
 }
 
 #[test]
+fn markdown_only_copies_preview_the_source_and_restore_the_original_format() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let items = vec![vec![("net.daringfireball.markdown".into(), b"# Notes".to_vec())]];
+    store.capture(&items, 1).unwrap();
+    let rows = store.search("Notes", Some("text"), 1).unwrap();
+    assert_eq!(rows[0].preview, "# Notes");
+    assert_eq!(store.restore(rows[0].id).unwrap(), items);
+}
+
+#[test]
+fn file_preview_reads_a_bounded_live_excerpt_without_changing_history() {
+    let dir = tempdir().unwrap();
+    let service = Clipboard::open(Board::default(), dir.path(), Filters::default()).unwrap();
+    let path = dir.path().join("notes.md");
+    let url = Url::from_file_path(&path).unwrap();
+    let items = vec![vec![(
+        "public.file-url".into(),
+        url.as_str().as_bytes().to_vec(),
+    )]];
+    fs::write(&path, "\u{feff}# Private notes").unwrap();
+    service.lock().unwrap().store.capture(&items, 1).unwrap();
+    let id = service.search("", None, 1).unwrap()[0].id;
+    let preview = service.file_preview(id).unwrap().unwrap();
+    assert_eq!(preview.text, "# Private notes");
+    assert!(!preview.truncated);
+    assert!(service.search("Private", None, 1).unwrap().is_empty());
+    assert_eq!(service.lock().unwrap().store.restore(id).unwrap(), items);
+
+    let prefix = "a".repeat(16 * 1024 - 1);
+    fs::write(&path, format!("{prefix}🌱more")).unwrap();
+    let preview = service.file_preview(id).unwrap().unwrap();
+    assert_eq!(preview.text, prefix);
+    assert!(preview.truncated);
+    for binary in [b"abc\0", b"abc\xff"] {
+        fs::write(&path, binary).unwrap();
+        assert!(service.file_preview(id).unwrap().is_none());
+    }
+    fs::remove_file(&path).unwrap();
+    assert!(service.file_preview(id).unwrap().is_none());
+}
+
+#[test]
 fn multiple_files_are_one_reference_entry_and_a_missing_file_blocks_restore() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();

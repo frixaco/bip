@@ -1,5 +1,7 @@
-import { Image, Scroll, Text, View, signal } from "nsh";
+import { Image, Scroll, Text, View, resource, signal } from "nsh";
+import { Bip } from "bip-native";
 import { Control, HelpButton, Icon } from "../../ui";
+import { TextPreview, type FileExcerpt } from "../../ui/TextPreview";
 import { cardSurface } from "../../ui/tokens";
 import {
   CLIPBOARD_SHORTCUTS,
@@ -16,6 +18,11 @@ export function ClipboardPreview(p: {
   onActions: () => void;
 }) {
   const failed = signal<number | null>(null);
+  const file = resource(
+    () => p.entry.kind === "files" && p.entry.files.length === 1 && !p.entry.missing ? p.entry.id : null,
+    async id => await Bip.clipboard("file-preview", id, "", "") as FileExcerpt | null,
+  );
+  const excerpt = () => file.state() === "ready" ? file() : null;
   function contents() {
     const { files, preview } = p.entry;
     if (files.length) return files.join("\n");
@@ -48,7 +55,10 @@ export function ClipboardPreview(p: {
                   />
                 )}
               </If>
-              <Text class="text-[13px] text-foreground">{contents()}</Text>
+              <If when={excerpt() || (p.entry.kind === "text" && p.entry.preview.trim())}
+                else={<Text class="text-[13px] text-foreground">{contents()}</Text>}>
+                <TextPreview text={excerpt()?.text ?? p.entry.preview} path={p.entry.files[0]} truncated={excerpt()?.truncated} />
+              </If>
             </Scroll>
           }
         >

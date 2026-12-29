@@ -9,6 +9,44 @@ const CLIPBOARD_INPUT = "label:Search clipboard";
 const SERVERS_INPUT = "label:Filter dev servers";
 
 describe("Lenses, Files search, Servers, and Clipboard transition flows", () => {
+  test("Clipboard and Files render Markdown while text files keep literal markup and binary files keep their fallback", async () => {
+    const markdown = "# Release notes\n\nBring **two** documents to the review.\n\n- Check the copy\n- Verify the layout";
+    const literal = "# Build settings\nport = 4199\nmode = \"preview\"";
+    const paths = ["Notes.MD", "local.toml", "archive.zip"];
+    const entries = paths.map((name, i) => ({
+      id: i + 1, kind: "files", files: [`/Documents/${name}`], preview: "", name: "", image: null,
+      has_png: false, missing: false, pinned: false, source: "com.apple.finder", copied_at: FIXED_NOW_SEC - 60,
+    }));
+    const app = await openApp({
+      bipNative: {
+        "Bip.start": makeProfile({ files: true, values: { files: { roots: ["/Documents"] }, clipboard: { enabled: true } } }),
+        "Bip.search": [SAFARI_ROW],
+        "Bip.clipboard": (action: string, id: number) => {
+          if (action === "status") return { enabled: true, consented: true, always_allowed: true, running: true };
+          if (action === "search") return [...entries, { ...entries[0], id: 4, files: [], kind: "text", preview: "## Checklist\n\n**Ready**" }];
+          if (action === "file-preview") return id === 3 ? null : { text: id === 1 ? markdown : literal, truncated: false };
+          return null;
+        },
+        "Bip.files": () => entries.map(({ files: [target] }, i) => ({
+          id: `file:${target}`, label: paths[i], kind: "File", group: "Files", actions: ["open"], target,
+        })),
+        "Bip.preview": () => ({ kind: "md", size: 98, content: { text: markdown, truncated: false }, modified: "Today, 12:00" }),
+      },
+    });
+    await find(app, "Suggestions");
+    await app.press("role:tab[Clipboard]");
+    await find(app, "text:Release notes");
+    await app.press("local.toml");
+    await find(app, `text:${literal}`);
+    expect(app.texts()).not.toContain("Release notes");
+    await app.press("archive.zip");
+    expect(app.texts()).toContain("/Documents/archive.zip");
+    await app.press("text:## Checklist **Ready**");
+    await find(app, "text:Checklist");
+    await app.press("role:tab[Files]");
+    await find(app, "role:region[File preview] >> text:Release notes");
+  });
+
   test("5-lens Tab/Shift+Tab cycle, drag regions, help popover, and Servers retry & force-stop confirmation", async () => {
     let failServers = true;
     let serverListCalls = 0;

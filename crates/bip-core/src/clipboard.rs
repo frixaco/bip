@@ -238,6 +238,14 @@ impl Clipboard {
         self.lock()?.store.text(id).map_err(message)
     }
 
+    pub(crate) fn file_preview(&self, id: i64) -> Result<Option<crate::files::TextPreview>, String> {
+        let paths = self.lock()?.store.files(id).map_err(message)?;
+        Ok(match paths.as_slice() {
+            [path] => crate::files::text_preview(path),
+            _ => None,
+        })
+    }
+
     /// An explicit edit replaces the entry's formats with the new plain text.
     pub fn edit(&self, id: i64, text: &str) -> Result<(), String> {
         let mut state = self.lock()?;

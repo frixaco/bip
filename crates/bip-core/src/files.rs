@@ -2,6 +2,8 @@ use crate::{Row, api::Event, config::FilesSettings};
 use fff_search::{FFFMode, FrecencyTracker, QueryTracker};
 use std::{
     collections::HashSet,
+    fs,
+    io::Read,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -9,6 +11,42 @@ use std::{
 mod index;
 #[cfg(test)]
 mod tests;
+
+#[derive(serde::Serialize)]
+pub(crate) struct TextPreview {
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// Read only a selected regular file, never a directory, symlink or named pipe.
+pub(crate) fn text_preview(path: &Path) -> Option<TextPreview> {
+    const LIMIT: usize = 16 * 1024;
+    if !path.is_absolute() || !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let truncated = bytes.len() > LIMIT;
+    bytes.truncate(LIMIT);
+    let text = match str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(e) if truncated && e.error_len().is_none() => {
+            str::from_utf8(&bytes[..e.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    if text.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+        return None;
+    }
+    Some(TextPreview {
+        text: text.trim_start_matches('\u{feff}').into(),
+        truncated,
+    })
+}
 
 trait FileSearch: Send + Sync {
     fn search(

@@ -623,6 +623,8 @@ Tinycast's modifier-only bindings, double taps and hyper key need an event tap a
 
 Clicking a row selects it for preview without writing to the clipboard or pasting. Enter pastes and leaves the palette open.
 
+Clipboard and Search Files preview the first 16 KiB of a selected UTF-8 text file, marking longer previews as truncated. The kernel reads the current file on demand, without indexing or saving its contents. Markdown files and recognizable Markdown snippets copied as text render with formatting, without loading images or interpreting embedded HTML. Other text files keep their literal formatting. Folders, binary or unreadable files, and groups of copied files keep their icon or path preview. Pasting a copied file still pastes the file reference.
+
 Once you have opened clipboard history and allowed it, the kernel watches the clipboard from every launch, whether or not any window is open, and stores every format the source app offered, as Raycast does. The list sorts entries into text, links, emails, colors, images and files, and several files copied together are one entry. `clipboard.history` opens it as a palette view with its own hotkey, and a pane beside the list previews the selected entry. Enter pastes into the app you were in with the original formatting, ⌘Enter only copies, and [⌘K](#k-shows-every-action-with-raycasts-keys) has the rest. Copying something that is already in the history moves the old entry to the top. A pinned entry keeps its place. History starts empty: bip imports nothing from Tinycast.
 
 | OS | Sees a copy by | Pastes by | Gap |

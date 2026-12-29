@@ -734,6 +734,11 @@ impl<P: Platform> Kernel<P> {
     pub fn preview(&self, row: Row) -> Result<Value, String> {
         let path = Path::new(&row.target);
         let info = fs::metadata(path).map_err(|e| e.to_string())?;
+        let content = if row.id.starts_with("file:") && info.is_file() {
+            crate::files::text_preview(path)
+        } else {
+            None
+        };
         let kind = if info.is_dir() {
             "Folder"
         } else {
@@ -749,7 +754,8 @@ impl<P: Platform> Kernel<P> {
             "size": (!info.is_dir()).then_some(info.len()),
             "created": date(info.created()),
             "modified": date(info.modified()),
-            "icon": self.platform.icon(path),
+            "icon": if content.is_none() { self.platform.icon(path) } else { None },
+            "content": content,
         }))
     }
 
@@ -908,6 +914,7 @@ impl<P: Platform> Kernel<P> {
             "edit" => clip.edit(id, query)?,
             "rename" => clip.rename(id, query)?,
             "text" => return Ok(json!(clip.text(id)?)),
+            "file-preview" => return Ok(json!(clip.file_preview(id)?)),
             "paste-plain" => return Ok(json!(clip.paste_plain(id)?)),
             "paste-png" => return Ok(json!(clip.paste_png(id)?)),
             "copy-image-text" => return Ok(json!(clip.copy_image_text(id, &self.platform)?)),

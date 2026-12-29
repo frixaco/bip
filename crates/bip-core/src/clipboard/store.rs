@@ -301,16 +301,17 @@ impl Store {
         Ok(items)
     }
 
-    pub fn restore(&self, id: i64) -> Result<Vec<Item>> {
+    pub fn files(&self, id: i64) -> Result<Vec<PathBuf>> {
         let files: String = self
             .db
             .query_row("SELECT files FROM entries WHERE id=?", [id], |r| r.get(0))
             .optional()?
             .ok_or("Clipboard entry no longer available")?;
-        if serde_json::from_str::<Vec<PathBuf>>(&files)?
-            .iter()
-            .any(|p| !p.exists())
-        {
+        Ok(serde_json::from_str(&files)?)
+    }
+
+    pub fn restore(&self, id: i64) -> Result<Vec<Item>> {
+        if self.files(id)?.iter().any(|p| !p.exists()) {
             return Err("A copied file was moved, deleted or is inaccessible".into());
         }
         self.items(id)

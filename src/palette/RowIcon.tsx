@@ -1,14 +1,15 @@
-import { Image, Text, View, computed, linkedSignal, resource } from "nsh";
+import { Image, Scroll, Text, View, computed, linkedSignal, resource } from "nsh";
 import { Button } from "nsh/base";
 import { Bip, type ResultRow } from "bip-native";
 import { capabilities } from "../state/profile";
 import { Control, Icon } from "../ui";
+import { TextPreview, type FileExcerpt } from "../ui/TextPreview";
 import { cardSurface, dividerLine } from "../ui/tokens";
 import { fileSize, resolveScriptIcon } from "./fileUtils";
 
 export const PREVIEW_WIDTH = 270; // 36% of 748px (leaves 64% = 478px for wide results list)
 
-type Details = { icon?: string; kind: string; size?: number; created?: string; modified?: string };
+type Details = { icon?: string; content?: FileExcerpt; kind: string; size?: number; created?: string; modified?: string };
 
 export function RowIcon(p: { id: string; kind: string; group: string; icon?: string | null }) {
   const scriptSpec = () => p.group !== "Files" ? resolveScriptIcon(p.icon) : null;
@@ -92,18 +93,30 @@ export function FilePreview(p: { row: ResultRow; query: string; hidden: boolean;
       style={{ top: p.top, width: PREVIEW_WIDTH }}
       class="absolute right-0 bottom-0 p-3.5 pb-12 border-l border-divider gap-2.5"
     >
-      <View class={`flex-1 ${cardSurface} p-3 items-center justify-center gap-2`}>
-        <If when={data()?.icon} else={<Icon name={p.row.kind === "Folder" ? "folder" : "file"} size={28} tone="muted" />}>
-          {src => <Image src={src()} class="size-10" />}
+      <View class={`flex-1 ${cardSurface} p-3 overflow-hidden justify-center gap-2`}>
+        <If when={data()?.content} else={
+          <View class="items-center gap-2">
+            <If when={data()?.icon} else={<Icon name={p.row.kind === "Folder" ? "folder" : "file"} size={28} tone="muted" />}>
+              {src => <Image src={src()} class="size-10" />}
+            </If>
+            <If when={info.loading()}><Text class="text-[11px] text-muted-foreground">Loading preview…</Text></If>
+            <Text style={{ numberOfLines: 2, textOverflow: "ellipsis-middle" }}
+              class="text-[13px] font-medium text-foreground text-center">{p.row.label}</Text>
+          </View>
+        }>
+          {content => (
+            <Scroll class="flex-1" accessibilityLabel="File contents">
+              <TextPreview text={content().text} path={p.row.target} truncated={content().truncated} />
+            </Scroll>
+          )}
         </If>
-        <If when={info.loading()}><Text class="text-[11px] text-muted-foreground">Loading preview…</Text></If>
-        <Text style={{ numberOfLines: 2, textOverflow: "ellipsis-middle" }}
-          class="text-[13px] font-medium text-foreground text-center">{p.row.label}</Text>
-        <Text style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
-          class="text-[11px] text-muted-foreground text-center">{parentDir()}</Text>
-        <If when={fileSize(data()?.size)}>
-          {sz => <Text class="text-[11px] tabular-nums text-muted-foreground">{sz()}</Text>}
-        </If>
+        <View class={data()?.content ? "flex-row items-center gap-2 pt-2 border-t border-divider" : "gap-2"}>
+          <Text style={{ userSelect: "text", numberOfLines: 1, textOverflow: "ellipsis-middle" }}
+            class={`text-[11px] text-muted-foreground ${data()?.content ? "flex-1" : "text-center"}`}>{parentDir()}</Text>
+          <If when={fileSize(data()?.size)}>
+            {sz => <Text class="text-[11px] tabular-nums text-center text-muted-foreground">{sz()}</Text>}
+          </If>
+        </View>
         <If when={info.error()}>
           <Text class="text-[11px] text-destructive line-clamp-2 text-center">Preview unavailable</Text>
           <Control id="retry-preview" label="Try Again" press={() => info.refetch()} />

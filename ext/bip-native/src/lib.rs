@@ -324,7 +324,7 @@ impl Bip {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    /// Inspect the selected file, without reading its contents.
+    /// Inspect the selected file and include a bounded excerpt for readable text.
     pub async fn preview(id: String, query: String, hidden: bool) -> Result<JsonValue, String> {
         worker(move || {
             let k = kernel()?;
