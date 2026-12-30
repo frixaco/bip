@@ -403,6 +403,10 @@ fn no_swap_for_non_conversions_errors_or_ambiguous_input() {
 fn currency_snapshot() {
     // M2-23: hand calculations from the snapshot, not live exchange rates.
     let mut ctx = snapshot(0);
+    ctx.rates.insert("CNY".into(), 6.5);
+    expect(&ctx, "260,000 RMB in usd", "40,000.00 USD");
+    expect(&ctx, "1 USD in rMb", "6.50 CNY");
+    expect(&ctx, "2 usd in renminbi", "13.00 CNY");
     expect(&ctx, "120 usd in eur", "108.00 EUR");
     expect(&ctx, "1 btc in usd", "100,000.00 USD");
     expect(&ctx, "1 usd to btc", "0.00001000 BTC");
@@ -417,6 +421,10 @@ fn currency_snapshot() {
     ctx.currency = "USD".into();
     expect(&ctx, "$100", "90.00 EUR");
     ctx.rates.clear();
+    assert_eq!(
+        answer_with("260,000 RMB in usd", &ctx),
+        Err("Exchange rate unavailable".into())
+    );
     assert!(answer_with("120 usd in eur", &ctx).is_err());
     assert!(answer_with("120 usd in pln", &ctx).is_err());
     assert_eq!(answer_with("120 usd in eu", &ctx), Ok(None));

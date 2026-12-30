@@ -90,7 +90,7 @@ impl<'a> Parser<'a> {
             "£" | "sterling" | "british pound" | "british pounds" => "gbp",
             "¥" | "yen" | "japanese yen" => "jpy",
             "₹" | "rupee" | "rupees" | "indian rupee" | "indian rupees" => "inr",
-            "yuan" | "chinese yuan" => "cny",
+            "yuan" | "chinese yuan" | "rmb" | "renminbi" => "cny",
             "₽" | "ruble" | "rubles" | "russian ruble" | "russian rubles" => "rub",
             "₸" | "tenge" | "kazakhstani tenge" => "kzt",
             "som" | "sum" | "so'm" | "soʻm" | "uzbekistani som" => "uzs",
