@@ -8,6 +8,7 @@ import { ServersView } from "../features/servers";
 import { power, runPower } from "../state/power";
 import { profile, quit, refresh } from "../state/profile";
 import { BackButton, IconButton, LENSES, Surface, type LensId } from "../ui";
+import { focusPaletteInput } from "../ui/paletteFocus";
 import { searchBar } from "../ui/tokens";
 import { Prompt, hud, type Outcome } from "./Prompt";
 import { Search } from "./Search";
@@ -112,7 +113,7 @@ export function Palette(p: Props) {
 
   function selectLens(lens: LensId) {
     const next = LENS_TO_PAGE[lens];
-    if (page() === next) return;
+    if (page() === next) return focusPaletteInput();
     navigate(next, "");
   }
 

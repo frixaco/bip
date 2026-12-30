@@ -23,6 +23,7 @@ import {
   type DropdownOption,
   type LensId,
 } from "../ui";
+import { focusOnPaletteOpen } from "../ui/paletteFocus";
 import {
   LENS_HEIGHT,
   SEARCH_HEIGHT,
@@ -235,6 +236,7 @@ export function Search(p: {
     const next = LENSES[(idx + step + LENSES.length) % LENSES.length];
     p.selectLens(next.id);
   }
+  focusOnPaletteOpen(() => panel() ? undefined : field);
   effect(() => {
     p.page; p.revision;
     opening = undefined;

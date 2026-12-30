@@ -113,6 +113,8 @@ describe("Lifecycle, hotkeys, reopen, and onboarding flows", () => {
     expect(app.window("main").state()?.focused).toBe(true);
     expect(app.texts()).toContain("851");
     expect(app.window("settings").state()?.visible).toBe(true);
+    await app.keyboard.press("1");
+    expect(app.value(SEARCH_INPUT)).toBe("37 * 231");
 
     // Close Settings and dismiss main palette
     await app.window("settings").pressClose();
@@ -134,8 +136,12 @@ describe("Lifecycle, hotkeys, reopen, and onboarding flows", () => {
     expect(app.window("main").state()?.visible).toBe(true);
     expect(app.texts()).toContain("Hello from clipboard preview");
 
-    // Repeated shortcuts leave current view open
+    // A repeated view shortcut restores typing after the close button took focus.
+    await app.press("label:Close palette");
     await Bip.request({ method: "run", id: "clipboard.history" });
+    await advance(app, 20);
+    await app.keyboard.press("h");
+    expect(app.value("label:Search clipboard")).toBe("h");
     await Bip.request({ method: "run", id: "bip.toggle" });
     await fastForward(app, 100);
     expect(app.window("main").state()?.visible).toBe(true);

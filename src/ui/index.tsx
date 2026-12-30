@@ -3,6 +3,7 @@ import { Button, Command, type CommandItem, type CommandProps, type CommandRef }
 import { profile } from "../state/profile";
 import { frosted, windowMaterial } from "./glass";
 import { Icon, type IconName } from "./Icons";
+import { focusOnPaletteOpen } from "./paletteFocus";
 import { actionRow, popoverSurface, sectionHeader } from "./tokens";
 
 export type { CommandRef };
@@ -186,6 +187,7 @@ export function ActionPanel(p: {
   apps?: boolean;
 }) {
   let field: CommandRef | undefined;
+  focusOnPaletteOpen(() => field);
   const query = signal("");
   const search = () => (p.apps ? "Search applications" : "Search actions");
   const ordered = () =>

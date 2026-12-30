@@ -1,4 +1,4 @@
-import { Scroll, Text, View, cleanup, computed, effect, keymap, resource, signal } from "nsh";
+import { Scroll, Text, View, cleanup, computed, effect, keymap, resource, signal, type InputRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Bip } from "bip-native";
 import {
@@ -16,6 +16,7 @@ import {
   type LensId,
   type ShortcutHint,
 } from "../../ui";
+import { focusOnPaletteOpen } from "../../ui/paletteFocus";
 import { searchBar, searchText } from "../../ui/tokens";
 
 export type ServerRow = {
@@ -42,6 +43,8 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
   const panel = signal(false);
   const helpOpen = signal(false);
   const confirmForce = signal<ServerRow | null>(null);
+  let field: InputRef | undefined;
+  focusOnPaletteOpen(() => panel() || confirmForce() ? undefined : field);
   const error = signal("");
   const servers = resource(() => Bip.request({ method: "servers.list" }) as Promise<ServerRow[]>);
   const rows = computed(() => {
@@ -161,6 +164,7 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
           testID="servers-search"
           accessibilityLabel="Filter dev servers"
           placeholder="Filter dev servers…"
+          ref={ref => { field = ref; }}
           autoFocus
           value={filter()}
           onChange={e => filter.set(e.value)}

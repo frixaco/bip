@@ -6,6 +6,27 @@ import { SAFARI_ROW, makeProfile, mockPowerOff } from "./harness/fixtures";
 const SEARCH_INPUT = "label:Search apps, files, or calculate…";
 
 describe("Palette core flows", () => {
+  test("opening always routes typing to the current search, even after a button took focus", async () => {
+    const app = await openApp({ bipNative: { "Bip.search": [SAFARI_ROW] } });
+    await find(app, "Suggestions");
+    await app.press("role:tab[All]");
+    await app.keyboard.press("s");
+    expect(app.value(SEARCH_INPUT)).toBe("s");
+
+    await app.press("label:Close palette");
+    await app.reopen();
+    await app.keyboard.press("a");
+    await app.keyboard.press("f");
+    expect(app.value(SEARCH_INPUT)).toBe("saf");
+
+    await app.keyboard.press("mod+k");
+    await app.press("label:Close palette");
+    await app.reopen();
+    await app.keyboard.press("b");
+    expect(app.value("label:Search actions")).toBe("b");
+    expect(app.value(SEARCH_INPUT)).toBe("saf");
+  });
+
   test("Enter hides the palette before launching, restores failed searches and reopens clean after success", async () => {
     const attempts: string[] = [];
     const visibleAtLaunch: boolean[] = [];
@@ -32,6 +53,8 @@ describe("Palette core flows", () => {
     await app.reopen();
     await findGone(app, "label:Clear search");
     expect(app.shows("label:Palette lenses")).toBe(true);
+    await app.keyboard.press("4");
+    expect(app.value(SEARCH_INPUT)).toBe("4");
   });
 
   test("search, narrow and filter app actions with icons, destructive ordering, and keyboard focus restore", async () => {

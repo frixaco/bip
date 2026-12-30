@@ -14,6 +14,7 @@ import {
   Toast,
   type LensId,
 } from "../../ui";
+import { focusOnPaletteOpen } from "../../ui/paletteFocus";
 import {
   LENS_HEIGHT,
   SEARCH_HEIGHT,
@@ -138,6 +139,7 @@ export function History(p: {
     if (status.error() || !s?.enabled || !s.consented || !s.always_allowed || !s.running) return null;
     return { query: query(), kind: kind(), rev: clipboardRevision() };
   });
+  focusOnPaletteOpen(() => searchParams() && !panel() && !draft() && !confirming() ? field : undefined);
   const entries = resource(searchParams, async search => {
     const rows = await Bip.clipboard("search", 0, search.query, search.kind) as Entry[];
     if (!search.query && !search.kind) cachedEntries = rows;

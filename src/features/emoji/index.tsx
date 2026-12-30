@@ -14,6 +14,7 @@ import {
   type ShortcutHint,
 } from "../../ui";
 import { frosted } from "../../ui/glass";
+import { focusOnPaletteOpen } from "../../ui/paletteFocus";
 import { dialogSurface, inputBase, searchBar, searchText } from "../../ui/tokens";
 
 const columns = 10;
@@ -95,6 +96,8 @@ export function Emoji(p: { back: () => void; settings: () => void; hide: () => v
   const editError = signal("");
   const keywords = signal("");
   const saving = signal(false);
+
+  focusOnPaletteOpen(() => panel() || editing() ? undefined : field);
 
   let toneChosen = false;
   void Storage.getItem(TONE_STORAGE_KEY).then(saved => {

@@ -35,6 +35,7 @@ import { SettingsWindow } from "./src/settings/Settings";
 import { deliverCapturedShortcut } from "./src/settings/Bindings";
 import { Cleaning } from "./src/features/cleaning";
 import { Island, announce } from "./src/island";
+import { focusPaletteInput } from "./src/ui/paletteFocus";
 import { size } from "./src/ui/tokens";
 import { paletteWindowLevel, windowBackdrop } from "./src/ui/glass";
 
@@ -90,14 +91,17 @@ function App(p: { interactive: boolean }) {
 
   function show(resume = false) {
     const win = Window.get("main");
-    if (visible()) return win?.focus();
-    const ms = parseDurationMs(profile()?.values.launcher?.reopen_within, 30_000);
-    if (!resume && (hiddenAt === 0 || Date.now() - hiddenAt >= ms)) resetPalette?.();
-    const origin = position();
-    if (origin !== "center") win?.setBounds({ origin });
-    visible.set(true);
-    win?.show();
+    const opening = !visible();
+    if (opening) {
+      const ms = parseDurationMs(profile()?.values.launcher?.reopen_within, 30_000);
+      if (!resume && (hiddenAt === 0 || Date.now() - hiddenAt >= ms)) resetPalette?.();
+      const origin = position();
+      if (origin !== "center") win?.setBounds({ origin });
+      visible.set(true);
+    }
     win?.focus();
+    focusPaletteInput();
+    if (!opening) return;
     const localFeed = profile()?.values.updates?.feed_url;
     if (isLoopbackFeedUrl(localFeed) && !readyUpdate()) {
       void checkForUpdates({

@@ -124,10 +124,12 @@ describe("Lenses, Files search, Servers, and Clipboard transition flows", () => 
     expect(app.texts()).not.toContain("•");
 
     const beforeRefresh = serverListCalls;
-    await app.type(SERVERS_INPUT, "vite");
-    await app.press("label:Clear search");
     await app.press("label:Refresh servers");
     expect(serverListCalls).toBeGreaterThan(beforeRefresh);
+    await app.reopen();
+    await app.keyboard.press("v");
+    expect(app.value(SERVERS_INPUT)).toBe("v");
+    await app.press("label:Clear search");
 
     // Help popover closes on Escape without leaving Servers
     await app.press("label:Keyboard shortcuts");
