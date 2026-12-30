@@ -28,8 +28,7 @@ pub fn answer(text: &str) -> Option<String> {
         "note" | "notes" | "musical note" | "musical notes" | "pitch" => {
             let mut p = Parser {
                 rest: source,
-                operation: false,
-                context: None,
+                ..Default::default()
             };
             let (hz, _) = p.number()?;
             if !matches!(p.rest, "hz" | "hertz") || hz <= 0. {

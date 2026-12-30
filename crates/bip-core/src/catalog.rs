@@ -603,15 +603,10 @@ impl Catalog {
         let enabled = self.settings.calculator_enabled();
         if enabled {
             let currency = self.calc_currency.as_deref();
-            match bip_calc::answer_at(input, &self.calc, now, currency) {
-                Ok(Some(answer)) => {
+            match bip_calc::calculation_at(input, &self.calc, now, currency) {
+                Ok(Some(bip_calc::Calculation { answer, swap })) => {
                     let mut actions = vec!["copy", "paste", "use", "unformatted", "equation"];
-                    // Only unit/currency conversions can swap; every such answer includes a
-                    // space-separated unit/currency suffix and no time colon.
-                    if answer.contains(' ')
-                        && !answer.contains(':')
-                        && bip_calc::swap_units_at(input, &self.calc, now, currency).is_some()
-                    {
+                    if swap.is_some() {
                         actions.push("swap");
                     }
                     actions.extend(["history", "rates"]);

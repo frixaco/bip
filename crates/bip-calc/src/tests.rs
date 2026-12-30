@@ -53,6 +53,7 @@ fn quantities() {
     check("500 mL to L", "0.5 L");
     check("100 °C in °F", "212 °F");
     check("32F", "0 °C");
+    check("260k to c", "-13.15 °C");
     check("36 km/h to m/s", "10 m/s");
     check("how many meters in a mile?", "1,609.344 m");
     check("100 km / 2 hours", "50 km/h");
@@ -63,6 +64,26 @@ fn quantities() {
     check("3 m^2 in cm^2", "30,000 cm²");
     check("(4 m)^2 / 2 m", "8 m");
     check("1 hectare in square meters", "10,000 m²");
+    check("800 sq ft to m2", "74.322432 m²");
+    check("1 US gallon in millilitres", "3,785.411784 mL");
+    check("86 degrees Fahrenheit to Celsius", "30 °C");
+}
+
+#[test]
+fn compound_measures_bind_before_signs_and_operators() {
+    check("-5 ft 9 in to centimetres", "-175.26 cm");
+    check("2 * 1 hr 30 min to seconds", "10,800 s");
+    check("5ft2in in inches", "62 in");
+    check("1 kg 500 g 20 mg to mg", "1,500,020 mg");
+    for query in [
+        "1 min 2 hours",
+        "1 kg 3 cm",
+        "2 3 kg",
+        "1 h 2 min 3 h",
+        "2 ft 3",
+    ] {
+        assert_eq!(answer(query), Ok(None), "{query}");
+    }
 }
 
 #[test]
@@ -117,12 +138,21 @@ fn integer_bases() {
     check("-10 in hex", "-0xa");
     check("2^53 in hex", "0x20000000000000");
     check("0x20000000000000", "9,007,199,254,740,992");
+    check("0x10 + 0b11 * 2 to decimal", "22");
+    check("(0xff hex - 1) / 0b10", "127");
+    check("9,007,199,254,740,992 to hex", "0x20000000000000");
+    check("2^53 - 1 to hex", "0x1fffffffffffff");
     for q in [
         "0b102",
+        "0xff oct to decimal",
         "2.5 in hex",
         "0x",
         "0x20000000000001",
         "9007199254740993 to hex",
+        "9,007,199,254,740,993 to hex",
+        "9007199254740993 - 0x1",
+        "2^53 + 1 to hex",
+        "-2^53 - 1 to hex",
         "3 in he",
     ] {
         assert_eq!(answer(q), Ok(None), "{q}");
@@ -184,6 +214,7 @@ fn split_the_finished_bill_before_rounding() {
     expect(&ctx, "20% VAT on ($50 + $10) split 2 in EUR", "32.40 EUR");
     ctx.rates.clear();
     expect(&ctx, "99 euro among 3", "33.00 EUR");
+    expect(&ctx, "$80 plus 15% tip split 4 ways", "23.00 USD");
     check("30 split by 2", "15");
     assert!(answer_with("$12 split 0", &ctx).is_err());
 }
@@ -201,10 +232,21 @@ fn pace_and_speed() {
     check("12 km/hr to min/km", "5 min/km");
     check("2 m/s to min/km", "8.333333333 min/km");
     check("(4 min/km + 1 min/km) to km/h", "12 km/h");
+    check("5 min/km + 30 s/km in km/h", "10.90909091 km/h");
+    check("5:30/km * 10 km in min", "55 min");
+    check("3 mi * 6 min/mile in seconds", "1,080 s");
+    check("24 min / 5 km to min/km", "4.8 min/km");
+    check("5:30 min/km in s/km", "330 s/km");
     assert!(answer("0 mph to min/mile").is_err());
-    let query = "7 min/mile to min/km";
-    for end in 0..query.len() {
-        assert!(answer(&query[..end]).is_ok(), "{}", &query[..end]);
+    for query in [
+        "7 min/mile to min/km",
+        "5 min/km * 10 km in min",
+        "800 sq ft to m2",
+        "5 ft 9 in to cm",
+    ] {
+        for end in 0..query.len() {
+            assert!(answer(&query[..end]).is_ok(), "{}", &query[..end]);
+        }
     }
 }
 
@@ -260,6 +302,13 @@ fn incomplete_phrases_and_searches_stay_quiet() {
         "7:60 min/mile to mph",
         "7:3 min/km",
         "7:30 mph to km/h",
+        "7:30 s/km to mph",
+        "$1,000 EUR to USD",
+        "€2k USD to EUR",
+        "260krmb in usd notes",
+        "2024-02-",
+        "2024-02-3",
+        "2024-02-30",
         "c4",
         "c4 photos",
         "c4 to h",
@@ -320,6 +369,7 @@ fn swap_preserves_the_literal_and_reverses_the_conversion() {
     let ctx = snapshot(0);
     for (query, reversed, value) in [
         ("120 usd in eur", "120 EUR to USD", "133.33 USD"),
+        ("$1.8K in eur", "1.8k EUR to USD", "2,000.00 USD"),
         ("$1,250.00", "1,250.00 UZS to USD", "0.10 USD"),
         ("1 ₿ in usd", "1 USD to BTC", "0.00001000 BTC"),
         ("Convert 9€ into US dollars?", "9 USD to EUR", "8.10 EUR"),
@@ -378,6 +428,8 @@ fn no_swap_for_non_conversions_errors_or_ambiguous_input() {
         "2^32",
         "10kg + 500g",
         "10kg + 500g in g",
+        "1 hr 30 min to seconds",
+        "5 ft 9 in to cm",
         "(1kg * 2) to lb",
         "120 to 150 in %",
         "10% of $90 in euros",
@@ -404,7 +456,13 @@ fn currency_snapshot() {
     // M2-23: hand calculations from the snapshot, not live exchange rates.
     let mut ctx = snapshot(0);
     ctx.rates.insert("CNY".into(), 6.5);
+    ctx.rates.insert("KZT".into(), 500.);
     expect(&ctx, "260,000 RMB in usd", "40,000.00 USD");
+    expect(&ctx, "260k rmb to usd", "40,000.00 USD");
+    expect(&ctx, "260krmb to usd", "40,000.00 USD");
+    expect(&ctx, "2 k USD to euros", "1,800.00 EUR");
+    expect(&ctx, "$1,000 USD in EUR", "900.00 EUR");
+    expect(&ctx, "500kzt to usd", "1.00 USD");
     expect(&ctx, "1 USD in rMb", "6.50 CNY");
     expect(&ctx, "2 usd in renminbi", "13.00 CNY");
     expect(&ctx, "120 usd in eur", "108.00 EUR");
@@ -421,10 +479,13 @@ fn currency_snapshot() {
     ctx.currency = "USD".into();
     expect(&ctx, "$100", "90.00 EUR");
     ctx.rates.clear();
-    assert_eq!(
-        answer_with("260,000 RMB in usd", &ctx),
-        Err("Exchange rate unavailable".into())
-    );
+    for query in ["260,000 RMB in usd", "260k rmb to usd"] {
+        assert_eq!(
+            answer_with(query, &ctx),
+            Err("Exchange rate unavailable".into()),
+            "{query}"
+        );
+    }
     assert!(answer_with("120 usd in eur", &ctx).is_err());
     assert!(answer_with("120 usd in pln", &ctx).is_err());
     assert_eq!(answer_with("120 usd in eu", &ctx), Ok(None));
@@ -461,6 +522,10 @@ fn calendar_and_elapsed_time() {
     expect(&ctx, "March 1, 2024 - 1 day", "2024-02-29");
     expect(&ctx, "2024-12-31 + 1 day", "2025-01-01");
     expect(&ctx, "today+1d", "2024-03-01");
+    expect(&ctx, "2024 - 02 - 30", "1,992");
+    expect(&ctx, "2024-01-31 + 1 month + 1 month", "2024-03-29");
+    expect(&ctx, "2 weeks from today", "2024-03-14");
+    expect(&ctx, "weeks until 2024-02-20", "-1 week");
     ctx.unix_seconds = 1_735_671_599;
     expect(&ctx, "week number", "1");
     expect(&ctx, "day of year", "366");
@@ -469,6 +534,8 @@ fn calendar_and_elapsed_time() {
     ctx.time_zone = "America/New_York".into();
     expect(&ctx, "now + 1 hour", "2024-03-10 03:30");
     expect(&ctx, "now + 1 day", "2024-03-11 01:30");
+    expect(&ctx, "now + 1 day - 1 hour", "2024-03-11 00:30");
+    expect(&ctx, "now + 24 hours - 1 hour", "2024-03-11 01:30");
     expect(&ctx, "time until 3:30 am", "1 hour");
     expect(&ctx, "days until 29 february", "1,451 days");
     for q in [
@@ -507,6 +574,7 @@ fn zones_follow_both_cities_clocks() {
     }
     let march = snapshot(1_710_504_000);
     expect(&march, "17:00 London in SF", "10:00");
+    expect(&march, "noon London into NYC", "08:00");
     expect(&march, "17:00 America/New_York to London", "21:00");
     expect(&march, "17:00 Amsterdam in London", "16:00");
     expect(&march, "00:30 in NY", "15:30 (-1 day)");

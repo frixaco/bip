@@ -75,20 +75,12 @@ pub fn answer(text: &str, ctx: EvalContext<'_>) -> Answer {
     {
         return until(kind.strip_prefix("how many ").unwrap_or(kind), target, now);
     }
-    for op in ["+", "-", " plus ", " minus "] {
-        if let Some((start, span)) = text.rsplit_once(op)
-            && let Some(result) = shift(
-                start.trim_end(),
-                span.trim_start(),
-                matches!(op, "-" | " minus "),
-                now,
-            )
-        {
-            return Some(result);
-        }
+    if let Some(result) = shifts(text, now) {
+        return Some(result);
     }
     let (from, to) = text
         .rsplit_once(" in ")
+        .or_else(|| text.rsplit_once(" into "))
         .or_else(|| text.rsplit_once(" to "))?;
     if matches!(from, "time" | "now" | "current time") {
         return Some(Ok(now
@@ -160,66 +152,110 @@ fn date(s: &str, today: NaiveDate, upcoming: bool) -> Option<NaiveDate> {
         .find(|d| !upcoming || *d >= today)
 }
 
-fn shift(start: &str, span: &str, subtract: bool, now: DateTime<Tz>) -> Answer {
-    let digits = span.find(|c: char| !c.is_ascii_digit())?;
-    let n: u32 = span[..digits].parse().ok()?;
-    let unit = span[digits..].trim_start();
-    let day = if start == "now" {
-        now.date_naive()
-    } else {
-        date(start, now.date_naive(), false)?
-    };
-    let shifted = match unit {
-        "d" | "day" | "days" | "week" | "weeks" => {
-            let days = Days::new(u64::from(n) * if unit.starts_with('w') { 7 } else { 1 });
-            if subtract {
-                day.checked_sub_days(days)?
-            } else {
-                day.checked_add_days(days)?
-            }
-        }
-        "month" | "months" | "year" | "years" => {
-            let months = Months::new(if unit.starts_with('y') {
-                n.checked_mul(12)?
-            } else {
-                n
-            });
-            if subtract {
-                day.checked_sub_months(months)?
-            } else {
-                day.checked_add_months(months)?
-            }
-        }
-        "h" | "hour" | "hours" | "min" | "minute" | "minutes" => {
-            let minutes = i64::from(n) * if unit.starts_with('h') { 60 } else { 1 };
-            let delta = Duration::try_minutes(if subtract { -minutes } else { minutes })?;
-            let start = if start == "now" {
-                now
-            } else {
-                local(now.timezone(), day, NaiveTime::MIN).ok()?
-            };
-            let t = start.checked_add_signed(delta)?;
-            return (1..=9999)
-                .contains(&t.naive_utc().year())
-                .then(|| Ok(t.format("%F %H:%M").to_string()));
-        }
+enum Moment {
+    Date(NaiveDate),
+    Zoned(DateTime<Tz>),
+}
+
+enum Span {
+    Days(Days),
+    Months(Months),
+    Elapsed(Duration),
+}
+
+fn span(s: &str) -> Option<Span> {
+    let digits = s.find(|c: char| !c.is_ascii_digit())?;
+    let n: u32 = s[..digits].parse().ok()?;
+    Some(match s[digits..].trim_start() {
+        "d" | "day" | "days" => Span::Days(Days::new(n.into())),
+        "week" | "weeks" => Span::Days(Days::new(u64::from(n) * 7)),
+        "month" | "months" => Span::Months(Months::new(n)),
+        "year" | "years" => Span::Months(Months::new(n.checked_mul(12)?)),
+        "h" | "hour" | "hours" => Span::Elapsed(Duration::try_hours(n.into())?),
+        "min" | "minute" | "minutes" => Span::Elapsed(Duration::try_minutes(n.into())?),
         _ => return None,
+    })
+}
+
+fn shifts(text: &str, now: DateTime<Tz>) -> Answer {
+    // Peel off complete spans from the right, stopping at the date (including
+    // its hyphens). Don't report a DST error for a half-written expression.
+    let mut ops = text.rmatch_indices(['+', '-', ' ']).filter_map(|(at, _)| {
+        let op = ["+", "-", " plus ", " minus "]
+            .into_iter()
+            .find(|op| text[at..].starts_with(op))?;
+        Some((at, op))
+    });
+    let mut spans = Vec::new();
+    let mut rest = text;
+    let mut value = loop {
+        if let Some(s) = rest.strip_suffix(" from today") {
+            spans.push((false, span(s)?));
+            break Moment::Date(now.date_naive());
+        }
+        let (at, op) = ops.next()?;
+        let amount = rest.get(at + op.len()..)?.trim_start();
+        spans.push((matches!(op, "-" | " minus "), span(amount)?));
+        rest = rest[..at].trim_end();
+        if rest == "now" {
+            break Moment::Zoned(now);
+        }
+        if let Some(day) = date(rest, now.date_naive(), false) {
+            break Moment::Date(day);
+        }
     };
-    if !(1..=9999).contains(&shifted.year()) {
-        return None;
+
+    // Calendar shifts keep the current wall time. An elapsed shift promotes
+    // a date to local midnight and keeps the resulting instant for later steps.
+    for (subtract, span) in spans.into_iter().rev() {
+        let day = match value {
+            Moment::Date(d) => d,
+            Moment::Zoned(t) => t.date_naive(),
+        };
+        let shifted = match span {
+            Span::Days(d) if subtract => day.checked_sub_days(d)?,
+            Span::Days(d) => day.checked_add_days(d)?,
+            Span::Months(m) if subtract => day.checked_sub_months(m)?,
+            Span::Months(m) => day.checked_add_months(m)?,
+            Span::Elapsed(delta) => {
+                let start = match value {
+                    Moment::Date(d) => local(now.timezone(), d, NaiveTime::MIN).ok()?,
+                    Moment::Zoned(t) => t,
+                };
+                let t = start.checked_add_signed(if subtract { -delta } else { delta })?;
+                if !(1..=9999).contains(&t.naive_utc().year()) {
+                    return None;
+                }
+                value = Moment::Zoned(t);
+                continue;
+            }
+        };
+        if !(1..=9999).contains(&shifted.year()) {
+            return None;
+        }
+        value = match value {
+            Moment::Date(_) => Moment::Date(shifted),
+            Moment::Zoned(t) => match local(t.timezone(), shifted, t.time()) {
+                Ok(t) => Moment::Zoned(t),
+                Err(err) => return Some(Err(err)),
+            },
+        };
     }
-    if start == "now" {
-        // Calendar days preserve wall time. Hours above measure elapsed time.
-        Some(local(now.timezone(), shifted, now.time()).map(|t| t.format("%F %H:%M").to_string()))
-    } else {
-        Some(Ok(shifted.to_string()))
-    }
+    Some(Ok(match value {
+        Moment::Date(d) => d.to_string(),
+        Moment::Zoned(t) => t.format("%F %H:%M").to_string(),
+    }))
 }
 
 fn until(kind: &str, target: &str, now: DateTime<Tz>) -> Answer {
     let today = now.date_naive();
     if let Some(d) = date(target, today, true) {
-        return matches!(kind, "days" | "time").then(|| Ok(count((d - today).num_days(), "day")));
+        let days = (d - today).num_days();
+        return Some(Ok(match kind {
+            "days" | "time" => count(days, "day"),
+            "weeks" => count(days / 7, "week"),
+            _ => return None,
+        }));
     }
     let (time, rest) = clock(target)?;
     if !rest.is_empty() || !matches!(kind, "time" | "hours" | "minutes") {
@@ -245,6 +281,10 @@ fn until(kind: &str, target: &str, now: DateTime<Tz>) -> Answer {
 }
 
 fn clock(s: &str) -> Option<(NaiveTime, &str)> {
+    let (first, rest) = s.split_once(' ').unwrap_or((s, ""));
+    if first == "noon" {
+        return Some((NaiveTime::from_hms_opt(12, 0, 0)?, rest));
+    }
     let rest = s.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':');
     let digits = &s[..s.len() - rest.len()];
     let (hour, minute) = digits.split_once(':').unwrap_or((digits, "00"));

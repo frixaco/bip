@@ -10,59 +10,82 @@ fn radix(name: &str) -> Option<u32> {
     }
 }
 
-pub fn answer(input: &str) -> Option<String> {
-    let (source, target) = [" in ", " into ", " to "]
-        .into_iter()
-        .find_map(|sep| {
-            input
-                .rsplit_once(sep)
-                .and_then(|(n, name)| Some((n, Some(radix(name)?))))
-        })
-        .unwrap_or((input, None));
-    let unsigned = source.strip_prefix(['+', '-']).unwrap_or(source);
-    let literal = unsigned
-        .rsplit_once(' ')
-        .and_then(|(digits, name)| Some((digits, radix(name)?)))
-        .or_else(|| unsigned.strip_prefix("0b").map(|s| (s, 2)))
-        .or_else(|| unsigned.strip_prefix("0o").map(|s| (s, 8)))
-        .or_else(|| unsigned.strip_prefix("0x").map(|s| (s, 16)))
-        .or_else(|| {
-            (target.is_some() && unsigned.bytes().all(|b| b.is_ascii_digit()))
-                .then_some((unsigned, 10))
-        });
-    // Don't round away a low bit on the way into or out of a non-decimal base.
-    let n = if let Some((digits, base)) = literal {
-        if digits.starts_with(['+', '-']) {
-            return None;
-        }
-        let n = i64::from_str_radix(digits, base).ok()?;
-        if !(0..=1 << 53).contains(&n) {
-            return None;
-        }
-        if source.starts_with('-') { -n } else { n }
-    } else {
-        target?;
-        let mut parser = Parser {
-            rest: source,
-            operation: false,
-            context: None,
-        };
-        let (n, u) = parser.expr(0, 0)?.ok()?;
-        if !parser.rest.is_empty()
-            || u.kind != Scalar
-            || n.fract() != 0.
-            || n.abs() > (1_u64 << 53) as f64
-        {
-            return None;
-        }
-        n as i64
+pub fn target(input: &str) -> Option<(&str, u32)> {
+    [" in ", " into ", " to "].into_iter().find_map(|sep| {
+        let (source, name) = input.rsplit_once(sep)?;
+        Some((source, radix(name)?))
+    })
+}
+
+// A radix belongs to one atom, not the entire expression. The expression
+// parser still owns signs, parentheses and precedence.
+pub fn literal(input: &str) -> Option<(f64, &str)> {
+    let end = input.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    let token = &input[..input.len() - end.len()];
+    let (digits, prefix) = match token.get(..2) {
+        Some("0b") => (&token[2..], Some(2)),
+        Some("0o") => (&token[2..], Some(8)),
+        Some("0x") => (&token[2..], Some(16)),
+        _ => (token, None),
     };
+    let after = end.trim_start();
+    let rest = after.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let label = radix(&after[..after.len() - rest.len()]);
+    let base = prefix.or(label)?;
+    if label.is_some_and(|b| b != base) {
+        return None;
+    }
+    let n = u64::from_str_radix(digits, base).ok()?;
+    (n <= LIMIT).then_some((
+        n as f64,
+        if label.is_some() {
+            rest.trim_start()
+        } else {
+            after
+        },
+    ))
+}
+
+const LIMIT: u64 = 1 << 53;
+
+// 2^53 + 1 rounds *down* to 2^53. Check the spelling and the operands at
+// the boundary, before trusting an apparently in-range floating-point result.
+pub fn fits_literal(n: f64, decimal: &str) -> bool {
+    if n != LIMIT as f64 {
+        return n < LIMIT as f64;
+    }
+    let mantissa = decimal.split_once('e').map_or(decimal, |(m, _)| m);
+    mantissa.replace('.', "").trim_matches('0').parse::<u64>() == Ok(LIMIT)
+}
+
+pub fn fits_step(a: f64, op: &str, b: f64, result: f64) -> bool {
+    if result.abs() != LIMIT as f64 {
+        return result.abs() < LIMIT as f64;
+    }
+    match op {
+        "+" => result - a == b && result - b == a,
+        "-" => a - result == b && result + b == a,
+        "*" => a.mul_add(b, -result) == 0.,
+        _ => true,
+    }
+}
+
+pub fn answer(source: &str, target: u32) -> Option<String> {
+    let mut parser = Parser {
+        rest: source,
+        ..Default::default()
+    };
+    let (n, u) = parser.expr(0, 0)?.ok()?;
+    if !parser.rest.is_empty() || u.kind != Scalar || n.fract() != 0. || parser.outside_base_range {
+        return None;
+    }
+    let n = n as i64;
     let sign = if n < 0 { "-" } else { "" };
     let magnitude = n.abs();
     Some(match target {
-        Some(2) => format!("{sign}{magnitude:#b}"),
-        Some(8) => format!("{sign}{magnitude:#o}"),
-        Some(16) => format!("{sign}{magnitude:#x}"),
+        2 => format!("{sign}{magnitude:#b}"),
+        8 => format!("{sign}{magnitude:#o}"),
+        16 => format!("{sign}{magnitude:#x}"),
         _ => format_number(n as f64),
     })
 }

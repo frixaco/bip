@@ -132,6 +132,7 @@ impl<'a> Parser<'a> {
 pub fn unit(name: &str) -> Option<Unit<'static>> {
     if let Some(length) = name
         .strip_prefix("square ")
+        .or_else(|| name.strip_prefix("sq "))
         .or_else(|| name.strip_suffix("^2"))
         .or_else(|| name.strip_suffix(['2', '²']))
     {
@@ -152,6 +153,8 @@ pub fn rate(top: &str, bottom: &str) -> Option<Unit<'static>> {
         ("mi", "h") => (Speed, "mph", "km/h"),
         ("min", "mi") => (Pace, "min/mile", "min/km"),
         ("min", "km") => (Pace, "min/km", "min/mile"),
+        ("s", "mi") => (Pace, "s/mile", "min/mile"),
+        ("s", "km") => (Pace, "s/km", "min/km"),
         _ => return None,
     };
     Some(Unit {
@@ -167,8 +170,12 @@ pub fn rate(top: &str, bottom: &str) -> Option<Unit<'static>> {
 fn simple_unit(name: &str) -> Option<Unit<'static>> {
     let (kind, symbol, scale, counterpart) = match name {
         "%" | "percent" | "percentage" => return Some(PERCENT),
-        "mm" | "millimeter" | "millimeters" => (Length, "mm", 0.001, "in"),
-        "cm" | "centimeter" | "centimeters" => (Length, "cm", 0.01, "in"),
+        "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => {
+            (Length, "mm", 0.001, "in")
+        }
+        "cm" | "centimeter" | "centimeters" | "centimetre" | "centimetres" => {
+            (Length, "cm", 0.01, "in")
+        }
         "m" | "meter" | "meters" | "metre" | "metres" => (Length, "m", 1.0, "ft"),
         "km" | "kilometer" | "kilometers" | "kilometre" | "kilometres" => {
             (Length, "km", 1000.0, "mi")
@@ -191,11 +198,19 @@ fn simple_unit(name: &str) -> Option<Unit<'static>> {
         "d" | "day" | "days" => (Time, "d", 86400.0, "h"),
         "workday" | "workdays" => (Time, "workday", 28_800., "h"),
         "week" | "weeks" => (Time, "week", 604_800., "d"),
-        "ml" | "milliliter" | "milliliters" => (Volume, "mL", 0.001, "l"),
+        "ml" | "milliliter" | "milliliters" | "millilitre" | "millilitres" => {
+            (Volume, "mL", 0.001, "l")
+        }
         "l" | "liter" | "liters" | "litre" | "litres" => (Volume, "L", 1.0, "ml"),
-        "gal" | "gallon" | "gallons" => (Volume, "gal", 3.785411784, "l"),
-        "c" | "°c" | "celsius" => (Temperature, "°C", 1.0, "f"),
-        "f" | "°f" | "fahrenheit" => (Temperature, "°F", 5.0 / 9.0, "c"),
+        "gal" | "gallon" | "gallons" | "us gallon" | "us gallons" => {
+            (Volume, "gal", 3.785411784, "l")
+        }
+        "c" | "°c" | "celsius" | "degree celsius" | "degrees celsius" => {
+            (Temperature, "°C", 1.0, "f")
+        }
+        "f" | "°f" | "fahrenheit" | "degree fahrenheit" | "degrees fahrenheit" => {
+            (Temperature, "°F", 5.0 / 9.0, "c")
+        }
         "k" | "kelvin" => (Temperature, "K", 1.0, "c"),
         "mps" => return rate("m", "s"),
         "kph" | "kmh" | "kmph" => return rate("km", "h"),

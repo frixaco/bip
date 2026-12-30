@@ -38,6 +38,26 @@ fn load(dir: &Path) -> Catalog {
 }
 
 #[test]
+fn calculator_only_offers_swap_for_reversible_amounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = load(dir.path());
+    let input = "260k rmb to usd";
+    assert_eq!(c.search(input)[0].label, "Exchange rate unavailable");
+    c.calc.rates.insert("CNY".into(), 6.5);
+    let row = &c.search(input)[0];
+    assert_eq!(row.label, "40,000.00 USD");
+    assert!(row.actions.contains(&"swap"));
+    let reverse = c.calculation_text(input, &row.label, "swap").unwrap();
+    assert_eq!(reverse, "260k USD to CNY");
+    assert_eq!(c.search(&reverse)[0].label, "1,690,000.00 CNY");
+    for query in ["1 hr 30 min to s", "1 kg to g +", "1e308 g to kg"] {
+        let row = &c.search(query)[0];
+        assert_eq!(row.id, "calc");
+        assert!(!row.actions.contains(&"swap"), "{query}");
+    }
+}
+
+#[test]
 fn unavailable_extension_commands_release_their_keys() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = load(dir.path());
