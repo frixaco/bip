@@ -192,8 +192,7 @@ private final class AppSwitcher {
         updateWindows()
     }
 
-    /// Preserve a fixed app order across switches: prune terminated PIDs and append
-    /// newly launched apps at the end without ever reordering existing entries.
+    /// Keep launch order for the cards after the current and previous apps.
     private func syncOrder(_ running: [NSRunningApplication]) {
         let live = Set(running.map(\.processIdentifier))
         knownOrder.removeAll { !live.contains($0) }
@@ -231,33 +230,31 @@ private final class AppSwitcher {
     private func begin(backwards: Bool) -> Bool {
         guard available else { return false }
         updateWindows()
-        let owners = currentOwners(windows)
         let running = runningRegularApps()
+        windows = currentWindows(windows, running: running)
+        let owners = Set(windows.map(\.pid))
         syncOrder(running)
         if !pictures && filter == 1 && running.contains(where: {
-            $0.bundleIdentifier == "com.apple.finder" && owners[$0.processIdentifier] != nil
+            $0.bundleIdentifier == "com.apple.finder" && owners.contains($0.processIdentifier)
         }) { return false }
-        var ranks: [pid_t: Int] = [:]
-        ranks.reserveCapacity(knownOrder.count)
-        for (index, pid) in knownOrder.enumerated() {
-            ranks[pid] = index
+        let eligible = running.filter {
+            owners.contains($0.processIdentifier) || filter == 0 || (filter == 1 && $0.bundleIdentifier != "com.apple.finder")
         }
-        func rank(_ app: NSRunningApplication) -> Int { ranks[app.processIdentifier] ?? Int.max }
-        apps = running.filter {
-            owners[$0.processIdentifier] != nil || filter == 0 || (filter == 1 && $0.bundleIdentifier != "com.apple.finder")
-        }.sorted { rank($0) < rank($1) }
-        guard !apps.isEmpty else { return false }
+        guard !eligible.isEmpty else { return false }
         let front = workspace.frontmostApplication
         if let front {
             trackActivation(front)
-            lastWindow[front.processIdentifier] = owners[front.processIdentifier]
+            lastWindow[front.processIdentifier] = windows.first { $0.pid == front.processIdentifier }?.id
         }
-        let pids = apps.map(\.processIdentifier)
-        let frontIndex = pids.firstIndex { $0 == front?.processIdentifier } ?? -1
+        var byPID = Dictionary(uniqueKeysWithValues: eligible.map { ($0.processIdentifier, $0) })
         // Before the first activation, use the front-to-back window snapshot.
-        let previous = recent.first { $0 != front?.processIdentifier && pids.contains($0) }
-            ?? windows.first { $0.pid != front?.processIdentifier && pids.contains($0.pid) }?.pid
-        let previousIndex = previous.flatMap { pids.firstIndex(of: $0) } ?? -1
+        let previous = recent.first { $0 != front?.processIdentifier && byPID[$0] != nil }
+            ?? windows.first { $0.pid != front?.processIdentifier && byPID[$0.pid] != nil }?.pid
+        // Freeze the visual order until release so cycling and clicks share the same indices.
+        let leading = [front?.processIdentifier, previous].compactMap { $0 }
+        apps = (leading + knownOrder).compactMap { byPID.removeValue(forKey: $0) }
+        let frontIndex = apps.firstIndex { $0.processIdentifier == front?.processIdentifier } ?? -1
+        let previousIndex = apps.firstIndex { $0.processIdentifier == previous } ?? -1
         selection = Int(initial(Int32(apps.count), Int32(frontIndex), Int32(previousIndex), backwards))
         return true
     }

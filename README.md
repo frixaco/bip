@@ -55,7 +55,7 @@ With the search field empty, **AI Usage** shows how much Codex and Antigravity q
 
 Use **Keep Awake** to prevent sleep during a download or presentation. Pick a duration, extend a running timer or automate sessions based on power, displays or running apps. **Cleaning Mode** temporarily locks the keyboard. Press `Esc` five times in a row to unlock it.
 
-On macOS, enable **Dynamic Island** in Settings to see quota, servers and activities at the top of the display. Drop files on the Island, then drag one file or the whole stack into another app. The optional **App Switcher** shows window previews with `⌘Tab`. Quick Look and on-device translation are also Mac-only.
+On macOS, enable **Dynamic Island** in Settings to see quota, servers and activities at the top of the display. Drop files on the Island, then drag one file or the whole stack into another app. With the optional **App Switcher** enabled, `⌘Tab` shows your current window first and highlights the previous app to its right. Window previews refresh in place. Quick Look and on-device translation are also Mac-only.
 
 <p align="center">
   <img src="docs/screenshots/island.png" width="620" alt="Expanded Dynamic Island with a build in progress, AI quotas, local server controls and three sample files on the shelf">

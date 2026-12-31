@@ -362,10 +362,9 @@ mod tests {
     }
 
     #[test]
-    fn switcher_session_flow_ignores_h_and_q_and_preserves_fixed_app_order() {
+    fn switcher_session_flow_ignores_h_and_q_and_cycles_in_tray_order() {
         let apps = vec!["Safari", "Rex", "Finder", "Notes"];
         let mut active = false;
-        let mut front = 0usize; // Safari is frontmost
 
         // Open forward with ⌘Tab (frontmost is Safari at 0 -> selects Rex at 1).
         assert_eq!(
@@ -373,7 +372,7 @@ mod tests {
             KeyAction::BeginForward
         );
         active = true;
-        let mut selection = initial_selection(apps.len(), Some(front), false);
+        let mut selection = initial_selection(apps.len(), Some(0), false);
         assert_eq!(apps[selection], "Rex");
 
         // Cycle forward with Right arrow -> Finder, commit -> front becomes Finder (2).
@@ -400,34 +399,32 @@ mod tests {
             decide_key(active, KEY_RETURN, false, false),
             KeyAction::Commit
         );
-        front = selection;
         active = false;
 
-        // A fresh press returns to Safari, skipping Notes without moving the tiles.
+        // AppKit supplies a new tray on each opening, current and previous first.
+        let apps = ["Finder", "Safari", "Rex", "Notes"];
         assert_eq!(
             decide_key(active, KEY_TAB, false, false),
             KeyAction::BeginForward
         );
         active = true;
-        selection = initial(apps.len() as i32, front as i32, 0, false) as usize;
-        assert_eq!(apps, vec!["Safari", "Rex", "Finder", "Notes"]);
+        selection = initial(apps.len() as i32, 0, 1, false) as usize;
         assert_eq!(apps[selection], "Safari");
-        assert_eq!(initial(4, selection as i32, front as i32, false), 2);
 
-        // Cycle backward with ⇧⌘Tab -> Notes, then Left arrow -> Finder, then Esc cancels.
+        // Shift-Tab reaches the current app, then Left wraps to the rightmost card.
         assert_eq!(
             decide_key(active, KEY_TAB, true, false),
             KeyAction::SelectPrev
         );
         selection = next_selection(apps.len(), selection, true, false);
-        assert_eq!(apps[selection], "Notes");
+        assert_eq!(apps[selection], "Finder");
 
         assert_eq!(
             decide_key(active, KEY_LEFT, false, false),
             KeyAction::SelectPrev
         );
         selection = next_selection(apps.len(), selection, true, false);
-        assert_eq!(apps[selection], "Finder");
+        assert_eq!(apps[selection], "Notes");
 
         assert_eq!(
             decide_key(active, KEY_ESCAPE, false, false),
@@ -446,6 +443,7 @@ mod tests {
         assert_eq!(decide(true, KEY_H, false, false), KeyAction::PassThrough as u8);
         assert_eq!(decide(true, KEY_Q, false, false), KeyAction::PassThrough as u8);
         assert_eq!(initial(4, 0, -1, false), 1);
+        assert_eq!(initial(4, 0, 2, false), 2);
         assert_eq!(initial(4, 0, 2, true), 3);
         assert_eq!(initial(4, 2, 2, false), 3);
         assert_eq!(initial(4, 2, 0, true), 1);

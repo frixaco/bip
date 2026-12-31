@@ -96,7 +96,7 @@ final class SwitcherPanel {
     private var capture: Task<Void, Never>?
     private var renderGeneration: UInt64 = 0
     private var activeScreen: NSScreen?
-    private var previewCache: [UInt32: NSImage] = [:]
+    private var previewCache: [UInt32: (pid: pid_t, image: NSImage)] = [:]
     private var rendered: RenderedLayout?
 
     init() {
@@ -121,7 +121,6 @@ final class SwitcherPanel {
         capture = nil
         activeScreen = nil
         rendered = nil
-        previewCache.removeAll()
         panel.orderOut(nil)
         panel.contentView = nil
     }
@@ -166,12 +165,11 @@ final class SwitcherPanel {
         // update tile focus styling and scroll offset in place without rebuilding AppKit views
         // or cancelling in-flight thumbnail captures.
         if var layout = rendered,
-           panel.isVisible,
            layout.pictures == pictures,
            layout.darkAppearance == darkAppearance,
            layout.reduceTransparency == reduceTransparency,
-           !layout.hasSubStrip,
-           !showSubStrip,
+           layout.hasSubStrip == showSubStrip,
+           !showSubStrip || layout.selected == selected,
            layout.appPids == appPids,
            layout.windowIds == windowIds,
            layout.tiles.indices.contains(selected)
@@ -191,7 +189,6 @@ final class SwitcherPanel {
                 layout.selected = selected
                 rendered = layout
             }
-            panel.orderFrontRegardless()
             return
         }
 
@@ -200,6 +197,20 @@ final class SwitcherPanel {
         capture?.cancel()
         capture = nil
         rendered = nil
+
+        // Keep the last frame only for live windows belonging to the same process.
+        // Start source discovery while AppKit lays out the tray, never while idle.
+        let canCapture = pictures && !windows.isEmpty && CGPreflightScreenCaptureAccess()
+        if canCapture {
+            previewCache = previewCache.filter { id, cached in
+                byPid[cached.pid]?.contains { $0.id == id } == true
+            }
+        } else {
+            previewCache.removeAll()
+        }
+        let sources = canCapture ? Task.detached(priority: .userInitiated) {
+            try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+        } : nil
 
         let palette = SwitcherPalette.current(for: panel.effectiveAppearance)
         let visible = screen.visibleFrame
@@ -276,7 +287,7 @@ final class SwitcherPanel {
                     cornerRadius: Self.thumbCornerRadius,
                     icon: appIcon,
                     iconSize: 56,
-                    cachedImage: primaryWindow.flatMap { previewCache[$0.id] },
+                    cachedImage: primaryWindow.flatMap { previewCache[$0.id]?.image },
                     palette: palette
                 )
                 tile.addSubview(thumbBox.container)
@@ -320,7 +331,8 @@ final class SwitcherPanel {
                 }
                 if thumbBox.imageView.image != nil {
                     showBadge()
-                } else if let window = primaryWindow {
+                }
+                if canCapture, let window = primaryWindow {
                     let slot = PreviewSlot(
                         window: window,
                         imageView: thumbBox.imageView,
@@ -370,12 +382,12 @@ final class SwitcherPanel {
                         cornerRadius: 8,
                         icon: selectedIcon,
                         iconSize: 32,
-                        cachedImage: previewCache[window.id],
+                        cachedImage: previewCache[window.id]?.image,
                         palette: palette
                     )
                     card.addSubview(thumbBox.container)
 
-                    if previewCache[window.id] == nil {
+                    if canCapture {
                         selectedTargets.append(PreviewSlot(
                             window: window,
                             imageView: thumbBox.imageView,
@@ -473,7 +485,6 @@ final class SwitcherPanel {
         panel.setFrame(frame, display: false)
         panel.contentView = surface
         panel.invalidateShadow()
-        panel.orderFrontRegardless()
 
         if let row = primaryRowView {
             rendered = RenderedLayout(
@@ -494,10 +505,38 @@ final class SwitcherPanel {
             )
         }
 
-        if !previewTargets.isEmpty {
-            capture = Task { @MainActor [weak self] in
-                await self?.loadPreviews(previewTargets, backingScale: backingScale, generation: generation)
+        guard let sources, !previewTargets.isEmpty else {
+            panel.orderFrontRegardless()
+            return
+        }
+
+        // Reopen immediately from cache. On a cold open, stage the first frame
+        // offscreen. A slow capture must neither block input nor flash a large icon.
+        let missing = previewTargets.filter { $0.imageView.image == nil }
+        var pending = Set<UInt32>()
+        for slot in missing {
+            slot.placeholder.isHidden = true
+            let frame = slot.imageView.convert(slot.imageView.bounds, to: content)
+            if content.bounds.intersects(frame) { pending.insert(slot.window.id) }
+        }
+        if pending.isEmpty {
+            panel.orderFrontRegardless()
+        } else if !panel.isVisible {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120)) { [weak self] in
+                guard let self, self.renderGeneration == generation, !self.panel.isVisible else { return }
+                self.panel.orderFrontRegardless()
             }
+        }
+        capture = Task { @MainActor [weak self] in
+            let content = await sources.value
+            guard let self, !Task.isCancelled, self.renderGeneration == generation else { return }
+            if let content {
+                await self.loadPreviews(previewTargets, sources: content, backingScale: backingScale,
+                                        generation: generation, pending: pending)
+            }
+            guard !Task.isCancelled, self.renderGeneration == generation else { return }
+            for slot in missing where slot.imageView.image == nil { slot.placeholder.isHidden = false }
+            if !self.panel.isVisible { self.panel.orderFrontRegardless() }
         }
     }
 
@@ -590,13 +629,8 @@ final class SwitcherPanel {
     }
 
     @MainActor
-    private func loadPreviews(_ slots: [PreviewSlot], backingScale: CGFloat, generation: UInt64) async {
-        guard !Task.isCancelled, renderGeneration == generation, panel.isVisible,
-              CGPreflightScreenCaptureAccess(),
-              let sources = try? await SCShareableContent.excludingDesktopWindows(
-                true, onScreenWindowsOnly: false) else { return }
-        guard !Task.isCancelled, renderGeneration == generation, panel.isVisible else { return }
-
+    private func loadPreviews(_ slots: [PreviewSlot], sources: SCShareableContent,
+                              backingScale: CGFloat, generation: UInt64, pending: Set<UInt32>) async {
         // Group duplicate slots by window ID (e.g. selected app's primary tile + sub-strip card).
         var orderedIDs: [UInt32] = []
         var grouped: [UInt32: [PreviewSlot]] = [:]
@@ -605,7 +639,7 @@ final class SwitcherPanel {
             grouped[slot.window.id, default: []].append(slot)
         }
 
-        // Prepare capture jobs upfront, then capture uncached thumbnails concurrently.
+        // Refresh even cached pictures so changes since the last switch appear.
         var jobs: [(id: UInt32, filter: SCContentFilter, config: SCStreamConfiguration)] = []
         jobs.reserveCapacity(orderedIDs.count)
         for id in orderedIDs {
@@ -627,6 +661,8 @@ final class SwitcherPanel {
             jobs.append((id: id, filter: filter, config: config))
         }
 
+        // Don't wait for offscreen cards or refreshes of existing pictures.
+        var pending = pending
         await withTaskGroup(of: (UInt32, CGImage?).self) { group in
             for job in jobs {
                 group.addTask {
@@ -637,11 +673,11 @@ final class SwitcherPanel {
                 }
             }
             for await (id, cgImage) in group {
-                guard !Task.isCancelled, renderGeneration == generation, panel.isVisible else {
+                guard !Task.isCancelled, renderGeneration == generation else {
                     group.cancelAll()
                     return
                 }
-                guard let cgImage, let targets = grouped[id] else { continue }
+                guard let cgImage, let targets = grouped[id], let primary = targets.first else { continue }
                 let image = NSImage(
                     cgImage: cgImage,
                     size: NSSize(
@@ -649,12 +685,17 @@ final class SwitcherPanel {
                         height: CGFloat(cgImage.height) / backingScale
                     )
                 )
-                previewCache[id] = image
+                if previewCache.count < 48 || previewCache[id] != nil {
+                    previewCache[id] = (primary.window.pid, image)
+                }
                 for slot in targets {
                     slot.imageView.image = image
                     slot.imageView.isHidden = false
                     slot.placeholder.isHidden = true
                     slot.showBadge?()
+                }
+                if pending.remove(id) != nil, pending.isEmpty, !panel.isVisible {
+                    panel.orderFrontRegardless()
                 }
             }
         }

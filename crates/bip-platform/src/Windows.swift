@@ -133,17 +133,18 @@ private func candidates() -> [Candidate] {
     return (rows as? [[String: Any]] ?? []).compactMap(Candidate.init)
 }
 
-// A window may open or close without activating another app. Reconcile IDs
-// at key-down without waiting on any other process's Accessibility server.
-func currentOwners(_ snapshot: [BipWindow]) -> [pid_t: UInt32] {
-    let known = Set(snapshot.map(\.id))
-    // WindowServer lists windows front to back, including focus changes
-    // within one app that don't trigger a workspace activation notification.
-    var owners: [pid_t: UInt32] = [:]
-    for row in candidates() where row.visible || known.contains(row.id) {
-        if owners[row.pid] == nil { owners[row.pid] = row.id }
+// Reconcile the first frame with WindowServer's front-to-back order. A new
+// window can already be frontmost while its Accessibility lookup is pending.
+func currentWindows(_ snapshot: [BipWindow], running: [NSRunningApplication]) -> [BipWindow] {
+    let known = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.id, $0) })
+    let apps = Dictionary(uniqueKeysWithValues: running.map { ($0.processIdentifier, $0) })
+    return candidates().compactMap { row in
+        guard let app = apps[row.pid] else { return nil }
+        if let window = known[row.id], window.pid == row.pid { return window }
+        guard row.visible else { return nil }
+        return BipWindow(id: row.id, pid: row.pid, title: row.title, minimized: false,
+                         hidden: app.isHidden, app: app.localizedName ?? "", bundle: app.bundleIdentifier ?? "")
     }
-    return owners
 }
 
 private func inventory(_ rows: [Candidate], active: Set<UInt64>, deadline: DispatchTime) -> [BipWindow] {
