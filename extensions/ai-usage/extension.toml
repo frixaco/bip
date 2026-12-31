@@ -35,7 +35,7 @@ title = "Low quota threshold (%)"
 type = "choice"
 options = ["10", "20", "30"]
 default = "20"
-description = "Highlight remaining quota rings in amber at or below this percentage."
+description = "Show remaining quota in amber at or below this percentage."
 
 [access]
 exec = ["codex", "agy"]

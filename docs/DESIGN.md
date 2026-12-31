@@ -271,7 +271,7 @@ title = "Low quota threshold (%)"
 type = "choice"        # bool | string | choice | secret
 options = ["10", "20", "30"]
 default = "20"
-description = "Highlight remaining quota rings in amber at or below this percentage."
+description = "Show remaining quota in amber at or below this percentage."
 
 [[setting]]
 key = "claude_api_key"
@@ -518,7 +518,7 @@ The kernel sends a row's actions along with the row, so Quickshell shows the sam
 
 ### Cards are interactive widgets in one row or two
 
-Cards sit under the lens strip when the search field is empty and disappear with the first character you type. The default pair is **AI Limits Remaining** (`ai-usage/limits`, 8 columns) and **Keep Awake** (`keep-awake`, 4 columns), and any extension widget declaring `"launcher"` in `surfaces` can be placed alongside them. Every card shares the row height (`76 pt` in the V5 layout) on a 12-column grid (up to four cards per row, each 3–12 columns totaling at most 12 per row, one row by default unless you add a second). **Settings → Widgets** provides direct edge-drag resizing and drag-to-reorder on the grid alongside clean widget toggles. While the bundled `ai-usage` extension is enabled, its 3-minute `[[background]]` task keeps limits warm in `bip.state` and `bip.storage`, so remaining rings appear immediately when the palette opens without an empty loading flash.
+Cards sit under the lens strip when the search field is empty and disappear with the first character you type. The default pair is **AI Limits Remaining** (`ai-usage/limits`, 8 columns) and **Keep Awake** (`keep-awake`, 4 columns), and any extension widget declaring `"launcher"` in `surfaces` can be placed alongside them. Every card shares the row height (`76 pt` in the V5 layout) on a 12-column grid (up to four cards per row, each 3–12 columns totaling at most 12 per row, one row by default unless you add a second). **Settings → Widgets** provides direct edge-drag resizing and drag-to-reorder on the grid alongside clean widget toggles. The bundled `ai-usage` extension refreshes `bip.state` and `bip.storage` every three minutes so the dials can show cached limits as soon as the palette opens.
 
 You can press a card or a part of it with the pointer. From the keyboard, ↑ from the first result selects the cards, the arrow keys move between them, and Enter presses the selected one.
 
@@ -526,7 +526,7 @@ You can press a card or a part of it with the pointer. From the keyboard, ↑ fr
 
 | Card | What it shows | What a press does |
 | --- | --- | --- |
-| AI limits | Codex and Antigravity side by side, with circular gauges showing **% remaining**, reset countdown, and weekly remaining | clicking a ring opens that provider's website; `⌘1` opens Codex and `⌘2` opens Antigravity |
+| AI limits | Codex and Antigravity side by side, with segmented dials showing **% remaining**, reset countdowns and weekly quota when available | click anywhere on a provider to open its website; `⌘1` opens Codex and `⌘2` opens Antigravity |
 | Keep awake | toggle switch, active countdown, duration chips (`30m`, `1h`, `2h`, `4h`, `∞`), and `+30m` extend chip | toggles the session or sets/extends its duration directly from the card |
 | Now playing (optional) | cover, title and artist | play or pause, previous and next; elsewhere on the card it opens the app that is playing |
 
@@ -821,7 +821,7 @@ The expanded island (`620 pt` solid pure-black panel, plus a clean top bar with 
 | Surface / Tile | Shows | Comes from | Milestone |
 | --- | --- | --- | --- |
 | Top bar (right) | Keep-awake countdown (`Awake · 1h 42m`) and subtle settings gear | kernel | M4 |
-| Row 1, Left (`half`, default) | **AI Limits Remaining** (`ai-usage/limits`): circular `<Ring>` gauges of remaining % for Codex, Antigravity, and optional Claude, plus weekly remaining & reset dates | bundled `ai-usage` extension (enabled by default) | M3 |
+| Row 1, Left (`half`, default) | **AI Limits Remaining** (`ai-usage/limits`): stacked Codex and Antigravity dials with reset countdowns. The right column shows weekly quota and reset day when available. | bundled `ai-usage` extension (enabled by default) | M3 |
 | Row 1, Right (`half`, default) | **Servers** (`servers`): compact scrollable list of running dev servers and watched processes with port numbers | kernel | M3 |
 | Row 2, Full width (`full`, default) | **File Shelf** (`shelf`): horizontally scrollable file chips (drag any single file out to remove it from the stack) plus a dedicated **`Drag All (N)`** stack handle. Dragging files over the closed notch shows an expanding black/amber drop halo (`Drop N files to shelf`) | kernel + native drag source | M4 |
 | Optional extension tiles | Any installed extension widget added to `island.modules` (for example, `amp/threads` from the bundled `amp` extension) | `@bip/api` extensions | M3 |
@@ -831,7 +831,9 @@ Now Playing, Amp threads, and Favorite Apps are omitted from the default `island
 
 The bundled `amp` extension runs entirely through `@bip/api` (`bip.exec`, `bip.secrets`, `bip.settings`, `bip.island.push`/`end`). Its background poller reads `amp top --stream-jsonl` (where each thread carries optional `id`, `title`, `url`, `project`, `status`, `updatedAt`, `working`, and `executorConnected` fields) and, when the user sets an `api_token` secret in **Manage Extensions → Settings**, checks Amp's external API for `awaiting_approval`. Transitions post transient island activities with optional `sound` cues (`"done"` / `"attention"`) governed by the extension's `sounds` setting.
 
-The bundled `ai-usage` extension also runs entirely through `@bip/api`: its background task queries Codex (`codex app-server` `account/rateLimits/read`), Antigravity ([`agy usage --json`](https://antigravity.google/docs/cli/commands/usage)), and optional Claude limits (when `claude_api_key` is set in **Manage Extensions → Settings**), publishing remaining-percentage snapshots into `bip.state` and `bip.storage` for both the launcher card and the island tile. Both surfaces render **percentage remaining** with `<Ring>` gauges and reset countdowns.
+The bundled `ai-usage` extension runs entirely through `@bip/api`. Its background task queries Codex (`codex app-server` `account/rateLimits/read`), Antigravity ([`agy usage --json`](https://antigravity.google/docs/cli/commands/usage)), and optionally Claude (when `claude_api_key` is set in **Manage Extensions → Settings**). The full AI Usage view includes Claude and all reported limits.
+
+The launcher and Island share a dial with 50 marks, each worth two percentage points of remaining quota. Low quota turns amber at the configured threshold. Stale readings stay muted and missing readings never appear as zero. Hover inverts the dial center and brightens the countdown without filling the row or drawing a center divider. An arrow appears beside the provider where space allows.
 
 Dev servers are the programs of yours that listen on a port. The kernel asks macOS for them while the list is on screen, so it costs nothing the rest of the time. `lsof` took 35 ms for this on your Mac. Programs that live inside an app bundle or a system folder are left out. In that test this kept three rows, among them a Node server on port 3000 and Bun on 5392, and hid five. A click opens the address in the browser. In both the Island and the Servers lens, the Stop icon names the process on hover and asks before stopping it. A program without a port, such as opencode, appears once you add its name to `processes`.
 

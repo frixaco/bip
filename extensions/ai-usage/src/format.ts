@@ -63,20 +63,23 @@ export function formatRing(pct: number): string {
 }
 
 export function formatReset(seconds: number | null, nowMs = Date.now()): string {
-  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) {
-    return "Not started";
-  }
+  const countdown = formatCountdown(seconds, nowMs);
+  return countdown ? `Resets ${countdown}` : "Not started";
+}
+
+export function formatCountdown(seconds: number | null, nowMs = Date.now()): string | null {
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return null;
   const delta = Math.max(0, Math.floor(seconds - nowMs / 1000));
-  if (delta < 60) return "Resets <1m";
-  if (delta < 3600) return `Resets ${Math.floor(delta / 60)}m`;
+  if (delta < 60) return "<1m";
+  if (delta < 3600) return `${Math.floor(delta / 60)}m`;
   if (delta < 86400) {
     const h = Math.floor(delta / 3600);
     const m = Math.floor((delta % 3600) / 60);
-    return m > 0 ? `Resets ${h}h ${m}m` : `Resets ${h}h`;
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
   }
   const d = Math.floor(delta / 86400);
   const h = Math.floor((delta % 86400) / 3600);
-  return h > 0 ? `Resets ${d}d ${h}h` : `Resets ${d}d`;
+  return h > 0 ? `${d}d ${h}h` : `${d}d`;
 }
 
 export function windowLabel(name: string): string {

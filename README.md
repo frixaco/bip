@@ -30,6 +30,8 @@ Rendered on macOS against a synthetic demo profile (`scripts/demo`, zero persona
 
 The palette stays solid in light and dark mode. On macOS, the `⌘K` menu, expanded Island controls and App Switcher tray use Liquid Glass. Reduce Transparency makes them opaque.
 
+AI Usage shows Codex and Antigravity quota as segmented dials in the palette and Dynamic Island. Hover to highlight a dial, then click anywhere on that provider to open its usage page.
+
 | Area | What it does |
 | --- | --- |
 | **5-Lens Palette** | Switch across `All`, `Clipboard`, `Mixer`, `Files`, and `Servers` (`Tab` / `⇧Tab`) with learned ranking, in-app custom script commands & global hotkeys (**Settings → Hotkeys**), quicklinks, emoji, System Settings controls, and icon-driven `⌘K` actions |

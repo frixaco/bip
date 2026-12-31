@@ -2552,7 +2552,7 @@ fn real_ai_usage_and_amp_widgets_mount_and_render_in_quickjs() {
     let ext_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
     let empty_user = tempfile::tempdir().unwrap();
 
-    // 1. ai-usage launcher widget renders Codex and Antigravity with <Ring>.
+    // 1. The launcher keeps both providers in place as the pointer changes targets.
     let (modules, access, _, surface) = manifest::source_in(
         empty_user.path(),
         Some(&ext_root),
@@ -2571,7 +2571,7 @@ fn real_ai_usage_and_amp_widgets_mount_and_render_in_quickjs() {
     launcher_ai.wait_for("Codex").unwrap();
     launcher_ai.wait_for("Antigravity").unwrap();
 
-    // 2. ai-usage island widget renders AI Limits Remaining tile with <Ring>.
+    // 2. The Island shows the same two links under its heading.
     let (modules, access, _, surface) = manifest::source_in(
         empty_user.path(),
         Some(&ext_root),
@@ -2586,6 +2586,24 @@ fn real_ai_usage_and_amp_widgets_mount_and_render_in_quickjs() {
     island_ai.wait_for("AI Limits Remaining").unwrap();
     island_ai.wait_for("Codex").unwrap();
     island_ai.wait_for("Antigravity").unwrap();
+
+    for widget in [&mut launcher_ai, &mut island_ai] {
+        widget
+            .set_environment("desktop", |env| {
+                env.os = nsh_core::platform::Os::MacOs;
+                env.idiom = nsh_core::platform::Idiom::Desktop;
+            })
+            .unwrap();
+        let before = widget.screen().layout("Antigravity").unwrap().unwrap();
+        widget.hover("Codex").unwrap();
+        widget.wait_for("↗").unwrap();
+        widget.hover("Antigravity").unwrap();
+        let arrow = widget.screen().layout("↗").unwrap().unwrap();
+        assert_eq!(widget.screen().layout("Antigravity").unwrap(), Some(before));
+        assert!(arrow.bounds.origin.x >= before.bounds.origin.x + before.bounds.size.width);
+    }
+    island_ai.hover("AI Limits Remaining").unwrap();
+    assert!(!island_ai.shows("↗"));
 
     // 3. amp island widget renders Amp Threads tile cleanly when installed/enabled.
     let (modules, access, _, surface) = manifest::source_with_state(
