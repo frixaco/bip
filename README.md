@@ -46,7 +46,7 @@ One Rust kernel owns every stateful background service (hotkeys, clipboard captu
 ```mermaid
 flowchart TB
     subgraph mac["macOS · Shipped (M1–M4)"]
-        UI["NSH 0.11 Native UI (TSX → AppKit)"]
+        UI["NSH Native UI (TSX → AppKit)"]
         EXT["Extensions & Widgets (Hot-Reload TSX)"]
         CLI["bip CLI"]
     end
@@ -59,7 +59,7 @@ flowchart TB
     end
 
     subgraph win["Windows 11 · Built (M5)"]
-        WIN_UI["NSH 0.11 Native UI (TSX → Win32 / Direct2D)"]
+        WIN_UI["NSH Native UI (TSX → Win32 / Direct2D)"]
         WIN_PLAT["Windows Backend (Win32 / WASAPI / SMTC / Named Pipes)"]
     end
 
@@ -93,14 +93,14 @@ flowchart TB
 
 ### Engineering & measured performance
 
-- **Native stack:** Rust workspace (`bip-core`, `bip-platform`, `bip-calc`, `bip-cli`) + NSH `0.11.0` (`TSX → AppKit`) + `fff-search` + SQLite + TOML.
+- **Native stack:** Rust workspace (`bip-core`, `bip-platform`, `bip-calc`, `bip-cli`) + NSH [`0.12.0`](https://github.com/longbridge/nsh/releases/tag/v0.12.0) (TSX → AppKit or Win32/Direct2D) + `fff-search` + SQLite + TOML.
 - **Measured benchmarks (`scripts/bench`, release build):** `0.049 ms` catalog fuzzy p95, `1.46 ms` 20k-file search p95, `0.062 ms` IPC p95, `0.0%` idle CPU, `123 MB` packaged idle RSS.
 - **Verification (`scripts/prove`):** 22 automated checks — architectural boundary enforcement, `265` Rust unit/integration tests, and `86` UI tests across 17 suites.
 - **Patched updates:** Ed25519-signed `.nshpkg` OTA UI patches and zstd delta whole-app archives, restoring Keep Awake and Volume Mixer state across restarts.
 
 ## Quick start (macOS)
 
-Requires Rust and Xcode Command Line Tools on Apple silicon (macOS 26+). The first run fetches the pinned NSH `0.11.0` SDK into `target/`.
+Requires Rust and Xcode Command Line Tools on Apple silicon (macOS 26+). The first run fetches the pinned NSH SDK into `target/`.
 
 ```sh
 # Run locally with an isolated dev profile (never touches installed config/data)
@@ -147,7 +147,7 @@ The hook queues a background build after a successful push to `origin/main` from
 
 The palette and Settings are independent windows. Shortcuts bring the palette forward, even when it is already open. The palette hides before opening, copying, pasting or running a result. Reopening starts with an empty search. If the action fails or needs input, Bip brings the palette back. Previews and Paste and Keep Open leave it visible. Windows starts `silent` commands without waiting for exit or applying a timeout. Use `hud` or `output` for exit errors and timeouts.
 
-Requires Rust, Visual Studio C++ Build Tools + Windows 11 SDK, and Zig (`mise install` reads `mise.toml`). The first run fetches the pinned NSH `0.11.0` Windows SDK into `target/`.
+Requires Rust, Visual Studio C++ Build Tools + Windows 11 SDK, and Zig (`mise install` reads `mise.toml`). The first run fetches the pinned NSH Windows SDK into `target/`.
 
 ```powershell
 # Run locally with an isolated dev profile (never touches %APPDATA%\bip)
@@ -164,8 +164,8 @@ pwsh -NoProfile -File .\scripts\package.ps1 -Installer -Archive -Force -OutDir o
 
 | Platform | Status | UI / Backend |
 | --- | --- | --- |
-| **macOS (Apple silicon)** | Shipped (`M1`–`M4`) | NSH 0.11 (`TSX → AppKit`), Carbon hotkeys, Core Audio taps, ScreenCaptureKit, Dynamic Island |
-| **Windows 11** | Built (`M5`) | NSH 0.11 (`TSX → Win32/Direct2D`), `RegisterHotKey`, Named Pipe IPC, `Shell:AppsFolder`, WASAPI per-app mixer (0–100%), WinRT SMTC, Credential Manager, `WH_KEYBOARD_LL` cleaning mode, `PowerCreateRequest` Keep Awake (`supportsIsland = false`, `supportsSwitcher = false`) |
+| **macOS (Apple silicon)** | Shipped (`M1`–`M4`) | NSH (`TSX → AppKit`), Carbon hotkeys, Core Audio taps, ScreenCaptureKit, Dynamic Island |
+| **Windows 11** | Built (`M5`) | NSH (`TSX → Win32/Direct2D`), `RegisterHotKey`, Named Pipe IPC, `Shell:AppsFolder`, WASAPI per-app mixer (0–100%), WinRT SMTC, Credential Manager, `WH_KEYBOARD_LL` cleaning mode, `PowerCreateRequest` Keep Awake (`supportsIsland = false`, `supportsSwitcher = false`) |
 | **Linux (Wayland)** | Deferred (`M6`) | `bip` Rust daemon + Quickshell QML layer-shell (planned after Windows ships) |
 
 ## Docs & Credits

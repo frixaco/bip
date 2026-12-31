@@ -1,9 +1,9 @@
 #!/usr/bin/env pwsh
-# Keep Bip's pinned NSH SDK (v0.11.0) separate from any global NSH installation on Windows.
+# Keep Bip's pinned NSH SDK separate from any global NSH installation on Windows.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$Version = "0.11.0"
+$Version = "0.12.0"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $SdkDir = Join-Path $RepoRoot "target\nsh-$Version"
 $NshBin = Join-Path $SdkDir "bin\nsh.exe"
@@ -18,8 +18,8 @@ if (-not (Test-Path $NshBin)) {
         $env:BIP_NSH_SHA256.ToLowerInvariant()
     } else {
         switch ($Arch) {
-            "x86_64" { "3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6" }
-            "arm64"  { "425ea7ea32e07f5eeb23071ad9d3536fe89c641dca3e382cf2bea0f8783706ed" }
+            "x86_64" { "d2301b25c0356f74ff3fdbcf738a527f0eaec168ede43b5263639e7460073430" }
+            "arm64"  { "d1f85ef423a95f34018ac3995e8ffd6a31f163f0d7d5bff82ad8c7e27293a606" }
         }
     }
     $TargetRoot = Join-Path $RepoRoot "target"
@@ -58,6 +58,11 @@ if (-not (Test-Path $NshBin)) {
         if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue }
     }
 }
+
+# NSH fingerprints path crates and CARGO_* variables. These two include_str!
+# inputs live outside bip-native, so include their contents in the runner key.
+$Inputs = @("$RepoRoot\theme.json", "$RepoRoot\packages\api\index.tsx")
+$env:CARGO_BIP_EMBEDDED_INPUTS = (Get-FileHash -Algorithm SHA256 -LiteralPath $Inputs).Hash -join ":"
 
 $Subcommand = if ($args.Count -gt 0) { $args[0] } else { "" }
 

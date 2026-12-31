@@ -43,14 +43,6 @@ mkdir -p "$out"
 stage=$(mktemp -d "$out/.bip.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 
-# NSH only hashes ext/bip-native; clear its Rust build stamps so Cargo always links
-# fresh crates/bip-core, crates/bip-platform, and crates/bip-calc changes (incremental).
-if [ -d "$repo_root/.nsh/rust/.built" ]; then
-    for stamp in "$repo_root"/.nsh/rust/.built/*; do
-        [ -f "$stamp" ] && rm -f "$stamp"
-    done
-fi
-
 scripts/nsh package --target macos --sign - -o "$stage"
 app="$stage/$name.app"
 info="$app/Contents/Info.plist"

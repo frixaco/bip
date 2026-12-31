@@ -2,7 +2,7 @@
 set -eu
 
 # Keep Bip's pinned SDK separate from any global NSH installation.
-version=0.11.0
+version=0.12.0
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 sdk="$repo_root/target/nsh-$version"
 if [ ! -x "$sdk/bin/nsh" ]; then
@@ -17,7 +17,7 @@ if [ ! -x "$sdk/bin/nsh" ]; then
   trap 'rm -rf "$stage"' EXIT
   archive="$stage/nsh.tar.gz"
   curl -fLsS "https://github.com/longbridge/nsh/releases/download/v$version/nsh-macos-arm64.tar.gz" -o "$archive"
-  echo "0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c  $archive" | shasum -a 256 -c -
+  echo "630bf19f5a5c056029a3d6d87053ba3432773b0d5abc936663c8932dd75ed5b2  $archive" | shasum -a 256 -c -
   tar -xzf "$archive" --strip-components 1 -C "$stage"
   rm -f "$archive"
   if [ ! -x "$sdk/bin/nsh" ]; then
@@ -28,6 +28,12 @@ if [ ! -x "$sdk/bin/nsh" ]; then
   fi
   trap - EXIT
 fi
+
+# NSH fingerprints path crates and CARGO_* variables. These two include_str!
+# inputs live outside bip-native, so include their contents in the runner key.
+CARGO_BIP_EMBEDDED_INPUTS=$(cd "$repo_root" && shasum -a 256 theme.json packages/api/index.tsx)
+export CARGO_BIP_EMBEDDED_INPUTS
+
 if [ "${1:-}" = run ]; then
   # Isolate local dev runs from the installed Bip app's config, socket, data,
   # launch agent, and closed-lid guard unless the caller overrides them.

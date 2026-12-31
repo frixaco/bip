@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Build a signed local NSH 0.11 OTA patch (.nshpkg + zstd delta patch + latest.json),
+# Build a signed local NSH OTA patch (.nshpkg + zstd delta patch + latest.json),
 # serve it on loopback http://127.0.0.1:<port>/latest.json, and nudge a running Bip.app
 # to pick it up immediately (or the next time Bip opens).
 
@@ -12,7 +12,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/local-patch [OPTIONS]
 
-Build and serve a signed local NSH 0.11 OTA patch for the installed Bip.app.
+Build and serve a signed local NSH OTA patch for the installed Bip.app.
 
 Options:
   --build N         Override build number (default: Unix time or the next local build, whichever is higher)

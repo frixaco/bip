@@ -233,13 +233,13 @@ describe("updater state machine", () => {
   test("runningVersionLabel formats OTA patch build, packaged shell build, and dev fallback", () => {
     configureUpdaterForTest({
       runningPackage: () => ({ version: "0.1.0", build: 12 }),
-      shellInfo: () => ({ version: "0.1.0", build: 1, nshVersion: "0.11.0", packages: true }),
+      shellInfo: () => ({ version: "0.1.0", build: 1, nshVersion: "0.12.0", packages: true }),
     });
     expect(runningVersionLabel()).toBe("0.1.0 (patch build 12)");
 
     configureUpdaterForTest({
       runningPackage: () => null,
-      shellInfo: () => ({ version: "0.1.0", build: 1, nshVersion: "0.11.0", packages: true }),
+      shellInfo: () => ({ version: "0.1.0", build: 1, nshVersion: "0.12.0", packages: true }),
     });
     expect(runningVersionLabel()).toBe("0.1.0 (build 1)");
 
@@ -247,12 +247,12 @@ describe("updater state machine", () => {
       runningPackage: () => {
         throw new Error("unavailable");
       },
-      shellInfo: () => ({ version: null, build: null, nshVersion: "0.11.0", packages: false }),
+      shellInfo: () => ({ version: null, build: null, nshVersion: "0.12.0", packages: false }),
     });
     expect(runningVersionLabel()).toBe("0.1.0 (dev)");
   });
 
-  test("isLoopbackFeedUrl detects local loopback feeds and forwards custom url to NSH 0.11 updater", async () => {
+  test("isLoopbackFeedUrl detects local loopback feeds and forwards custom url to the NSH updater", async () => {
     expect(isLoopbackFeedUrl("http://127.0.0.1:4199/latest.json")).toBe(true);
     expect(isLoopbackFeedUrl("http://localhost:4199/latest.json")).toBe(true);
     expect(isLoopbackFeedUrl("http://[::1]:4199/latest.json")).toBe(true);

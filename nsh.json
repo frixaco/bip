@@ -5,6 +5,7 @@
   "build": 1,
   "icon": "assets/icon/bip.svg",
   "schemes": ["bip"],
+  "features": ["websocket"],
   "capabilities": {
     "application": true,
     "fs": {

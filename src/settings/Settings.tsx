@@ -289,6 +289,7 @@ export function SettingsWindow(p: { close: () => void }) {
   return (
     <Window
       id="settings"
+      smoothWheel
       title="Bip Settings"
       kind="normal"
       open={!!section()}

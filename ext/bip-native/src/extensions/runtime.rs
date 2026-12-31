@@ -14,16 +14,18 @@ use cap_std::{ambient_authority, fs::Dir};
 use nsh_core::{
     JsonValue,
     access::{Capabilities, HostPattern},
+    element::Registry,
 };
 use nsh_engine::{Bundle, Chunk, HostCall, HostChannel, HostSender, Limits, Policy};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io::Read,
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -85,7 +87,7 @@ pub(super) const CLIPBOARD_METHODS: &[&str] = &[
     "bip.clipboard.write_text",
 ];
 
-/// NSH 0.11.0 VM resource limits applied to every embedded extension engine:
+/// VM resource limits applied to every embedded extension engine:
 /// - `memory_bytes`: 256 MiB QuickJS heap ceiling (enforced natively by NSH/QuickJS)
 /// - `call_budget`: 2 s per JS call / event / timer / microtask drain
 /// - `load_budget`: 10 s bundle evaluation budget
@@ -102,6 +104,15 @@ pub(super) fn extension_limits() -> Limits {
         call_budget: CALL_TIMEOUT,
         ..Limits::default()
     }
+}
+
+/// `@bip/api` only re-exports core controls (Button, Input, Slider, Switch).
+/// Registries share their tables on clone, including across guest engines.
+pub(super) fn guest_ui_sets() -> Vec<Registry> {
+    static BASE: LazyLock<Registry> = LazyLock::new(|| {
+        nsh_base::registry_of([nsh_base::parts::core as nsh_base::parts::Part])
+    });
+    vec![BASE.clone()]
 }
 
 pub(super) fn merged_theme_json() -> String {
@@ -157,6 +168,16 @@ pub(super) fn island_theme_from(base_json: &str) -> String {
 
 pub(super) fn island_theme_json() -> String {
     island_theme_from(&merged_theme_json())
+}
+
+/// Use the watcher's snapshot for both the native view and the JS bootstrap.
+/// Tasks and standalone bundles have no watcher.
+pub(super) fn program_theme(program: &JsonValue) -> Cow<'_, str> {
+    match program["theme"].as_str() {
+        Some(theme) => Cow::Borrowed(theme),
+        None if program["surface"]["kind"] == "island" => Cow::Owned(island_theme_json()),
+        None => Cow::Owned(merged_theme_json()),
+    }
 }
 
 pub(super) fn compile_surface(
@@ -233,12 +254,7 @@ pub(super) fn bundle(name: &str, program: &JsonValue) -> Option<Bundle> {
         Some(v) if v.is_object() => v.clone(),
         _ => json!({ "kind": "view", "size": "full" }),
     };
-    let is_island = surface["kind"].as_str() == Some("island");
-    let theme_json = if is_island {
-        island_theme_json()
-    } else {
-        merged_theme_json()
-    };
+    let theme_json = program_theme(program);
     let surface_json = serde_json::to_string(&surface).ok()?;
     // Put theme + __bipSurface in a separate preceding chunk so ESM evaluates it
     // synchronously BEFORE @bip/module/0 (and its @bip/api import) runs.

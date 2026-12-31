@@ -22,7 +22,7 @@
 - Anything that must survive a UI reload lives in the kernel: hotkeys, clipboard capture, keep-awake sessions, the cleaning-mode lock and audio taps.
 - Views never branch on the OS. Extensions in `extensions/` import only `@bip/api`.
 - Apart from spike 6, write no Linux code before M6.
-- NSH is pinned to v0.11.0, its latest stable release. Do not build against `main` or a nightly, and ask before moving the pin. Its API changes between releases and `main` already differs, so read NSH at the pinned tag.
+- Read and build NSH at the pinned tag, v0.12.0. Do not use `main` or a nightly. Ask before moving the pin.
 - Before you write TSX or an NSH module, read NSH's own guide for agents, `skills/nsh/references/` in `longbridge/nsh`. Nex, `huacnlee/nex`, is the worked example whose layout bip follows.
 - A spike is a throwaway program in `spikes/<number>-<name>/` that bip's own code never imports. Tick its box in the plan when it ends.
 
@@ -44,7 +44,7 @@ The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab
 
 ## Commands
 
-`scripts/nsh` fetches the pinned Apple silicon SDK (v0.11.0) into `target/`. Use it in place of a global `nsh`.
+Use `scripts/nsh` on macOS or `scripts/nsh.ps1` on Windows instead of a global `nsh`. Both fetch the pinned SDK into `target/`.
 
 - `scripts/nsh run` opens Bip locally using an isolated dev profile (`target/dev-profile/{config,data}` unless `BIP_CONFIG_DIR`/`BIP_DATA_DIR` are set), so it never touches the installed app's data, socket, launch agent, or closed-lid guard. Its toggle shortcut is configured in `[hotkeys]` (`bip.toggle`).
 - `scripts/check-boundaries` enforces the crate, styling, and OS-isolation rules above.
@@ -53,7 +53,7 @@ The owner works on this Mac every day and uses Tinycast, Vorssaint and FinderTab
 - `cargo test --workspace` runs the Rust tests. `scripts/nsh check` checks the bridge and TSX, and `scripts/nsh build` bundles the UI.
 - `scripts/nsh test tests/palette.feature.test.tsx` runs a test suite. Add `--target macos --headless` for AppKit rendering.
 - `scripts/package out` builds, adds `Contents/Helpers/bip` and the launch agent, signs (`BIP_SIGN_IDENTITY` or ad hoc), and verifies `out/Bip.app`.
-- `scripts/release-patch` builds a signed NSH 0.11 `.nshpkg` OTA patch and signed `latest.json` / `latest.json.sig` (with optional zstd delta patches) for GitHub Releases.
+- `scripts/release-patch` builds a signed NSH `.nshpkg` OTA patch and signed `latest.json` / `latest.json.sig` (with optional zstd delta patches) for GitHub Releases.
 - `scripts/local-patch` delivers **TSX / UI / styling changes** straight into an already-installed `~/Applications/Bip.app` without rebuilding Rust or resetting macOS permissions:
   - Set `[updates].feed_url = "http://127.0.0.1:4199/latest.json"` (with `mode = "ask"` or `"install"`) in `~/.config/bip/config.toml`.
   - Run `./scripts/local-patch` after TSX edits to publish a signed `.nshpkg` + zstd delta `.nshpatch` (~1s), start/reuse the loopback server on `127.0.0.1:4199`, and nudge the running `Bip.app` over its Unix socket (opening Bip also checks automatically when `feed_url` is loopback). Use `./scripts/local-patch --stop` to stop the local server.

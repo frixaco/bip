@@ -123,7 +123,7 @@ fn counter_bundle(scope: &str) -> Bundle {
 /// NEVER initializes `crate::kernel()` or opens real `state.sqlite`.
 fn start(scope: &str, bundle: Bundle) -> Headless {
     let config = EngineConfig {
-        ui_sets: vec![nsh_base::registry()],
+        ui_sets: runtime::guest_ui_sets(),
         limits: runtime::extension_limits(),
         ..EngineConfig::new(bundle)
     };
@@ -621,6 +621,8 @@ fn only_the_api_and_explicit_permission_free_grants_reach_a_guest() {
     assert!(p_access.allows_host("bip.clipboard.write_text"));
     assert!(p_access.allows_http("GET", "https://api.ampcode.com/v1/threads"));
     assert!(!p_access.allows_http("GET", "https://evil.example.org/"));
+    assert!(p_access.allows_websocket("wss://api.ampcode.com/events"));
+    assert!(!p_access.allows_websocket("wss://evil.example.org/events"));
     assert!(!p_access.allows_webviews());
     assert!(!p_access.allows_clipboard());
     assert!(!p_access.allows_process("codex"));
@@ -690,7 +692,7 @@ fn guest_api_calls_the_scoped_worker_and_stops_when_disabled() {
     )
     .unwrap();
     let config = EngineConfig {
-        ui_sets: vec![nsh_base::registry()],
+        ui_sets: runtime::guest_ui_sets(),
         limits: runtime::extension_limits(),
         ..EngineConfig::new(runtime::bundle("probe", &program).unwrap())
     };
@@ -800,7 +802,7 @@ fn runtime_worker_pool_runs_concurrent_host_calls_in_parallel() {
     let sources = modules::load(None, "Parallel.tsx".into(), source.into()).unwrap();
     let program = runtime::compile(&sources, &Access::default()).unwrap();
     let config = EngineConfig {
-        ui_sets: vec![nsh_base::registry()],
+        ui_sets: runtime::guest_ui_sets(),
         limits: runtime::extension_limits(),
         ..EngineConfig::new(runtime::bundle("parallel-pool", &program).unwrap())
     };
@@ -1168,7 +1170,7 @@ fn unprivileged_guest_cannot_read_or_write_clipboard() {
     let sources = modules::load(None, "ClipProbe.tsx".into(), source.into()).unwrap();
     let program = runtime::compile(&sources, &Access::default()).unwrap();
     let config = EngineConfig {
-        ui_sets: vec![nsh_base::registry()],
+        ui_sets: runtime::guest_ui_sets(),
         limits: runtime::extension_limits(),
         ..EngineConfig::new(runtime::bundle("clip-denied", &program).unwrap())
     };
@@ -1669,7 +1671,7 @@ fn vm_resource_limits_match_spec_and_interrupt_runaway_js() {
     let sources = modules::load(None, "Spin.tsx".into(), runaway.into()).unwrap();
     let program = runtime::compile(&sources, &Access::default()).unwrap();
     let config = EngineConfig {
-        ui_sets: vec![nsh_base::registry()],
+        ui_sets: runtime::guest_ui_sets(),
         limits: Limits {
             call_budget: Duration::from_millis(120),
             ..runtime::extension_limits()
@@ -2678,7 +2680,7 @@ fn real_ai_usage_and_amp_shared_logic_runs_cleanly_in_quickjs() {
     let poll_c = poll_step.clone();
 
     let config = EngineConfig {
-        ui_sets: vec![nsh_base::registry()],
+        ui_sets: runtime::guest_ui_sets(),
         limits: runtime::extension_limits(),
         ..EngineConfig::new(amp_bundle)
     };
@@ -2765,7 +2767,7 @@ fn real_ai_usage_and_amp_shared_logic_runs_cleanly_in_quickjs() {
     let seen_until = Arc::new(std::sync::Mutex::new(Option::<String>::None));
     let seen_until_c = seen_until.clone();
     let ai_config = EngineConfig {
-        ui_sets: vec![nsh_base::registry()],
+        ui_sets: runtime::guest_ui_sets(),
         limits: runtime::extension_limits(),
         ..EngineConfig::new(ai_bundle)
     };

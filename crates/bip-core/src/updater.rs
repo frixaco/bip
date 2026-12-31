@@ -3,7 +3,7 @@
 //! Keep Awake / Volume Mixer resume snapshots across update restarts.
 //!
 //! Cryptographic verification (Ed25519 manifest/package/delta signatures) and
-//! archive downloads are handled by NSH 0.11's `nsh/updater` runtime.
+//! archive downloads are handled by `nsh/updater`.
 
 use serde::{Deserialize, Serialize};
 use std::{

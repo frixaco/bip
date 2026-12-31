@@ -1,6 +1,6 @@
 //! Shared platform-agnostic helpers for macOS and Windows extension surfaces.
 
-use super::manifest;
+use super::{manifest, runtime};
 use nsh_core::JsonValue;
 #[cfg(target_os = "macos")]
 use nsh_platform_macos::{AppView, set_ui_sets};
@@ -11,6 +11,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::{Rc, Weak},
+    sync::LazyLock,
 };
 
 thread_local! {
@@ -41,21 +42,36 @@ impl Drop for EmbeddingGuard {
     }
 }
 
-/// Restores Bip's full UI module sets after loading a sandboxed guest bundle,
-/// including on panic unwind.
-pub(super) struct RestoreShell;
+/// Both desktop AppViews snapshot the process UI registry synchronously in
+/// `load`. Capabilities alone do not prevent imports of `bip-native`.
+pub(super) fn load_guest(
+    view: &AppView,
+    name: &str,
+    program: &JsonValue,
+    bundle: nsh_engine::Bundle,
+) {
+    runtime::connect(
+        &view.host(),
+        name,
+        runtime::access_of(program),
+        program["bundled"].as_bool().unwrap_or(false),
+        program["widget"].as_str().map(str::to_owned),
+    );
+    let _ = view.set_theme_overrides(Some(&runtime::program_theme(program)));
 
-impl Drop for RestoreShell {
-    fn drop(&mut self) {
-        set_ui_sets(vec![nsh_base::registry(), crate::registry()]);
+    // Only the UI thread loads views. Restore the generated shell's two sets
+    // immediately after the snapshot, even if loading unwinds.
+    struct RestoreShell;
+    impl Drop for RestoreShell {
+        fn drop(&mut self) {
+            static SHELL: LazyLock<Vec<nsh_core::element::Registry>> =
+                LazyLock::new(|| vec![nsh_base::registry(), crate::registry()]);
+            set_ui_sets(SHELL.clone());
+        }
     }
-}
-
-/// Temporarily restricts NSH's UI registry to `nsh_base::registry()` while a guest
-/// `AppView` snapshots its modules.
-pub(super) fn enter_guest_ui_sets() -> RestoreShell {
-    set_ui_sets(vec![nsh_base::registry()]);
-    RestoreShell
+    set_ui_sets(runtime::guest_ui_sets());
+    let _restore = RestoreShell;
+    view.load(bundle.into());
 }
 
 pub(super) fn register_live_card(widget_route: &str, app_view: &Rc<AppView>) {
@@ -147,9 +163,6 @@ pub(super) struct ParsedProgram<'a> {
     pub(super) name: &'a str,
     pub(super) route: Option<&'a str>,
     pub(super) widget: Option<&'a str>,
-    pub(super) bundled_trusted: bool,
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
-    pub(super) is_island: bool,
 }
 
 pub(super) fn parse_program(value: Option<&JsonValue>) -> Option<ParsedProgram<'_>> {
@@ -157,17 +170,10 @@ pub(super) fn parse_program(value: Option<&JsonValue>) -> Option<ParsedProgram<'
     let name = program["name"]
         .as_str()
         .filter(|s| manifest::slug(s) && !super::is_session_disabled(s))?;
-    let route = program["route"].as_str();
-    let widget = program["widget"].as_str();
-    let bundled_trusted = program["bundled"].as_bool().unwrap_or(false);
-    let is_island = route.is_some_and(|r| r.starts_with("island:"))
-        || program["surface"]["kind"].as_str() == Some("island");
     Some(ParsedProgram {
         program,
         name,
-        route,
-        widget,
-        bundled_trusted,
-        is_island,
+        route: program["route"].as_str(),
+        widget: program["widget"].as_str(),
     })
 }

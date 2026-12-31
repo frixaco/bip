@@ -1,14 +1,10 @@
 //! Windows extension surface host using `nsh-platform-windows` `AppView` and `NativeComponent`.
-//!
-//! Mirrors macOS `surface.rs`: guest views receive only `nsh_base::registry()` (never Bip's
-//! privileged `bip-native` modules), enforce `runtime::extension_limits()`, and share the same
-//! `runtime::connect()` host channel and launcher card action delivery.
 
 use super::{
     runtime,
     surface_common::{
-        self, EmbeddingGuard, dispatch_activation, enter_guest_ui_sets, is_embedding,
-        parse_program, register_live_card, unregister_live_card,
+        EmbeddingGuard, dispatch_activation, is_embedding, load_guest, parse_program,
+        register_live_card, unregister_live_card,
     },
 };
 use nsh_core::JsonValue;
@@ -35,10 +31,6 @@ pub(crate) fn register(components: &Components) {
     components.register("bip.extension", Rc::new(|_| Box::new(Surface::new())));
 }
 
-pub(super) fn send_card_action(widget_route: &str, action_id: &str) -> Result<(), String> {
-    surface_common::send_card_action(widget_route, action_id)
-}
-
 fn strip_window_chrome(hwnd: HWND) {
     // AppView::new(None, ...) creates a top-level WS_OVERLAPPEDWINDOW; nsh-platform-windows's
     // adopt() only clears WS_POPUP, leaving WS_CAPTION/WS_THICKFRAME non-client space (~38px)
@@ -63,9 +55,9 @@ fn strip_window_chrome(hwnd: HWND) {
     }
 }
 
-fn create_app_view(embedded: bool, theme_json: &str) -> Option<Rc<AppView>> {
+fn create_app_view(embedded: bool) -> Option<Rc<AppView>> {
     let _embedding = EmbeddingGuard::enter();
-    let created = AppView::new(
+    let view = AppView::new(
         None,
         AppOptions {
             transparent: true,
@@ -73,14 +65,11 @@ fn create_app_view(embedded: bool, theme_json: &str) -> Option<Rc<AppView>> {
             ..Default::default()
         },
     )
-    .ok();
-    if let Some(ref view) = created {
-        if embedded {
-            strip_window_chrome(view.hwnd());
-        }
-        let _ = view.set_theme_overrides(Some(theme_json));
+    .ok()?;
+    if embedded {
+        strip_window_chrome(view.hwnd());
     }
-    created
+    Some(view)
 }
 
 fn destroy_app_view(view: Rc<AppView>) {
@@ -119,7 +108,7 @@ impl Surface {
     pub(super) fn new() -> Self {
         // nsh-platform-windows queries NativeComponent::window() immediately after
         // construction, so create the frameless AppView up front before adopt().
-        let view = create_app_view(true, &runtime::merged_theme_json());
+        let view = create_app_view(true);
         Self {
             view,
             mounted: false,
@@ -133,7 +122,7 @@ impl Surface {
     }
 
     pub(super) fn new_task() -> Result<Self, String> {
-        let view = create_app_view(false, &runtime::merged_theme_json())
+        let view = create_app_view(false)
             .ok_or_else(|| "Unable to create Windows task AppView".to_string())?;
         Ok(Self {
             view: Some(view),
@@ -212,14 +201,7 @@ impl NativeComponent for Surface {
         let Some(bundle) = runtime::bundle(parsed.name, parsed.program) else {
             return self.stop_view();
         };
-        self.load(
-            parsed.name,
-            runtime::access_of(parsed.program),
-            parsed.bundled_trusted,
-            parsed.widget.map(str::to_owned),
-            bundle,
-            false,
-        );
+        self.load(parsed.name, parsed.program, bundle);
         self.route = parsed.route.map(str::to_owned);
         self.widget = parsed.widget.map(str::to_owned);
         self.program = Some(parsed.program.clone());
@@ -232,15 +214,7 @@ impl NativeComponent for Surface {
 }
 
 impl Surface {
-    pub(super) fn load(
-        &mut self,
-        name: &str,
-        access: bip_core::extensions::Access,
-        bundled_trusted: bool,
-        widget_route: Option<String>,
-        bundle: nsh_engine::Bundle,
-        _is_island: bool,
-    ) {
+    pub(super) fn load(&mut self, name: &str, program: &JsonValue, bundle: nsh_engine::Bundle) {
         // Never reuse an AppView across different extension owners.
         if self
             .last_owner
@@ -251,20 +225,13 @@ impl Surface {
         } else {
             self.stop_view();
         }
-        let theme_json = runtime::merged_theme_json();
-        let Some(app_view) = self.view.clone().or_else(|| {
-            let created = create_app_view(self.track_view, &theme_json);
-            self.view = created.clone();
-            created
-        }) else {
+        if self.view.is_none() {
+            self.view = create_app_view(self.track_view);
+        }
+        let Some(app_view) = &self.view else {
             return;
         };
-        runtime::connect(&app_view.host(), name, access, bundled_trusted, widget_route);
-        app_view.set_limits(runtime::extension_limits());
-
-        let _restore = enter_guest_ui_sets();
-        let _ = app_view.set_theme_overrides(Some(&theme_json));
-        app_view.load(bundle.into());
+        load_guest(app_view, name, program, bundle);
         self.last_owner = Some(name.to_owned());
         if self.track_view {
             self.owner = Some(name.to_owned());

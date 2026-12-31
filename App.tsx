@@ -278,6 +278,7 @@ function App(p: { interactive: boolean }) {
   return <>
     <Window id="main" title="Bip" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false}
       level={paletteWindowLevel(p.interactive && focused())}
+      smoothWheel
       transparent backdrop={windowBackdrop(focused(), !!profile()?.reduceTransparency)}
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}

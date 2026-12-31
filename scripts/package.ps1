@@ -126,11 +126,6 @@ try {
     New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
     try {
-        # NSH only hashes ext/bip-native; clear its host build stamps so Cargo always links
-        # fresh crates/bip-core, crates/bip-platform, and crates/bip-calc changes (incremental).
-        Get-ChildItem -Path (Join-Path $RepoRoot ".nsh\rust\.built") -Filter "*windows-host*" -ErrorAction SilentlyContinue |
-            Remove-Item -Force -ErrorAction SilentlyContinue
-
         Write-Host "Packaging NSH Windows app ($Name $Version build $Build, $Arch)..."
         $PowerShellExe = (Get-Process -Id $PID).Path
         & $PowerShellExe -NoProfile -File (Join-Path $RepoRoot "scripts\nsh.ps1") package --target windows -o $Stage

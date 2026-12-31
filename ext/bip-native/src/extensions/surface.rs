@@ -1,12 +1,10 @@
-//! NSH 0.11's macOS AppView does not take per-view UI sets. It snapshots
-//! the process registry synchronously in AppView::load, including the shell's
-//! privileged Rust modules unless we exclude them.
+//! AppKit extension views and the warm island cache.
 
 use super::{
     runtime,
     surface_common::{
-        self, EmbeddingGuard, dispatch_activation, enter_guest_ui_sets, is_embedding,
-        parse_program, register_live_card, unregister_live_card,
+        EmbeddingGuard, dispatch_activation, is_embedding, load_guest, parse_program,
+        register_live_card, unregister_live_card,
     },
 };
 use nsh_core::{JsonValue, prelude::*};
@@ -48,11 +46,7 @@ pub(crate) fn register(components: &Components) {
     components.register("bip.extension", Rc::new(|_| Box::new(Surface::new())));
 }
 
-pub(super) fn send_card_action(widget_route: &str, action_id: &str) -> Result<(), String> {
-    surface_common::send_card_action(widget_route, action_id)
-}
-
-fn create_app_view(mtm: MainThreadMarker, theme_json: &str) -> Rc<AppView> {
+fn create_app_view(mtm: MainThreadMarker) -> Rc<AppView> {
     let _embedding = EmbeddingGuard::enter();
     let view = AppView::new(
         mtm,
@@ -64,7 +58,6 @@ fn create_app_view(mtm: MainThreadMarker, theme_json: &str) -> Rc<AppView> {
     );
     view.view()
         .setAutoresizingMask(NSAutoresizingMaskOptions::empty());
-    let _ = view.set_theme_overrides(Some(theme_json));
     view
 }
 
@@ -165,7 +158,7 @@ impl Surface {
     pub(super) fn new_task() -> Result<Self, String> {
         let mtm = MainThreadMarker::new()
             .ok_or_else(|| "Task surfaces require the main thread".to_string())?;
-        let view = create_app_view(mtm, &runtime::merged_theme_json());
+        let view = create_app_view(mtm);
         Ok(Self {
             container: None,
             view: Some(view),
@@ -307,9 +300,7 @@ impl NativeComponent for Surface {
         }
 
         // Warm Island AppView Cache: reuse an already-booted AppView with zero QuickJS boot.
-        if parsed.is_island
-            && let Some(route_key) = parsed.route
-        {
+        if let Some(route_key) = parsed.route.filter(|r| r.starts_with("island:")) {
             let mut stale_to_stop: Option<CachedIsland> = None;
             let cached = ISLAND_CACHE
                 .try_with(|cell| {
@@ -351,14 +342,7 @@ impl NativeComponent for Surface {
         let Some(bundle) = runtime::bundle(parsed.name, parsed.program) else {
             return self.stop_view();
         };
-        self.load(
-            parsed.name,
-            runtime::access_of(parsed.program),
-            parsed.bundled_trusted,
-            parsed.widget.map(str::to_owned),
-            bundle,
-            parsed.is_island,
-        );
+        self.load(parsed.name, parsed.program, bundle);
         self.route = parsed.route.map(str::to_owned);
         self.widget = parsed.widget.map(str::to_owned);
         self.program = Some(parsed.program.clone());
@@ -371,45 +355,16 @@ impl NativeComponent for Surface {
 }
 
 impl Surface {
-    pub(super) fn load(
-        &mut self,
-        name: &str,
-        access: bip_core::extensions::Access,
-        bundled_trusted: bool,
-        widget_route: Option<String>,
-        bundle: nsh_engine::Bundle,
-        is_island: bool,
-    ) {
+    pub(super) fn load(&mut self, name: &str, program: &JsonValue, bundle: nsh_engine::Bundle) {
         self.stop_view();
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let theme_json = if is_island {
-            runtime::island_theme_json()
-        } else {
-            runtime::merged_theme_json()
-        };
-        let app_view = match self.view.clone() {
-            Some(existing) => existing,
-            None => {
-                let created = create_app_view(mtm, &theme_json);
-                self.view = Some(created.clone());
-                created
-            }
-        };
+        let app_view = self.view.get_or_insert_with(|| create_app_view(mtm));
         if let Some(ref container) = self.container {
-            attach_subview(container, &app_view);
+            attach_subview(container, app_view);
         }
-        runtime::connect(&app_view.host(), name, access, bundled_trusted, widget_route);
-        app_view.set_limits(runtime::extension_limits());
-
-        // Only AppKit's main thread loads views. No await or JS runs here.
-        // Restore the exact sets of Bip's generated macos-{host,app}
-        // immediately after the snapshot, including on unwinding. Capabilities
-        // alone do NOT restrict imports of an app's own Rust modules.
-        let _restore = enter_guest_ui_sets();
-        let _ = app_view.set_theme_overrides(Some(&theme_json));
-        app_view.load(bundle.into());
+        load_guest(app_view, name, program, bundle);
         if self.track_view {
             self.owner = Some(name.to_owned());
             super::view_started(name);

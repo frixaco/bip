@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build a signed NSH 0.11 OTA code patch (.nshpkg) and signed update manifest
+# Build a signed NSH OTA code patch (.nshpkg) and signed update manifest
 # (latest.json + latest.json.sig + optional zstd delta patches) for GitHub Releases.
 set -eu
 
@@ -10,7 +10,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/release-patch [OPTIONS] [ARCHIVES...]
 
-Build a signed NSH 0.11 .nshpkg OTA patch and signed latest.json + latest.json.sig
+Build a signed NSH .nshpkg OTA patch and signed latest.json + latest.json.sig
 (with optional zstd delta patches) ready to upload to GitHub Releases.
 
 Options:

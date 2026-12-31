@@ -551,6 +551,7 @@ function OnboardingContent() {
                 checked={loginChecked()}
                 disabled={loginUnavailable()}
                 set={v => void toggleLogin(v)}
+      smoothWheel
               />
             }
           />

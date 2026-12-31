@@ -575,15 +575,8 @@ async fn run(
                 .ok_or("Task superseded")?;
             if slot.engine.as_ref().is_none_or(|(old, _)| old != &program) {
                 let mut surface = Surface::new_task()?;
-                let bundled_trusted = program["bundled"].as_bool().unwrap_or(false);
-                surface.load(
-                    &name,
-                    runtime::access_of(&program),
-                    bundled_trusted,
-                    None,
-                    runtime::bundle(&name, &program).ok_or("Invalid task bundle")?,
-                    false,
-                );
+                let bundle = runtime::bundle(&name, &program).ok_or("Invalid task bundle")?;
+                surface.load(&name, &program, bundle);
                 slot.engine = Some((program, surface));
             }
             let host = slot
