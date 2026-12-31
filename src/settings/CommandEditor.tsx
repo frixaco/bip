@@ -169,24 +169,24 @@ export function CommandEditor(p: {
   }
 
   return (
-    <View testID="command-editor" class="gap-3.5">
+    <View testID="command-editor" class="gap-3">
       {/* Top bar */}
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2">
-          <IconButton
-            id="command-editor-back"
-            icon="arrow-left"
-            size={14}
-            tone="secondary"
-            label="Back to Hotkeys"
-            press={() => {
-              clearRecording();
-              p.onCancel();
-            }}
-            class="border border-divider bg-secondary/50"
-          />
-          <Text class="text-[14px] font-medium text-foreground">
-            {p.initial ? `Edit ${p.initial.title}` : "New Command"}
+      <View class="h-8 flex-row items-center gap-2">
+        <IconButton
+          id="command-editor-back"
+          icon="arrow-left"
+          size={14}
+          tone="secondary"
+          label="Back to Hotkeys"
+          press={() => {
+            clearRecording();
+            p.onCancel();
+          }}
+          class="border border-divider bg-secondary/50"
+        />
+        <View class="flex-1 h-full justify-center" desktop={{ windowDrag: true }}>
+          <Text class="text-[18px] font-semibold text-foreground">
+            {p.initial ? "Edit Command" : "New Command"}
           </Text>
         </View>
 
@@ -195,12 +195,12 @@ export function CommandEditor(p: {
           accessibilityLabel="Save Command"
           disabled={saving()}
           onPress={() => void submit()}
-          class="h-7 px-3 rounded-[8px] bg-primary border border-primary hover:opacity-90 focus-visible:border-ring flex-row items-center gap-1.5 disabled:opacity-50"
+          class="h-7 px-3 rounded-[8px] bg-primary border border-primary hover:opacity-90 active:opacity-75 focus-visible:border-ring flex-row items-center gap-1.5 disabled:opacity-50"
         >
           <Text class="text-[12px] font-medium text-primary-foreground">
-            {saving() ? "Saving…" : "Save Command"}
+            {saving() ? "Saving…" : "Save"}
           </Text>
-          <Text class="text-[10.5px] text-primary-foreground/75">{formatShortcutHint("⌘↵")}</Text>
+          <Text class="text-[12px] text-primary-foreground">{formatShortcutHint("⌘↵")}</Text>
         </Button>
       </View>
 
@@ -220,7 +220,7 @@ export function CommandEditor(p: {
             <Input
               testID="command-name"
               accessibilityLabel="Command name"
-              placeholder="Helium (MCP)"
+              placeholder="List Projects"
               autoFocus
               value={title()}
               onChange={e => {
@@ -229,8 +229,8 @@ export function CommandEditor(p: {
               }}
               class={`flex-1 ${inputBase}`}
             />
-            <View class="w-[120px] flex-row items-center gap-1.5">
-              <View class="size-7 rounded-[7px] bg-secondary border border-divider items-center justify-center">
+            <View class="w-36 flex-row items-center gap-1.5">
+              <View class="size-7 items-center justify-center">
                 <Icon name={icon()} size={14} tone="foreground" />
               </View>
               <View class="flex-1">
@@ -253,14 +253,14 @@ export function CommandEditor(p: {
             <Input
               testID="command-body"
               accessibilityLabel="Shell command"
-              placeholder='open -a "Helium" --args --remote-debugging-port=9222'
+              placeholder="ls ~/Projects"
               multiline
               value={command()}
               onChange={e => {
                 command.set(e.value);
                 if (error()) error.set("");
               }}
-              class="h-24 rounded-[8px] bg-input px-2.5 py-2 text-[12px] text-foreground placeholder:text-muted-foreground border border-border"
+              class="h-24 rounded-[8px] bg-input px-2.5 py-2 font-mono text-[12px] text-foreground placeholder:text-muted-foreground border border-border focus:border-ring"
             />
           </View>
         </View>
@@ -312,7 +312,7 @@ export function CommandEditor(p: {
           <Text class="w-[104px] text-right text-[12px] text-secondary-foreground">Output</Text>
           <Choices
             id="command-mode"
-            options={{ silent: "Silent", hud: "HUD", output: "Output" }}
+            options={{ silent: "Silent", hud: "HUD", output: "Show Result" }}
             value={mode()}
             set={mode.set}
           />
@@ -361,17 +361,14 @@ export function CommandEditor(p: {
         </View>
 
         {/* Show in root search */}
-        <View class="flex-row items-center gap-3 pt-2 border-t border-divider">
-          <Text class="w-[104px] text-right text-[12px] text-secondary-foreground">Root Search</Text>
-          <View class="flex-1 flex-row items-center justify-between gap-2">
-            <Text class="text-[12px] text-muted-foreground">List alongside apps and commands</Text>
-            <Toggle
-              id="command-show-in-search"
-              label="Show in root search"
-              checked={showInSearch()}
-              set={showInSearch.set}
-            />
-          </View>
+        <View class="flex-row items-center justify-between gap-3 pt-3 border-t border-divider">
+          <Text class="text-[13px] text-foreground">Show in root search</Text>
+          <Toggle
+            id="command-show-in-search"
+            label="Show in root search"
+            checked={showInSearch()}
+            set={showInSearch.set}
+          />
         </View>
       </View>
     </View>

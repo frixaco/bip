@@ -66,6 +66,7 @@ describe("Dynamic Island component", () => {
   test("expanded island renders solid-black 2-row 3-tile layout, top-bar activity, servers, file shelf, and inline HUD", async () => {
     const calls: Array<{ method: string; id?: unknown; force?: boolean }> = [];
     const writes: string[] = [];
+    const activity = "Refactor bridge and update onboarding for the next release";
 
     const app = await openHarness("./harness/island-host.tsx", {
       bipNative: {
@@ -75,7 +76,7 @@ describe("Dynamic Island component", () => {
         "Bip.request": (req: { method: string; id?: unknown; force?: boolean }) => {
           if (req.method === "island.context") return BASE_CONTEXT;
           if (req.method === "island.list") {
-            return [{ id: "amp:thread-1", title: "Refactor bridge", progress: null, when: null, finished: false, agent: "working" }];
+            return [{ id: "amp:thread-1", title: activity, progress: null, when: null, finished: false, agent: "working" }];
           }
           if (req.method === "servers.list") {
             return [
@@ -85,9 +86,9 @@ describe("Dynamic Island component", () => {
           }
           if (req.method === "shelf.list") {
             return [
-              { id: 1, name: "DESIGN.md", path: "/tmp/DESIGN.md", missing: false },
-              { id: 2, name: "hero.png", path: "/tmp/hero.png", missing: false },
-              { id: 3, name: "notes.txt", path: "/tmp/notes.txt", missing: false },
+              { id: 1, name: "DESIGN.md", path: "/tmp/DESIGN.md", available: true },
+              { id: 2, name: "hero.png", path: "/tmp/hero.png", available: true },
+              { id: 3, name: "notes.txt", path: "/tmp/notes.txt", available: true },
             ];
           }
           if (req.method === "power.status") return mockPowerOff();
@@ -117,8 +118,10 @@ describe("Dynamic Island component", () => {
     expect(shelfBox.x).toBe(aiBox.x);
     expect(shelfBox.x + shelfBox.width).toBeCloseTo(srvBox.x + srvBox.width, 0);
 
-    // Top-bar extension activity & absence of legacy clutter
-    expect(app.shows("label:Refactor bridge, Working")).toBe(true);
+    // Long titles keep the full accessible name without pushing status into the camera area.
+    expect(app.shows(`label:${activity}, Working`)).toBe(true);
+    const status = app.layout("Working")!;
+    expect(status.x + status.width).toBeLessThanOrEqual(surface.x + surface.width / 2);
     expect(app.texts()).not.toContain("Running");
 
     // Servers interactions
@@ -128,7 +131,7 @@ describe("Dynamic Island component", () => {
     expect(app.texts()).toContain(":5392");
     await app.press("next-dev");
     expect(calls).toContainEqual({ method: "servers.open", id: "srv-1" });
-    await app.press("label:Stop bun-api");
+    await app.press("label:Stop bun-api (5392)");
     expect(calls).toContainEqual({ method: "servers.stop", id: "srv-2", force: false });
 
     // File shelf + Drag All + inline notice HUD below top bar
@@ -138,18 +141,45 @@ describe("Dynamic Island component", () => {
     await app.press("Drag All (3)");
     expect(writes).toEqual(["/tmp/DESIGN.md\n/tmp/hero.png\n/tmp/notes.txt"]);
 
-    await find(app, "label:Copied 3 files");
+    await find(app, "label:Copied 3 paths");
     const topBarBox = app.layout("role:region[Dynamic Island top bar]")!;
-    const hudBox = app.layout("label:Copied 3 files")!;
+    const hudBox = app.layout("label:Copied 3 paths")!;
     expect(hudBox.y).toBeGreaterThanOrEqual(topBarBox.y + topBarBox.height);
     expect(app.texts()).toContain("Copied");
-    expect(app.texts()).toContain("3 files");
+    expect(app.texts()).toContain("3 paths");
 
     await advance(app, 1500);
-    expect(app.shows("label:Copied 3 files")).toBe(false);
+    expect(app.shows("label:Copied 3 paths")).toBe(false);
 
     await app.press("label:Remove hero.png from shelf");
     expect(calls).toContainEqual({ method: "shelf.remove", id: 2 });
+  });
+
+  test("a mixed shelf counts only draggable files and copies the available file", async () => {
+    const copies: unknown[] = [];
+    const app = await openHarness("./harness/island-host.tsx", {
+      bipNative: {
+        "Bip.start": makeProfile({ values: { island: { enabled: true } } }),
+        "Bip.request": (req: { method: string; id?: unknown }) => {
+          if (req.method === "island.context") return BASE_CONTEXT;
+          if (req.method === "island.list") return [{ id: "build", title: "Build", progress: 0.2, when: null, finished: false }];
+          if (req.method === "power.status") return mockPowerOff();
+          if (req.method === "shelf.list") return [
+            { id: 1, name: "gone.txt", path: "/tmp/gone.txt", available: false },
+            { id: 2, name: "here.txt", path: "/tmp/here.txt", available: true },
+          ];
+          if (req.method === "shelf.copy") copies.push(req.id);
+          return [];
+        },
+      },
+    });
+    await find(app, "label:Open Dynamic Island");
+    await app.press("label:Open Dynamic Island");
+    await find(app, "here.txt");
+    expect(app.shows("label:Drag (1)")).toBe(true);
+    await app.press("label:Drag (1)");
+    expect(copies).toEqual([2]);
+    await find(app, "label:Copied 1 file");
   });
 
   test("top bar shows Awake countdown without Lid label, supports right-click extend and click stop, and respects showAwake", async () => {
@@ -334,7 +364,7 @@ describe("Dynamic Island component", () => {
             return null;
           }
           if (req.method === "shelf.list") {
-            return [{ id: 1, name: "DESIGN.md", path: "/tmp/DESIGN.md", missing: false }];
+            return [{ id: 1, name: "DESIGN.md", path: "/tmp/DESIGN.md", available: true }];
           }
           if (req.method === "power.status") return mockPowerOff();
           return [];

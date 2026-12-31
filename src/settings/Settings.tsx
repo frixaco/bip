@@ -3,15 +3,11 @@ import { Button, Input } from "nsh/base";
 import { Window, displays } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { capabilities, configPathFor, message, profile, refresh, section, type DisplayLike } from "../state/profile";
-import { ConfigGear } from "../ui/Controls";
+import { ConfigGear, IconButton } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
 import { settingsSize } from "../ui/tokens";
-import { Bindings, HotkeysHeaderActions, clearRecording, recordingShortcut, resetHotkeysView } from "./Bindings";
-import {
-  ExtensionsHeaderActions,
-  ExtensionsSettings,
-  extensionsHasUpdates,
-} from "./Extensions";
+import { Bindings, HotkeysHeaderActions, clearRecording, commandEditorTarget, recordingShortcut, resetHotkeysView } from "./Bindings";
+import { ExtensionsHeaderActions, ExtensionsSettings } from "./Extensions";
 import { ClipboardSettings, Files, General } from "./General";
 import { KeepAwake } from "./KeepAwake";
 import { Permissions } from "./Permissions";
@@ -104,7 +100,11 @@ function selectSection(id: string) {
 export function Settings() {
   const filter = signal("");
   let pane: ScrollRef | undefined;
-  effect(() => { if (section()) pane?.scrollTo({ y: 0, animated: false }); });
+  const editingCommand = () => section() === "hotkeys" && commandEditorTarget() !== null;
+  const currentPage = () => editingCommand() ? "command-editor" : section();
+  effect(() => {
+    if (currentPage()) pane?.scrollTo({ y: 0, animated: false });
+  });
 
   const supportedSections = () => {
     const caps = capabilities();
@@ -146,7 +146,7 @@ export function Settings() {
             <Input
               testID="settings-search"
               accessibilityLabel="Search settings"
-              placeholder="Search settings…"
+              placeholder="Search settings"
               value={filter()}
               onChange={e => updateFilter(e.value)}
               onSubmit={() => {
@@ -155,6 +155,9 @@ export function Settings() {
               }}
               class="flex-1 h-full text-[12px] text-foreground placeholder:text-muted-foreground"
             />
+            <If when={filter()}>
+              <IconButton id="settings-search-clear" label="Clear settings search" icon="x" size={12} class="size-5" press={() => updateFilter("")} />
+            </If>
           </View>
           <View class="flex-1 gap-0.5" desktop={{ windowDrag: false }}>
             <Each of={visibleSections()}>
@@ -166,7 +169,7 @@ export function Settings() {
                     accessibilityLabel={item().label}
                     selected={active()}
                     onPress={() => selectSection(item().id)}
-                    class={`h-8 px-2.5 rounded-[8px] flex-row items-center gap-2.5 focus-visible:bg-sidebar-accent ${
+                    class={`h-8 px-2.5 rounded-[8px] flex-row items-center gap-2.5 border border-transparent focus-visible:border-ring active:bg-sidebar-accent ${
                       active() ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60"
                     }`}
                   >
@@ -174,9 +177,6 @@ export function Settings() {
                     <Text class={`flex-1 text-[13px] line-clamp-1 ${active() ? "text-sidebar-accent-foreground font-medium" : "text-secondary-foreground"}`}>
                       {item().label}
                     </Text>
-                    <If when={item().id === "extensions" && extensionsHasUpdates()}>
-                      <View testID="settings-extensions-update-dot" class="size-1.5 rounded-full bg-primary" />
-                    </If>
                   </Button>
                 );
               }}
@@ -189,36 +189,34 @@ export function Settings() {
           </View>
         </View>
 
-        <View class="flex-1 bg-background px-6 py-5 gap-4">
-          <View testID="settings-header" class="flex-row items-center justify-between gap-3">
-            <Text testID="settings-title" class="text-[18px] font-semibold text-foreground">
-              {activeMeta().label}
-            </Text>
-            <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
-              <If when={section() === "widgets"}>
-                <WidgetsHeaderAction />
-                <View class="w-px h-4 bg-divider" />
-              </If>
-              <If when={section() === "hotkeys"}>
-                <HotkeysHeaderActions />
-              </If>
-              <If when={section() === "extensions"}>
-                <ExtensionsHeaderActions />
-              </If>
-              <If when={section() !== "widgets" && section() !== "extensions" && section() !== "hotkeys"}>
-                <ConfigGear
-                  id="settings-config-gear"
-                  path={configPathFor("config.toml")}
-                  press={() => open("settings")}
-                />
-              </If>
+        <View class="flex-1 bg-background pl-6 pr-4 pt-4 gap-3">
+          <If when={!editingCommand()}>
+            <View testID="settings-header" class="h-8 pr-2 flex-row items-center justify-between gap-3">
+              <Text testID="settings-title" class="text-[18px] font-semibold text-foreground">
+                {activeMeta().label}
+              </Text>
+              <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
+                <If when={section() === "widgets"}>
+                  <Text class="text-[12px] text-secondary-foreground">Show in launcher</Text>
+                  <WidgetsHeaderAction />
+                </If>
+                <If when={section() === "hotkeys"}><HotkeysHeaderActions /></If>
+                <If when={section() === "extensions"}><ExtensionsHeaderActions /></If>
+                <If when={section() !== "widgets" && section() !== "extensions" && section() !== "hotkeys"}>
+                  <ConfigGear
+                    id="settings-config-gear"
+                    path={configPathFor("config.toml")}
+                    press={() => open("settings")}
+                  />
+                </If>
+              </View>
             </View>
-          </View>
+          </If>
 
           <Scroll
             ref={ref => { pane = ref; }}
             class="flex-1"
-            contentClass="pr-2 pb-4"
+            contentClass="pr-2 pb-5"
             testID="settings-pane"
             accessibilityLabel={activeMeta().label}
             keyboardShouldPersistTaps="always"
@@ -238,7 +236,7 @@ export function Settings() {
           </Scroll>
 
           <If when={message()}>
-            <Text class="text-[12px] text-destructive line-clamp-3">{message()}</Text>
+            <Text role="alert" class="pr-2 pb-4 text-[12px] text-destructive line-clamp-3">{message()}</Text>
           </If>
         </View>
       </View>
@@ -289,9 +287,9 @@ export function SettingsWindow(p: { close: () => void }) {
   return (
     <Window
       id="settings"
-      smoothWheel
       title="Bip Settings"
       kind="normal"
+      smoothWheel
       open={!!section()}
       onBoundsChange={({ bounds }) => {
         persistOrigin(bounds.origin);

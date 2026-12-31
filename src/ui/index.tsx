@@ -1,7 +1,6 @@
-import { Text, View, signal, type JSX } from "nsh";
+import { Text, View, computed, signal, type JSX } from "nsh";
 import { Button, Command, type CommandItem, type CommandProps, type CommandRef } from "nsh/base";
-import { profile } from "../state/profile";
-import { frosted, windowMaterial } from "./glass";
+import { frosted } from "./glass";
 import { Icon, type IconName } from "./Icons";
 import { focusOnPaletteOpen } from "./paletteFocus";
 import { actionRow, popoverSurface, sectionHeader } from "./tokens";
@@ -80,7 +79,7 @@ const ACTION_ICONS: Record<string, IconName> = {
   quit: "stop",
   "quit-app": "stop",
   stop: "stop",
-  pause: "stop",
+  pause: "pause",
   disable: "power",
   terminal: "terminal",
   info: "info",
@@ -105,8 +104,8 @@ const ACTION_ICONS: Record<string, IconName> = {
   down: "sliders",
   left: "arrow-left",
   right: "chevron-right",
-  previous: "arrow-left",
-  next: "chevron-right",
+  previous: "previous",
+  next: "next",
   all: "grid",
   text: "file",
   email: "mail",
@@ -146,25 +145,18 @@ export function BackButton(p: { id: string; back: () => void }) {
       testID={p.id}
       accessibilityLabel="Back"
       onPress={p.back}
-      class="px-2 h-7 rounded-[8px] items-center justify-center border border-border hover:bg-secondary focus-visible:bg-accent"
+      class="size-7 rounded-[8px] items-center justify-center hover:bg-secondary focus-visible:bg-accent"
     >
-      <Icon name="arrow-left" size={14} tone="foreground" />
+      <Icon name="arrow-left" size={16} tone="foreground" />
     </Button>
   );
 }
 
-export function Surface(p: { focused?: boolean; opaque?: boolean; children: JSX.Element }) {
+export function Surface(p: { opaque?: boolean; children: JSX.Element }) {
   if (p.opaque) {
     return <View class="flex-1 overflow-hidden bg-background border border-border rounded-[18px]">{p.children}</View>;
   }
-  return (
-    <View
-      style={windowMaterial(p.focused ?? true, !!profile()?.reduceTransparency)}
-      class="flex-1 overflow-hidden border border-border rounded-[22px]"
-    >
-      {p.children}
-    </View>
-  );
+  return <View class="flex-1 overflow-hidden bg-surface-opaque border border-border rounded-[22px]">{p.children}</View>;
 }
 
 export function ClearSearch(p: { clear: () => void }) {
@@ -175,7 +167,9 @@ export function ClearSearch(p: { clear: () => void }) {
       onPress={p.clear}
       class="size-7 rounded-[8px] items-center justify-center hover:bg-secondary focus-visible:bg-accent"
     >
-      <Icon name="x" size={14} tone="muted" />
+      <View class="size-4 rounded-full items-center justify-center bg-accent">
+        <Icon name="x" size={12} tone="secondary" />
+      </View>
     </Button>
   );
 }
@@ -184,16 +178,15 @@ export function ActionPanel(p: {
   items: CommandProps["items"];
   close: () => void;
   run: (id: string) => void;
-  apps?: boolean;
+  picker?: "applications" | "skin tones" | "time ranges";
 }) {
   let field: CommandRef | undefined;
   focusOnPaletteOpen(() => field);
   const query = signal("");
-  const search = () => (p.apps ? "Search applications" : "Search actions");
-  const ordered = () =>
-    p.apps
-      ? (p.items ?? []).map(item => ({ ...item, shortcut: undefined }))
-      : orderActions(p.items ?? []);
+  const search = () => `Search ${p.picker ?? "actions"}`;
+  const ordered = computed(() => p.picker ? p.items ?? [] : orderActions(p.items ?? []));
+  // Seven 34 pt rows plus padding. Reserve the divider only when it falls inside those rows.
+  const hasDivider = () => !p.picker && ordered().slice(1, 7).some(item => item.group !== ordered()[0].group);
   return (
     <View class="absolute inset-0">
       <Button testID="dismiss" accessibilityLabel="Dismiss actions" class="absolute inset-0" onPress={p.close} />
@@ -201,12 +194,12 @@ export function ActionPanel(p: {
         items={ordered()}
         testID="action-panel"
         autoFocus
-        separator={!p.apps}
+        separator={!p.picker}
         placeholder={`${search()}…`}
         ref={ref => { field = ref; }}
         query={query()}
         onQueryChange={e => query.set(e.query)}
-        accessibilityLabel={p.apps ? "Open With" : "Actions"}
+        accessibilityLabel={p.picker === "applications" ? "Open With" : p.picker ?? "Actions"}
         searchAccessibilityLabel={search()}
         onSelect={({ id }) => p.run(id)}
         onCancel={p.close}
@@ -214,7 +207,7 @@ export function ActionPanel(p: {
         class={`absolute right-3 bottom-12 w-[248px] ${popoverSurface}`}
         searchBarClass="flex-row h-9 px-2.5 gap-2 items-center border-b border-divider"
         searchPrefix={
-          p.apps ? (
+          p.picker === "applications" ? (
             <Button
               testID="back-to-actions"
               accessibilityLabel="Back to actions"
@@ -229,7 +222,7 @@ export function ActionPanel(p: {
         }
         searchClass="h-full flex-1 text-[13px] text-popover-foreground placeholder:text-muted-foreground"
         itemClass={actionRow}
-        listClass="max-h-[260px] p-1"
+        listClass={hasDivider() ? "max-h-[255px] p-1" : "max-h-[246px] p-1"}
         separatorClass="h-px my-1 mx-2 bg-divider"
         renderGroup={group =>
           group.heading === NORMAL_GROUP || group.heading === DESTRUCTIVE_GROUP ? (
@@ -240,7 +233,7 @@ export function ActionPanel(p: {
         }
         empty={
           <View class="flex-row items-center justify-center gap-2 py-2.5">
-            <Text class="text-[12px] text-muted-foreground">{p.apps ? "No applications" : "No actions"}</Text>
+            <Text class="text-[12px] text-muted-foreground">{`No ${p.picker ?? "actions"}`}</Text>
             <If when={query().length > 0}>
               <Button
                 testID="clear-actions"
@@ -254,10 +247,10 @@ export function ActionPanel(p: {
           </View>
         }
         renderItem={entry => {
-          const danger = !p.apps && isDestructiveAction(entry.id);
+          const danger = !p.picker && isDestructiveAction(entry.id);
           return (
             <View class="flex-1 flex-row gap-2.5 items-center">
-              <If when={!p.apps}>
+              <If when={!p.picker}>
                 <Icon
                   name={actionIcon(entry.id)}
                   size={14}

@@ -4,7 +4,7 @@ import { Window, currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { capabilities, message, profile, refresh, save } from "../state/profile";
 import { Surface } from "../ui";
-import { Chip, Control, Toggle } from "../ui/Controls";
+import { Control, Toggle } from "../ui/Controls";
 import { Icon, type IconName } from "../ui/Icons";
 import { cardSurface } from "../ui/tokens";
 import {
@@ -63,30 +63,30 @@ export function reopenOnboarding(): void {
 function SetupCard(p: {
   id: string;
   icon: IconName;
-  iconTone?: "secondary" | "primary";
   title: string;
   note: string;
-  badge?: JSX.Element;
+  allowed?: boolean;
   trailing?: JSX.Element;
   children?: JSX.Element;
 }) {
   return (
-    <View testID={p.id} role="region" accessibilityLabel={p.title} class={`${cardSurface} px-4 py-3 gap-2.5`}>
+    <View testID={p.id} role="region" accessibilityLabel={p.title} class={`${cardSurface} px-4 py-2 gap-2`}>
       <View class="flex-row items-center gap-3">
-        <View class="size-8 rounded-[8px] bg-secondary border border-divider items-center justify-center">
-          <Icon name={p.icon} size={15} tone={p.iconTone ?? "secondary"} />
-        </View>
+        <Icon name={p.icon} size={16} tone="secondary" />
         <View class="flex-1 gap-0.5">
-          <View class="flex-row items-center gap-2">
-            <Text class="text-[13px] font-medium text-foreground">{p.title}</Text>
-            {p.badge}
-          </View>
-          <Text class="text-[11px] text-muted-foreground">{p.note}</Text>
+          <Text class="text-[13px] font-medium text-foreground">{p.title}</Text>
+          <Text class="text-[12px] text-muted-foreground">{p.note}</Text>
         </View>
+        <If when={p.allowed}>
+          <View class="flex-row items-center gap-1">
+            <Icon name="check" size={13} tone="secondary" />
+            <Text class="text-[12px] text-secondary-foreground">Allowed</Text>
+          </View>
+        </If>
         {p.trailing}
       </View>
       <If when={p.children}>
-        {body => <View class="flex-row flex-wrap items-center gap-2 pl-11">{body()}</View>}
+        {body => <View class="flex-row flex-wrap items-center gap-2 pl-7">{body()}</View>}
       </If>
     </View>
   );
@@ -319,46 +319,35 @@ function OnboardingContent() {
       <View class="flex-1 bg-background">
         <View
           testID="onboarding-header"
-          class="px-6 pt-5 pb-4 border-b border-divider flex-row items-center gap-3.5"
+          class="px-6 pt-4 pb-1 gap-0.5"
           desktop={{ windowDrag: true }}
         >
-          <View class="size-10 rounded-[11px] bg-secondary border border-border items-center justify-center">
-            <Icon name="sparkles" size={18} tone="foreground" />
-          </View>
-          <View class="flex-1 gap-0.5">
-            <Text testID="onboarding-title" class="text-[18px] font-semibold text-foreground">
-              Welcome to Bip
-            </Text>
-            <Text class="text-[12px] text-secondary-foreground">
-              Set your shortcut, preferences, and system access.
-            </Text>
-          </View>
+          <Text testID="onboarding-title" class="text-[18px] font-semibold text-foreground">
+            Welcome to Bip
+          </Text>
+          <Text class="text-[12px] text-secondary-foreground">
+            Choose what to set up now. You can change these options in Settings.
+          </Text>
         </View>
 
         <Scroll
           testID="onboarding-scroll"
           accessibilityLabel="Bip setup checklist"
           class="flex-1"
-          contentClass="px-6 py-4 gap-3"
+          contentClass="px-6 py-3 gap-2"
           keyboardShouldPersistTaps="always"
           desktop={{ windowDrag: false }}
         >
           <SetupCard
             id="onboarding-card-shortcut"
             icon="keyboard"
-            iconTone={toggleChord() ? "primary" : "secondary"}
             title="Global Shortcut"
             note={
               toggleChord()
-                ? "Press anywhere to open Bip."
+                ? "Use this shortcut to open Bip from any app."
                 : macStyle()
-                  ? "Assign a shortcut to open Bip. Disable Spotlight’s shortcut to use ⌘Space."
-                  : "Assign a shortcut to open Bip anywhere."
-            }
-            badge={
-              <If when={toggleChord()}>
-                <Chip id="onboarding-shortcut-status" label="Set" icon="check" tone="primary" />
-              </If>
+                  ? "To open Bip with ⌘Space, turn off Spotlight’s shortcut first."
+                  : "Choose a shortcut to open Bip from any app."
             }
             trailing={
               <If when={toggleChord()}>
@@ -395,7 +384,7 @@ function OnboardingContent() {
                     onPress={() => void openKeyboardSettings()}
                     class="h-7 px-2 rounded-[7px] hover:bg-secondary focus-visible:bg-accent flex-row items-center gap-1"
                   >
-                    <Text class="text-[11px] text-muted-foreground">Spotlight settings</Text>
+                    <Text class="text-[12px] text-secondary-foreground">Keyboard Shortcuts</Text>
                     <Icon name="external-link" size={11} tone="muted" />
                   </Button>
                 </If>
@@ -407,58 +396,43 @@ function OnboardingContent() {
             <SetupCard
               id="onboarding-card-accessibility"
               icon={axGranted() ? "unlock" : "lock"}
-              iconTone={axGranted() ? "primary" : "secondary"}
               title="Accessibility (Full Control)"
               note={
                 axGranted()
-                  ? "Bip has full control for clipboard paste, cleaning mode, media HUD, and ⌘Tab."
-                  : "Needed for clipboard paste, cleaning mode, media HUD, and App Switcher. Choose Override System Protections."
+                  ? "Enables paste, Cleaning Mode, media keys and ⌘Tab."
+                  : "For paste, Cleaning Mode, media keys and ⌘Tab, choose Override System Protections."
               }
-              badge={
-                <If
-                  when={axGranted()}
-                  else={<Chip id="onboarding-ax-status" label="Required" tone="muted" />}
-                >
-                  <Chip id="onboarding-ax-status" label="Allowed" icon="check" tone="primary" />
-                </If>
-              }
-            >
-              <If when={!axGranted()}>
-                <Control
-                  id="onboarding-grant-ax"
-                  label="Grant Access"
-                  subject="Accessibility"
-                  press={() => void openProvider("accessibility")}
-                />
-                <Control
-                  id="onboarding-reveal-bip"
-                  label={`Show Bip in ${caps().fileManagerName}`}
-                  press={() => void openProvider("reveal-bip")}
-                />
-              </If>
-            </SetupCard>
+              allowed={axGranted()}
+              children={!axGranted() ? (
+                <>
+                  <Control
+                    id="onboarding-grant-ax"
+                    label="Open Settings"
+                    subject="Accessibility"
+                    press={() => void openProvider("accessibility")}
+                  />
+                  <Control
+                    id="onboarding-reveal-bip"
+                    label={`Show Bip in ${caps().fileManagerName}`}
+                    press={() => void openProvider("reveal-bip")}
+                  />
+                </>
+              ) : undefined}
+            />
           </If>
 
           <If when={caps().supportsScreenRecordingPrompt}>
             <SetupCard
               id="onboarding-card-screen"
               icon="eye"
-              iconTone={screenGranted() ? "primary" : "secondary"}
               title="Screen Recording"
-              note="Optional — enables live window previews in the App Switcher."
-              badge={
-                <If
-                  when={screenGranted()}
-                  else={<Chip id="onboarding-screen-status" label="Optional" tone="muted" />}
-                >
-                  <Chip id="onboarding-screen-status" label="Allowed" icon="check" tone="primary" />
-                </If>
-              }
+              note="Show window previews in the App Switcher."
+              allowed={screenGranted()}
               trailing={
                 <If when={!screenGranted()}>
                   <Control
                     id="onboarding-grant-screen"
-                    label="Grant Access"
+                    label="Open Settings"
                     subject="Screen Recording"
                     press={() => void openProvider("screen-recording")}
                   />
@@ -471,24 +445,17 @@ function OnboardingContent() {
             <SetupCard
               id="onboarding-card-audio"
               icon="volume"
-              iconTone={audioGranted() ? "primary" : "secondary"}
               title="System Audio Recording"
               note={audioGranted()
-                ? "Enabled — Volume Mixer can adjust per-app audio levels and boost."
-                : "Optional — scroll down to “System Audio Recording Only” in that pane and enable Bip."}
-              badge={
-                <If
-                  when={audioGranted()}
-                  else={<Chip id="onboarding-audio-status" label="Optional" tone="muted" />}
-                >
-                  <Chip id="onboarding-audio-status" label="Allowed" icon="check" tone="primary" />
-                </If>
-              }
+                ? "Adjust each app’s volume in the Volume Mixer."
+                : "For app volume, turn on Bip in “System Audio Recording Only.”"}
+              allowed={audioGranted()}
               trailing={
                 <If when={!audioGranted()}>
                   <Control
                     id="onboarding-grant-audio"
                     label="Open Settings"
+                    subject="System Audio"
                     press={() => {
                       void openProvider("audio");
                       scheduleMediaPermissionPoll();
@@ -502,46 +469,36 @@ function OnboardingContent() {
           <SetupCard
             id="onboarding-card-clipboard"
             icon="clipboard"
-            iconTone={clipRunning() ? "primary" : "secondary"}
             title="Clipboard History"
             note={
               !caps().supportsPasteboardPermission
-                ? "Opt-in local clipboard history for text, links, colors, images, and files."
+                ? "Save copies on this device."
                 : clipAlwaysAllowed()
-                  ? "Opt-in local history is active with Always Allow pasteboard access."
-                  : "Opt-in local history. Request Pasteboard Access to allow Always Allow in macOS."
-            }
-            badge={
-              <If when={caps().supportsPasteboardPermission}>
-                <If
-                  when={clipAlwaysAllowed()}
-                  else={<Chip id="onboarding-clipboard-status" label="Opt-in" tone="muted" />}
-                >
-                  <Chip id="onboarding-clipboard-status" label="Always Allow" icon="check" tone="primary" />
-                </If>
-              </If>
+                  ? "Pasteboard access is set to Always Allow."
+                  : "Choose Always Allow to save copies locally."
             }
             trailing={
-              <Toggle
-                id="onboarding-clipboard"
-                label="Clipboard History"
-                checked={clipRunning()}
-                set={v => void toggleClipboard(v)}
-              />
+              <>
+                <If when={caps().supportsPasteboardPermission && !clipAlwaysAllowed()}>
+                  <Control
+                    id="onboarding-clipboard-request"
+                    label="Request Pasteboard Access"
+                    press={() => void requestPasteboard()}
+                  />
+                </If>
+                <Toggle
+                  id="onboarding-clipboard"
+                  label="Clipboard History"
+                  checked={clipRunning()}
+                  set={v => void toggleClipboard(v)}
+                />
+              </>
             }
-            children={caps().supportsPasteboardPermission && !clipAlwaysAllowed() ? (
-              <Control
-                id="onboarding-clipboard-request"
-                label="Request Pasteboard Access"
-                press={() => void requestPasteboard()}
-              />
-            ) : undefined}
           />
 
           <SetupCard
             id="onboarding-card-login"
             icon="power"
-            iconTone={loginChecked() ? "primary" : "secondary"}
             title="Start at Login"
             note={loginNote()}
             trailing={
@@ -551,7 +508,6 @@ function OnboardingContent() {
                 checked={loginChecked()}
                 disabled={loginUnavailable()}
                 set={v => void toggleLogin(v)}
-      smoothWheel
               />
             }
           />
@@ -559,11 +515,11 @@ function OnboardingContent() {
 
         <View
           testID="onboarding-footer"
-          class="px-6 py-3.5 border-t border-divider flex-row items-center justify-between gap-3"
+          class="px-6 py-3 border-t border-divider flex-row items-center justify-between gap-3"
         >
           <View class="flex-1">
             <If when={error()}>
-              <Text testID="onboarding-error" class="text-[11px] text-destructive line-clamp-2">
+              <Text role="alert" testID="onboarding-error" class="text-[12px] text-destructive line-clamp-2">
                 {error()}
               </Text>
             </If>
@@ -578,7 +534,7 @@ function OnboardingContent() {
               testID="onboarding-finish"
               accessibilityLabel="Finish"
               onPress={() => void completeOnboarding()}
-              class="h-7 px-3.5 rounded-[8px] bg-primary border border-primary items-center justify-center focus-visible:border-ring"
+              class="h-7 px-4 rounded-[8px] bg-primary border border-primary items-center justify-center hover:opacity-90 active:opacity-75 focus-visible:border-ring"
             >
               <Text class="text-[12px] font-medium text-primary-foreground">Finish</Text>
             </Button>
@@ -595,6 +551,7 @@ export function OnboardingWindow(): JSX.Element {
       id="onboarding"
       title="Welcome to Bip"
       kind="normal"
+      smoothWheel
       open={onboardingOpen()}
       onOpenChange={e => {
         if (!e.open) {

@@ -99,7 +99,7 @@ describe("Manage Extensions component", () => {
     expect(app.texts()).not.toContain("No runtime logs yet");
   });
 
-  test("surfaces host error when Extensions.remove fails and formats singular call count", async () => {
+  test("a broken local manifest is removable, never offered as a bundled install, and reports removal failures", async () => {
     const app = await openHarness("./harness/feature-views.tsx", {
       width: 748,
       height: 540,
@@ -110,10 +110,10 @@ describe("Manage Extensions component", () => {
             name: "locked-ext",
             title: "Locked Ext",
             bundled: false,
-            installed: true,
+            installed: false, // A failed manifest scan leaves this at the host default.
             source: "user",
             enabled: false,
-            approved: true,
+            approved: false,
             commands: [],
             search: false,
             background: [],
@@ -135,6 +135,10 @@ describe("Manage Extensions component", () => {
       },
     });
 
+    await find(app, "extension.toml: missing entry");
+    expect(app.shows("label:Install Locked Ext")).toBe(false);
+    await app.press("Install…");
+    expect(app.shows("label:Install Locked Ext")).toBe(false);
     await find(app, "1 call · 256 MB limit");
     await app.press("label:Remove Locked Ext");
     await find(app, "Remove Locked Ext?");
@@ -142,7 +146,7 @@ describe("Manage Extensions component", () => {
     await find(app, "Couldn’t remove extension: Permission denied");
   });
 
-  test("inline settings drawer persists choice, secret (never prefilled), and bool toggles", async () => {
+  test("inline settings let you clear text but never prefill or overwrite secrets with empty values", async () => {
     const settingsSaved: Array<[string, string, unknown]> = [];
     const secretsSaved: Array<[string, string, string | null]> = [];
     let hasSecret = true;
@@ -176,7 +180,10 @@ describe("Manage Extensions component", () => {
             launcher: [],
             island: [],
             permissions: [],
-            settings: [{ key: "sounds", title: "Play sounds", kind: "bool", value: sounds }],
+            settings: [
+              { key: "sounds", title: "Play sounds", kind: "bool", value: sounds },
+              { key: "terminal_bundle_id", title: "Host App Bundle ID", kind: "string", value: "com.apple.Terminal" },
+            ],
             error: null,
             running: true,
             activeViews: 0,
@@ -202,6 +209,7 @@ describe("Manage Extensions component", () => {
     await find(app, "role:region[AI Usage settings]");
     expect(app.texts()).toContain("Saved in Keychain");
     expect(app.value("label:Claude API Key")).toBe("");
+    expect(app.enabled("label:Save Claude API Key")).toBe(false);
 
     await app.press("role:region[AI Usage settings] >> 30");
     expect(settingsSaved).toContainEqual(["ai-usage", "limit_warning", "30"]);
@@ -220,6 +228,9 @@ describe("Manage Extensions component", () => {
     await find(app, "role:region[Amp settings]");
     await app.press("label:Play sounds");
     expect(settingsSaved).toContainEqual(["amp", "sounds", false]);
+    await app.clear("label:Host App Bundle ID");
+    await app.press("label:Save Host App Bundle ID");
+    expect(settingsSaved).toContainEqual(["amp", "terminal_bundle_id", ""]);
   });
 
   test("install panel, available bundled install, verify banner, and git update", async () => {
@@ -291,10 +302,12 @@ describe("Manage Extensions component", () => {
     expect(app.shows("label:Remove My Git Ext")).toBe(true);
 
     // Available bundled install
-    expect(app.texts()).toContain("Available");
+    expect(app.shows("role:region[Amp extension] >> label:Install Amp")).toBe(true);
+    expect(app.shows("label:Verify Amp")).toBe(false);
     await app.press("label:Install Amp");
     expect(installed).toContain("bundled:amp");
     await findGone(app, "label:Install Amp");
+    await find(app, "label:Verify Amp");
 
     // Verify installed extension
     await app.press("role:region[AI Usage extension] >> Verify");
@@ -319,7 +332,7 @@ describe("Manage Extensions component", () => {
     await findGone(app, "label:Extension source path or git URL");
   });
 
-  test("cards, Toggle enable/disable, capability chips, Approve/Revoke/Reload, and error badges", async () => {
+  test("cards show access requests, enable/disable, Approve/Revoke/Reload, and manifest errors", async () => {
     const calls: string[] = [];
     let clipApproved = false;
     let aiEnabled = true;
@@ -390,13 +403,16 @@ describe("Manage Extensions component", () => {
     expect(app.shows("role:region[Clip Sync extension]")).toBe(true);
     expect(app.shows("role:region[Broken Ext extension]")).toBe(true);
 
-    for (const label of ["Needs Approval", "Enabled", "Unavailable", "clipboard", "secrets", "inherit_permissions", "Invalid manifest: missing entry"]) {
+    for (const label of ["Needs Approval", "Unavailable", "clipboard · secrets · inherit_permissions", "Invalid manifest: missing entry"]) {
       expect(app.texts()).toContain(label);
     }
     expect(app.texts()).not.toContain("•");
 
+    expect(app.shows("label:Open: AI Usage (ai-usage)")).toBe(true);
     await app.press("role:region[AI Usage extension] >> Reload");
     await app.press("label:Disable AI Usage");
+    await find(app, "label:Enable AI Usage");
+    expect(app.shows("label:Open: AI Usage (ai-usage)")).toBe(false);
     await app.press("label:Approve Clip Sync");
     await find(app, "role:region[Clip Sync extension] >> Revoke");
     await app.press("role:region[Clip Sync extension] >> Revoke");

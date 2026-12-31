@@ -37,7 +37,7 @@ import { Cleaning } from "./src/features/cleaning";
 import { Island, announce } from "./src/island";
 import { focusPaletteInput } from "./src/ui/paletteFocus";
 import { size } from "./src/ui/tokens";
-import { paletteWindowLevel, windowBackdrop } from "./src/ui/glass";
+import { paletteWindowLevel } from "./src/ui/glass";
 
 type KernelEvent =
   | { kind: "apps" | "config" | "headphones" | "media-keys" | "power" | "island" | "files" | "audio" | "copied" | "updates" }
@@ -279,12 +279,12 @@ function App(p: { interactive: boolean }) {
     <Window id="main" title="Bip" kind={p.interactive ? "popup" : "normal"} frame="none" resizable={false}
       level={paletteWindowLevel(p.interactive && focused())}
       smoothWheel
-      transparent backdrop={windowBackdrop(focused(), !!profile()?.reduceTransparency)}
+      transparent backdrop="none"
       defaultSize={size} defaultPosition={position()} closeOnEscape={false}
       closeOnBlur={false} closeOnPress={false} onClosePress={() => hide()}
       onFocusChange={({ focused: next }) => focused.set(next)}>
       <Palette hide={() => hide()} show={() => show(true)} hideForAction={() => hide(true)}
-        visible={visible()} focused={focused()} settings={settings}
+        visible={visible()} settings={settings}
         connect={(run, find, reset, onHide, activeScripts) => {
           execute = run; search = find; resetPalette = reset; onPaletteHide = onHide; activeScriptCount = activeScripts;
         }}

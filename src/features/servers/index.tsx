@@ -1,9 +1,8 @@
-import { Scroll, Text, View, cleanup, computed, effect, keymap, resource, signal, type InputRef } from "nsh";
+import { List, Text, View, cleanup, computed, effect, keymap, resource, signal, type InputRef, type ListRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { Bip } from "bip-native";
 import {
   ActionPanel,
-  Chip,
   ClearSearch,
   Control,
   DialogBox,
@@ -27,6 +26,23 @@ export type ServerRow = {
   url: string | null;
 };
 
+export function ServerStopButton(p: { row: ServerRow; press: () => void; island?: boolean }) {
+  return (
+    <IconButton
+      id={p.island ? `stop-${p.row.id}` : `palette-server-stop-${p.row.id}`}
+      icon="circle-stop"
+      size={17}
+      tone={p.island ? "on-blackout" : "secondary"}
+      tooltipPlacement="left"
+      label={`Stop ${p.row.name} (${p.row.port ?? `PID ${p.row.pid}`})`}
+      press={p.press}
+      class={p.island
+        ? "size-6 shrink-0 rounded-[6px] opacity-75 hover:opacity-100 hover:bg-destructive/20 focus-visible:bg-on-blackout/15 active:opacity-75"
+        : "hover:bg-destructive/15"}
+    />
+  );
+}
+
 const SERVERS_SHORTCUTS: readonly ShortcutHint[] = [
   { label: "Open in browser", keys: "↵" },
   { label: "Copy address", keys: "⌘↵" },
@@ -44,6 +60,8 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
   const helpOpen = signal(false);
   const confirmForce = signal<ServerRow | null>(null);
   let field: InputRef | undefined;
+  let serverList: ListRef | undefined;
+  let first = 0, last = 0;
   focusOnPaletteOpen(() => panel() || confirmForce() ? undefined : field);
   const error = signal("");
   const servers = resource(() => Bip.request({ method: "servers.list" }) as Promise<ServerRow[]>);
@@ -68,8 +86,11 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
     if (!list.length) return;
     const current = selected();
     const index = current ? list.findIndex(item => item.id === current.id) : 0;
-    const next = list[(index + step + list.length) % list.length];
-    if (next) selectedId.set(next.id);
+    const next = (index + step + list.length) % list.length;
+    selectedId.set(list[next].id);
+    if (next < first || next > last) {
+      serverList?.scrollToIndex({ index: next, viewPosition: next < first ? 0 : 1, animated: false });
+    }
   }
 
   async function executeStop(row: ServerRow, force: boolean) {
@@ -187,70 +208,71 @@ export function ServersView(p: { selectLens: (lens: LensId) => void; back: () =>
       <View desktop={{ windowDrag: true }}>
         <LensStrip active="servers" select={p.selectLens} />
       </View>
-      <Scroll testID="servers-list" accessibilityLabel="Running dev servers" class="flex-1" contentClass="px-2 py-2 pb-12 gap-1">
-        <If when={!rows().length}>
-          <View class="pt-16 items-center gap-2.5">
-            <Icon name="server" size={20} tone="muted" />
-            <Text class="text-[14px] text-muted-foreground">
-              {servers.loading()
-                ? "Checking dev servers…"
-                : servers.error()
-                  ? "Couldn’t check dev servers"
-                  : filter()
-                    ? "No matching dev servers"
-                    : "No dev servers running"}
-            </Text>
-            <If when={!!servers.error() && !servers.loading()}>
-              <Control id="servers-retry" label="Try Again" press={refreshServers} />
-            </If>
-          </View>
-        </If>
-        <Each of={rows()} key={item => item.id}>
-          {item => {
-            const active = () => selected()?.id === item().id;
-            return (
-              <View
-                testID={`palette-server-${item().id}`}
-                role="region"
-                accessibilityLabel={`${item().name} server`}
-                accessibilityState={{ selected: active() }}
-                class={`h-10 flex-row items-center gap-2.5 px-2.5 rounded-[9px] ${active() ? "bg-accent" : "hover:bg-secondary"}`}
+      <If when={!rows().length}>
+        <View class="flex-1 items-center justify-center gap-2.5">
+          <Text class="text-[14px] text-muted-foreground">
+            {servers.loading() ? "Checking dev servers…" : servers.error() ? "Couldn’t check dev servers"
+              : filter() ? "No matching dev servers" : "No dev servers running"}
+          </Text>
+          <If when={!!servers.error() && !servers.loading()}>
+            <Control id="servers-retry" label="Try Again" press={refreshServers} />
+          </If>
+        </View>
+      </If>
+      <List
+        ref={ref => { serverList = ref; }}
+        testID="servers-list"
+        accessibilityLabel="Running dev servers"
+        class={rows().length ? "flex-1 mt-2 mb-14" : "hidden"}
+        contentClass="px-2 gap-1.5"
+        each={rows()}
+        keyExtractor={item => item.id}
+        estimatedItemSize={40}
+        viewabilityConfig={{ itemVisibleThreshold: 1 }}
+        onViewableItemsChange={({ viewableItems }) => {
+          first = viewableItems[0]?.index ?? 0;
+          last = viewableItems.at(-1)?.index ?? 0;
+        }}
+      >
+        {item => {
+          const active = () => selected()?.id === item().id;
+          return (
+            <View
+              testID={`palette-server-${item().id}`}
+              role="region"
+              accessibilityLabel={`${item().name} server`}
+              accessibilityState={{ selected: active() }}
+              class={`h-10 flex-row items-center gap-2.5 px-2.5 rounded-[9px] ${active() ? "bg-accent" : "hover:bg-secondary"}`}
+            >
+              <Button
+                testID={`palette-server-open-${item().id}`}
+                accessibilityLabel={`${item().name}, ${item().url ?? `PID ${item().pid}`}`}
+                onPress={() => {
+                  selectedId.set(item().id);
+                  if (item().url) void runServerAction("open", item());
+                }}
+                class="flex-1 flex-row items-center gap-2.5 h-full"
               >
-                <Button
-                  testID={`palette-server-open-${item().id}`}
-                  accessibilityLabel={`${item().name}, ${item().url ?? `PID ${item().pid}`}`}
-                  onPress={() => {
-                    selectedId.set(item().id);
-                    if (item().url) void runServerAction("open", item());
-                  }}
-                  class="flex-1 flex-row items-center gap-2.5 h-full"
-                >
-                  <Icon name="server" size={15} tone={active() ? "primary" : "secondary"} />
-                  <Text class="text-[14px] text-foreground line-clamp-1">{displayAddress(item())}</Text>
-                  <Text class="flex-1 text-[12px] text-muted-foreground line-clamp-1">
-                    {item().url ? item().name : `PID ${item().pid}`}
-                  </Text>
-                </Button>
-                <If when={item().url}>
-                  <Chip
-                    id={`palette-server-copy-${item().id}`}
-                    icon="copy"
-                    label="Copy"
-                    press={() => void runServerAction("copy", item())}
-                  />
-                </If>
-                <Chip
-                  id={`palette-server-stop-${item().id}`}
-                  icon="stop"
-                  label="Stop"
-                  tone="destructive"
-                  press={() => void runServerAction("stop", item())}
+                <Icon name="server" size={15} tone="secondary" />
+                <Text class="max-w-[60%] text-[14px] text-foreground tabular-nums line-clamp-1">{displayAddress(item())}</Text>
+                <Text class="flex-1 text-[12px] text-muted-foreground line-clamp-1">
+                  {item().url ? item().name : `PID ${item().pid}`}
+                </Text>
+              </Button>
+              <If when={item().url}>
+                <IconButton
+                  id={`palette-server-copy-${item().id}`}
+                  icon="copy"
+                  tooltipPlacement="left"
+                  label={`Copy address for ${displayAddress(item())}`}
+                  press={() => void runServerAction("copy", item())}
                 />
-              </View>
-            );
-          }}
-        </Each>
-      </Scroll>
+              </If>
+              <ServerStopButton row={item()} press={() => void runServerAction("stop", item())} />
+            </View>
+          );
+        }}
+      </List>
       <If when={String(error() || servers.error() || "")}>
         {text => (
           <View class="absolute left-3 right-12 bottom-3">

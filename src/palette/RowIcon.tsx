@@ -2,7 +2,7 @@ import { Image, Scroll, Text, View, computed, linkedSignal, resource } from "nsh
 import { Button } from "nsh/base";
 import { Bip, type ResultRow } from "bip-native";
 import { capabilities } from "../state/profile";
-import { Control, Icon } from "../ui";
+import { Control, Icon, type IconName } from "../ui";
 import { TextPreview, type FileExcerpt } from "../ui/TextPreview";
 import { cardSurface, dividerLine } from "../ui/tokens";
 import { fileSize, resolveScriptIcon } from "./fileUtils";
@@ -11,8 +11,20 @@ export const PREVIEW_WIDTH = 270; // 36% of 748px (leaves 64% = 478px for wide r
 
 type Details = { icon?: string; content?: FileExcerpt; kind: string; size?: number; created?: string; modified?: string };
 
+const commandIcons: Record<string, IconName> = {
+  "files.search": "folder", "clipboard.history": "clipboard", "web.search": "globe", "calc.history": "calculator",
+  "cleaning.start": "lock", widgets: "grid", links: "link", hotkeys: "keyboard", extensions: "puzzle",
+  mixer: "volume", emoji: "sparkles", switcher: "grid", quit: "power",
+};
+const kindIcons: Record<string, IconName> = {
+  Application: "grid", "System Settings": "gear", "System Action": "power", Script: "terminal",
+  Quicklink: "link", Extension: "puzzle", Error: "alert", Command: "gear",
+};
+
 export function RowIcon(p: { id: string; kind: string; group: string; icon?: string | null }) {
   const scriptSpec = () => p.group !== "Files" ? resolveScriptIcon(p.icon) : null;
+  const fallback = () => p.id.endsWith(".settings") ? "gear" : p.id.startsWith("keep-awake") ? "coffee"
+    : commandIcons[p.id] ?? kindIcons[p.kind] ?? "search";
   const image = resource(
     () => {
       if (p.kind === "Application" || p.kind === "System Settings") return p.id;
@@ -25,8 +37,12 @@ export function RowIcon(p: { id: string; kind: string; group: string; icon?: str
   const failedImage = linkedSignal(() => { p.id; p.icon; return false; });
   return (
     <>
-      <If when={(p.kind === "Application" || p.kind === "System Settings") && image.state() === "ready" ? image() : null}>
-        {src => <Image src={src()} class="size-5" />}
+      <If when={p.group !== "Files" && !scriptSpec()}>
+        <If when={!failedImage() && image.state() === "ready" ? image() : null} else={
+          <Icon name={fallback()} size={15} tone={p.id === "error" ? "destructive" : "secondary"} />
+        }>
+          {src => <Image src={src()} class="size-5" onError={() => failedImage.set(true)} />}
+        </If>
       </If>
       <If when={p.group === "Files"}>
         <Icon

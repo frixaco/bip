@@ -55,7 +55,7 @@ function conciseMeta(row: GuestExtension): string {
 
 function formatVersion(version?: string | null): string {
   const trimmed = (version ?? "").trim();
-  if (!trimmed) return "v1.0.0";
+  if (!trimmed) return "";
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
 
@@ -87,13 +87,13 @@ export function ExtensionsHeaderActions() {
       />
       <Button
         testID="settings-extensions-install"
-        accessibilityLabel="Install extension"
+        accessibilityLabel={extensionsInstallOpen() ? "Cancel installation" : "Install extension"}
         selected={extensionsInstallOpen()}
         onPress={() => extensionsInstallOpen.update(v => !v)}
-        class="h-7 px-2.5 rounded-[8px] bg-primary-soft border border-primary-border hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1"
+        class="h-7 px-2.5 rounded-[8px] bg-secondary border border-border hover:bg-accent active:bg-muted focus-visible:border-ring flex-row items-center gap-1"
       >
-        <Icon name="plus" size={11} tone="primary" />
-        <Text class="text-[12px] font-medium text-primary">Install</Text>
+        <If when={!extensionsInstallOpen()}><Icon name="plus" size={12} tone="secondary" /></If>
+        <Text class="text-[12px] font-medium text-foreground">{extensionsInstallOpen() ? "Cancel" : "Install"}</Text>
       </Button>
     </View>
   );
@@ -117,7 +117,8 @@ export function ExtensionsSettings() {
             <Input
               testID="settings-extensions-install-input"
               accessibilityLabel="Extension folder path or Git URL"
-              placeholder="Local path or https://… git URL"
+              placeholder="Extension folder path or HTTPS Git URL"
+              autoFocus
               value={mgr.installSource()}
               onChange={e => {
                 mgr.installSource.set(e.value);
@@ -187,7 +188,6 @@ export function ExtensionsSettings() {
               const settingsList = () => row().settings ?? [];
               const logs = () => row().logs ?? [];
               const verifyBanner = () => mgr.verifyResults()[row().name];
-              const isAccent = () => row().enabled && row().approved && row().name === "ai-usage";
 
               return (
                 <View
@@ -201,76 +201,41 @@ export function ExtensionsSettings() {
                       accessibilityLabel={`${isOpen() ? "Collapse" : "Expand"} ${row().title}`}
                       expanded={isOpen()}
                       onPress={() => expanded.update(prev => ({ ...prev, [row().name]: !prev[row().name] }))}
-                      class="flex-1 min-w-0 flex-row items-center gap-3 rounded-[8px] focus-visible:bg-accent"
+                      class="flex-1 min-w-0 flex-row items-center gap-3 rounded-[8px] hover:bg-secondary active:bg-accent focus-visible:bg-accent"
                     >
-                      <View
-                        class={`size-[30px] rounded-[8px] border items-center justify-center ${
-                          isAccent()
-                            ? "bg-primary-soft border-primary-border"
-                            : "bg-secondary border-divider"
-                        }`}
-                      >
+                      <View class="size-[30px] rounded-[8px] border items-center justify-center bg-secondary border-divider">
                         <Icon
                           name={extensionIcon(row().name)}
                           size={15}
-                          tone={row().error ? "destructive" : isAccent() ? "primary" : "secondary"}
+                          tone={row().error ? "destructive" : "secondary"}
                         />
                       </View>
                       <View class="flex-1 min-w-0 gap-0.5">
                         <View class="flex-row items-center gap-2">
-                          <Text class="text-[13.5px] font-medium text-foreground line-clamp-1">
+                          <Text class="shrink text-[13px] font-medium text-foreground line-clamp-1">
                             {row().title}
                           </Text>
-                          <Text
-                            testID={`settings-ext-version-${row().name}`}
-                            class="text-[11px] tabular-nums text-muted-foreground"
-                          >
-                            {formatVersion(row().version)}
-                          </Text>
-                          <View
-                            testID={`settings-ext-status-${row().name}`}
-                            class="flex-row items-center gap-1"
-                          >
-                            <View
-                              class={`size-1.5 rounded-full ${
-                                row().error
-                                  ? "bg-destructive"
-                                  : isRunning()
-                                    ? "bg-success"
-                                    : "bg-muted-foreground/45"
-                              }`}
-                            />
-                            <Text
-                              class={`text-[11px] ${
-                                row().error
-                                  ? "text-destructive"
-                                  : isRunning()
-                                    ? "text-success"
-                                    : "text-muted-foreground"
-                              }`}
-                            >
-                              {row().error ? "Error" : isRunning() ? "Running" : "Idle"}
-                            </Text>
-                          </View>
+                          <If when={formatVersion(row().version)}>
+                            {version => <Text class="text-[12px] tabular-nums text-muted-foreground">{version()}</Text>}
+                          </If>
+                          <Icon name={isOpen() ? "chevron-down" : "chevron-right"} size={13} tone="muted" />
                         </View>
-                        <Text class="text-[11.5px] text-muted-foreground line-clamp-1">
+                        <Text class="text-[12px] text-muted-foreground line-clamp-1">
                           {conciseMeta(row())}
                         </Text>
                       </View>
                     </Button>
 
-                    {/* Essential Right Controls: Update, Approve, Delete, Toggle, Chevron */}
-                    <View class="flex-row items-center gap-1.5">
+                    <View class="flex-row items-center gap-2">
                       <If when={row().canUpdate}>
                         <Button
                           testID={`settings-ext-update-${row().name}`}
                           accessibilityLabel={`Update ${row().title}`}
                           disabled={mgr.busy()}
                           onPress={() => void mgr.updateExtension(row().name)}
-                          class="h-6 px-2 rounded-[7px] bg-primary-soft border border-primary-border hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1 disabled:opacity-50"
+                          class="h-7 px-2.5 rounded-[8px] bg-secondary border border-border hover:bg-accent active:bg-muted focus-visible:border-ring flex-row items-center disabled:opacity-50"
                         >
-                          <Icon name="arrow-up" size={11} tone="primary" />
-                          <Text class="text-[11px] font-medium text-primary">Update</Text>
+                          <Text class="text-[12px] font-medium text-foreground">Update</Text>
                         </Button>
                       </If>
 
@@ -299,6 +264,12 @@ export function ExtensionsSettings() {
                         />
                       </If>
 
+                      <Text
+                        testID={`settings-ext-status-${row().name}`}
+                        class={`w-14 text-right text-[12px] ${row().error ? "text-destructive" : "text-muted-foreground"}`}
+                      >
+                        {row().error ? "Error" : isRunning() ? "Running" : "Idle"}
+                      </Text>
                       <Toggle
                         id={`settings-ext-toggle-${row().name}`}
                         label={`${row().enabled ? "Disable" : "Enable"} ${row().title}`}
@@ -307,15 +278,6 @@ export function ExtensionsSettings() {
                         set={next => void mgr.refreshAll(row(), next)}
                       />
 
-                      <IconButton
-                        id={`settings-ext-chevron-${row().name}`}
-                        icon={isOpen() ? "chevron-down" : "chevron-right"}
-                        size={13}
-                        tone="muted"
-                        label={`${isOpen() ? "Collapse" : "Expand"} ${row().title}`}
-                        press={() => expanded.update(prev => ({ ...prev, [row().name]: !prev[row().name] }))}
-                        class="size-6"
-                      />
                     </View>
                   </View>
 
@@ -339,7 +301,7 @@ export function ExtensionsSettings() {
                                 sIdx() > 0 ? "pt-2.5 border-t border-divider" : ""
                               }`}
                             >
-                              <Text class="text-[12.5px] text-secondary-foreground line-clamp-1">
+                              <Text class="flex-1 text-[13px] text-foreground line-clamp-1">
                                 {cleanSettingTitle(setting().title)}
                               </Text>
 
@@ -382,6 +344,7 @@ export function ExtensionsSettings() {
                                   <Input
                                     testID={`settings-ext-setting-${extName()}-${setting().key}`}
                                     accessibilityLabel={setting().title}
+                                    masked
                                     placeholder={setting().hasSecret ? "••••••••••••" : (setting().placeholder ?? "Enter key…")}
                                     value={mgr.draftFor(extName(), setting())}
                                     onChange={e => mgr.setDraft(extName(), setting().key, e.value)}
@@ -389,7 +352,7 @@ export function ExtensionsSettings() {
                                       const next = mgr.draftFor(extName(), setting()).trim();
                                       if (next) void mgr.saveSecret(extName(), setting().key, next);
                                     }}
-                                    class="flex-1 h-full text-[11.5px] text-foreground placeholder:text-muted-foreground"
+                                    class="flex-1 h-full text-[12px] text-foreground placeholder:text-muted-foreground"
                                   />
                                   <If when={setting().hasSecret}>
                                     <IconButton
@@ -521,8 +484,8 @@ export function ExtensionsSettings() {
                   </View>
                   <View class="flex-1 min-w-0 gap-0.5">
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-[13.5px] font-medium text-foreground line-clamp-1">{row().title}</Text>
-                      <Text class="text-[11px] tabular-nums text-muted-foreground">
+                      <Text class="shrink text-[13px] font-medium text-foreground line-clamp-1">{row().title}</Text>
+                      <Text class="text-[12px] tabular-nums text-muted-foreground">
                         {formatVersion(row().version)}
                       </Text>
                     </View>
@@ -553,7 +516,7 @@ export function ExtensionsSettings() {
         confirmId="settings-remove-extension-confirm"
         verb="Delete"
         target={mgr.removing()}
-        description={`This permanently removes "${mgr.removing()?.name ?? ""}" and stops its runtime.`}
+        description="This stops the extension and permanently removes it from Bip."
         busy={mgr.busy()}
         pending={mgr.pending()}
         onCancel={() => mgr.removing.set(undefined)}

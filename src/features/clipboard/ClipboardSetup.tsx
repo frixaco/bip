@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { capabilities } from "../../state/profile";
 import { BackButton, Control, HelpButton, Icon, LensStrip, type LensId } from "../../ui";
-import { cardSurface, searchBar } from "../../ui/tokens";
+import { searchBar } from "../../ui/tokens";
 import { CLIPBOARD_SHORTCUTS, type Status } from "./types";
 
 export function ClipboardSetup(p: {
@@ -25,7 +25,7 @@ export function ClipboardSetup(p: {
         <Icon
           testID="history-setup-icon"
           accessibilityLabel="Clipboard setup icon"
-          name={p.checking && p.selectLens ? "search" : "clipboard"}
+          name="clipboard"
           size={16}
           tone="muted"
         />
@@ -45,22 +45,21 @@ export function ClipboardSetup(p: {
       </If>
       <If when={!p.checking || !p.selectLens} else={<View class="flex-1" />}>
         <View class="flex-1 items-center justify-center px-10">
-          <View class={`w-full max-w-[440px] ${cardSurface} p-6 items-center gap-3`}>
-            <Icon name="clipboard" size={24} tone="muted" />
+          <View class="w-full max-w-[360px] items-center gap-2.5">
             <Text class="text-[16px] text-center font-medium text-foreground">
-              {p.hasError ? "Couldn’t check clipboard access" : !p.status ? "Checking access…" : "Clipboard history is off"}
+              {p.hasError ? "Couldn’t check clipboard access" : !p.status ? "Checking access…" : !p.status.always_allowed ? "Allow clipboard access" : "Clipboard history is off"}
             </Text>
             <If when={p.status && !p.hasError}>
-              <Text class="text-[12px] text-center text-secondary-foreground">
-                Once enabled, Bip saves future copies locally, even when the palette is closed. History isn’t encrypted.
-              </Text>
               <If when={!p.status?.always_allowed}>
-                <Text class="text-[12px] text-center text-foreground">
+                <Text class="text-[13px] text-center text-foreground">
                   {p.primary?.id === "request"
-                    ? `Allow one clipboard read so ${settingsName()} lists Bip, then set Paste from Other Apps to Always Allow.`
+                    ? `Allow one read so Bip appears in ${settingsName()}. Then set Paste from Other Apps to Always Allow.`
                     : `Set Paste from Other Apps to Always Allow for Bip in ${settingsName()}.`}
                 </Text>
               </If>
+              <Text class="text-[13px] text-center text-secondary-foreground">
+                When enabled, Bip saves new copies on this device even when the palette is closed. History isn’t encrypted.
+              </Text>
             </If>
             <If when={p.primary}>
               {action => (

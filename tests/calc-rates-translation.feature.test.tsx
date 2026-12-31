@@ -177,6 +177,21 @@ describe("Calculator, exchange rates, site search, and translation flows", () =>
     expect(app.texts().some(t => t.includes("Offline"))).toBe(false);
   });
 
+  test("long translations wrap inside the palette", async () => {
+    const sentence = "Pourriez-vous nous réserver une table pour deux près de la fenêtre ce vendredi soir, s’il vous plaît ?";
+    const app = await openApp({
+      bipNative: { "Bip.search": [{
+        id: "translate", group: "Translate", kind: "French", label: sentence, target: sentence, actions: ["copy", "paste"],
+      }] },
+    });
+    await find(app, SEARCH_INPUT);
+    await app.type(SEARCH_INPUT, "A table by the window on Friday evening in french");
+    await find(app, sentence);
+    const answer = app.layout(`text:${sentence}`)!;
+    expect(answer.x + answer.width).toBeLessThan(app.window("main").state()!.contentBounds.size.width);
+    expect(answer.height).toBeGreaterThan(32);
+  });
+
   test("translation actions use only the current answer and skip calculator history", async () => {
     const writes: Array<[string, boolean]> = [];
     const history: string[] = [];

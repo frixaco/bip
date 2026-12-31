@@ -34,7 +34,7 @@ type MixerSnapshot = Omit<AudioSnapshot, "apps"> & {
 
 const MIXER_SHORTCUTS: readonly ShortcutHint[] = [
   { label: "Adjust focused slider", keys: "← / →" },
-  { label: "Move between controls", keys: "Tab" },
+  { label: "Switch lens", keys: "Tab" },
   { label: "Back", keys: "Esc" },
 ];
 
@@ -122,21 +122,19 @@ function LevelRow(p: {
         />
       </If>
 
-      <If when={!p.master}>
-        <View class="w-7 items-center justify-center">
-          <If when={p.tapped}>
-            <IconButton
-              id={`mixer-reset-${p.id}`}
-              icon="refresh"
-              size={13}
-              tone="muted"
-              label={`Reset ${p.name} volume`}
-              disabled={p.busy}
-              press={() => p.send("reset", p.id, 0)}
-            />
-          </If>
-        </View>
-      </If>
+      <View class="w-7 items-center justify-center">
+        <If when={p.tapped}>
+          <IconButton
+            id={`mixer-reset-${p.id}`}
+            icon="refresh"
+            size={13}
+            tone="muted"
+            label={`Reset ${p.name} volume`}
+            disabled={p.busy}
+            press={() => p.send("reset", p.id, 0)}
+          />
+        </If>
+      </View>
     </View>
   );
 }
@@ -352,7 +350,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
                       <Text
                         testID="mixer-scale-200"
                         accessibilityLabel="200% scale mark"
-                        class={`text-[10px] font-medium tabular-nums ${state().apps.some(app => !app.excluded && app.can_mix) ? "text-primary" : "text-muted-foreground"}`}
+                        class={`text-[10px] font-medium tabular-nums ${state().apps.some(app => !app.excluded && app.can_mix) ? "text-foreground" : "text-muted-foreground"}`}
                       >
                         {`${capabilities().audioMaxVolume}%`}
                       </Text>
@@ -373,7 +371,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
               keyExtractor={app => app.id}
               estimatedItemSize={54}
               empty={
-                <View class="pt-14 px-6 gap-2.5 items-center">
+                <View class="pt-24 px-6 gap-2.5 items-center">
                   <Text class="text-center text-[13px] font-medium text-foreground">
                     {state().warning || "No apps connected to audio"}
                   </Text>
@@ -445,7 +443,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
                         <Text style={{ textOverflow: "ellipsis-middle" }} class="w-32 line-clamp-1 text-[13px] text-foreground">
                           {app().name}
                         </Text>
-                        <Text class="flex-1 text-[11px] text-muted-foreground line-clamp-1">
+                        <Text class="flex-1 text-[12px] text-secondary-foreground line-clamp-1">
                           Excluded to protect call audio
                         </Text>
                         <Control
@@ -475,7 +473,7 @@ export function Mixer(p: { back: () => void; selectLens?: (lens: LensId) => void
             id="mixer-optin-dialog"
             open
             title={`Enable mixing for ${app().name}?`}
-            description="Call apps like Discord and Teams are excluded by default so screen shares do not re-capture call audio through Bip. Enable mixing only if you want per-app volume control here."
+            description="You’ll be able to adjust the app’s volume, but people on a call may hear themselves when you share your screen."
             onClose={() => optInTarget.set(null)}
             actions={
               <>

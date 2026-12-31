@@ -246,7 +246,7 @@ export function Cards() {
         testID="widgets-stage"
         role="region"
         accessibilityLabel="Widgets layout stage"
-        class={`relative ${hidden() ? "opacity-45" : ""}`}
+        class="relative gap-2"
       >
         <View
           onLayout={e => {
@@ -440,19 +440,24 @@ export function Cards() {
         </If>
       </View>
 
-      {/* Clean Toggle List: zero section heading, zero badge soup, zero trailing divider */}
+      <If when={grid().length > 0}>
+        <Text class="px-1 text-[12px] text-muted-foreground">
+          {hidden() ? "Widgets are hidden in the launcher. You can still edit the layout here." : "Drag a widget to move it or drag its right edge to resize it."}
+        </Text>
+      </If>
+
       <View testID="widgets-list" class={`${cardSurface} overflow-hidden`}>
         <Each of={catalog()} key={item => item.id}>
           {(item, index) => (
             <View
               testID={`widget-row-${item().id}`}
-              class={`h-[54px] px-3.5 flex-row items-center justify-between gap-3 ${
+              class={`h-[54px] px-3 flex-row items-center justify-between gap-3 ${
                 index() === catalog().length - 1 ? "" : "border-b border-divider"
               }`}
             >
-              <View class="flex-1 flex-row items-center gap-3 min-w-0">
+              <View class="flex-1 flex-row items-center gap-2.5 min-w-0">
                 <View
-                  class={`size-[30px] rounded-[8px] border items-center justify-center ${
+                  class={`size-7 rounded-[8px] border items-center justify-center ${
                     item().accent
                       ? "bg-primary-soft border-primary-border"
                       : "bg-secondary border-divider"
@@ -466,7 +471,7 @@ export function Cards() {
                 </View>
                 <View class="flex-1 min-w-0 gap-0.5">
                   <Text class="text-[13px] font-medium text-foreground line-clamp-1">{item().title}</Text>
-                  <Text class="text-[11.5px] text-muted-foreground line-clamp-1">{item().subtitle}</Text>
+                  <Text class="text-[12px] text-muted-foreground line-clamp-1">{item().subtitle}</Text>
                 </View>
               </View>
               <Toggle

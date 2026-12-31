@@ -26,7 +26,7 @@ key = "api_token"
 title = "Amp API Token"
 type = "secret"
 placeholder = "amp_…"
-description = "Optional token stored in Keychain for awaiting_approval thread checks."
+description = "Optional. Bip stores the token in Keychain to check which threads need approval."
 
 [[setting]]
 key = "sounds"
@@ -41,7 +41,7 @@ title = "Host App Bundle ID"
 type = "string"
 default = ""
 placeholder = "com.apple.Terminal"
-description = "Optional app bundle ID to prioritize Amp activities in Dynamic Island while that app is frontmost."
+description = "Show Amp activity first in Dynamic Island when this app is in front."
 
 [access]
 exec = ["amp"]

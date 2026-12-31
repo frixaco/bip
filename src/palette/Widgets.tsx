@@ -36,14 +36,16 @@ function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; e
   const detail = () => [power().label, active() && power().lid && "Lid may close", power().warning].filter(Boolean).join(" · ");
   return <View class={`flex-1 justify-between px-2.5 py-2 ${active() ? "bg-primary-soft" : ""}`}>
     <View class="flex-row items-center gap-1.5">
-      <Icon name="coffee" size={14} tone={active() ? "primary" : "muted"} />
-      <Text class="text-[12px] font-medium text-foreground">Keep Awake</Text>
+      <If when={!p.compact || !active()}>
+        <Icon name="coffee" size={14} tone={active() ? "primary" : "muted"} />
+      </If>
+      <Text class="text-[12px] font-medium text-foreground">{p.compact && active() ? "Awake" : "Keep Awake"}</Text>
       <Text
         testID="widget-keep-awake-label"
         accessibilityLabel={detail()}
         class={`flex-1 line-clamp-1 tabular-nums text-[11px] ${active() ? "text-primary font-medium" : "text-muted-foreground"}`}
       >
-        {power().label}
+        {active() ? power().label : ""}
       </Text>
       <Toggle
         id="widget-keep-awake-toggle"
@@ -61,7 +63,7 @@ function KeepAwake(p: { toggle: () => void; start: (duration: string) => void; e
             compact
             tone={selectedPreset() === item().value ? "primary" : "default"}
             press={() => { chosenPreset.set(item().value); p.start(item().value); }}
-            accessibilityLabel={`Keep Awake for ${item().value === "forever" ? "indefinitely" : item().label}`}
+            accessibilityLabel={item().value === "forever" ? "Keep Awake indefinitely" : `Keep Awake for ${item().label}`}
           />
         )}
       </Each>
@@ -97,12 +99,8 @@ function Player(p: { track?: Track; status: string; checking: boolean; toggling:
           <Button testID={`widget-media-${action()}`} onPress={() => p.press(action())}
             disabled={p.toggling && (action() === "pause" || action() === "play")}
             accessibilityLabel={action()[0].toUpperCase() + action().slice(1)}
-            class="size-6 rounded-[6px] items-center justify-center border border-border bg-secondary hover:bg-accent disabled:opacity-50 focus-visible:bg-accent">
-            <Icon
-              name={action() === "previous" ? "arrow-left" : action() === "next" ? "chevron-right" : action() === "pause" ? "stop" : "play"}
-              size={11}
-              tone="foreground"
-            />
+            class="size-6 rounded-[6px] items-center justify-center hover:bg-accent disabled:opacity-50 focus-visible:bg-accent">
+            <Icon name={action()} size={16} tone="foreground" />
           </Button>
         )}</Each>
       </View>

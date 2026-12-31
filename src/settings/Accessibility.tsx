@@ -48,21 +48,19 @@ export function Accessibility(p: { id: string; onGrant?: () => Promise<unknown> 
         </View>
         <View class="flex-1 gap-0.5">
           <Text class="text-[13px] font-medium text-foreground">Accessibility</Text>
-          <Text class="text-[11px] text-muted-foreground">
+          <Text class="text-[12px] text-muted-foreground">
             {granted()
               ? "Bip can control the entire Mac."
-              : `In ${capabilities().settingsAppName}, click + and search This Mac for Bip. Double-click the app icon, then choose Override System Protections.`}
+              : `In ${capabilities().settingsAppName}, click +, find Bip on This Mac and choose Override System Protections.`}
           </Text>
         </View>
-        <If
-          when={granted()}
-          else={<Control id={p.id} label="Open Settings" press={() => request().catch(fail)} />}
-        >
+        <If when={granted()}>
           <Chip id={`${p.id}-allowed`} label="Allowed" icon="check" tone="primary" />
         </If>
       </View>
       <If when={!granted()}>
-        <View class="flex-row justify-end">
+        <View class="flex-row pl-11 gap-2">
+          <Control id={p.id} label="Open Settings" press={() => request().catch(fail)} />
           <Control id="reveal-bip" label={`Show Bip in ${capabilities().fileManagerName}`} press={() => Bip.provider("reveal-bip").catch(fail)} />
         </View>
       </If>

@@ -108,6 +108,19 @@ describe("Palette core flows", () => {
     await find(app, "Suggestions");
   });
 
+  test("floating notices keep their edge and respect Reduce Transparency", async () => {
+    for (const reduceTransparency of [false, true]) {
+      const app = await openApp({
+        bipNative: { "Bip.start": makeProfile({ reduceTransparency, warning: "Invalid configuration" }), "Bip.search": [SAFARI_ROW] },
+      });
+      await find(app, "Invalid configuration");
+      const notice = app.viewStyle("role:alert")!;
+      expect(notice.boxShadow?.length).toBeGreaterThanOrEqual(2);
+      if (reduceTransparency) expect(notice.backgroundColor).toMatch(/ff$/i);
+      else expect(notice.backgroundColor).toBeFalsy();
+    }
+  });
+
   test("Settings opens over a search, preserves query on close, and persists settings window position", async () => {
     const app = await openApp({
       realKernel: true,
@@ -205,7 +218,7 @@ describe("Palette core flows", () => {
       "label:Keep Awake for 1h",
       "label:Keep Awake for 2h",
       "label:Keep Awake for 4h",
-      "label:Keep Awake for indefinitely",
+      "label:Keep Awake indefinitely",
       "label:Extend Keep Awake by 30 minutes (start a session first)",
     ]) {
       const box = app.layout(chip)!;
@@ -409,6 +422,8 @@ describe("Palette core flows", () => {
     await app.submit("label:Tag");
     await find(app, "Released prod:main:v1.0");
     expect(app.texts()).toContain("Finished");
+    const status = app.layout("text:Finished")!;
+    expect(status.x + status.width).toBeLessThan(app.layout("label:Close palette")!.x);
     expect(submittedArgs).toEqual([["prod", "main", "v1.0"]]);
     await app.keyboard.press("escape");
     await find(app, SEARCH_INPUT);

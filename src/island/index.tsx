@@ -6,6 +6,7 @@ import { poll } from "../state/media";
 import { power } from "../state/power";
 import { profile } from "../state/profile";
 import { Icon, type IconName } from "../ui";
+import { islandGlass } from "../ui/glass";
 import { islandWidth, radius } from "../ui/tokens";
 import { DEFAULT_MODULES, Expanded, activityStatus, type Activity } from "./Expanded";
 
@@ -87,14 +88,14 @@ function HudBar(p: { hud: ParsedHud }) {
         class="flex-1 flex-row items-center gap-2.5 px-3.5"
       >
         <Icon name={p.hud.icon} size={15} tone="on-blackout" testID={`island-hud-icon-${p.hud.icon}`} />
-        <View testID="island-hud-track" class="flex-1 h-1.5 rounded-full bg-island-tile overflow-hidden">
+        <View testID="island-hud-track" class="flex-1 h-1.5 rounded-full bg-on-blackout/25 overflow-hidden">
           <View
             testID="island-hud-fill"
             class="h-full rounded-full bg-on-blackout"
             style={{ width: `${p.hud.percent}%` }}
           />
         </View>
-        <Text testID="island-hud-value" class="text-[12px] font-medium text-on-blackout/75 tabular-nums">
+        <Text testID="island-hud-value" class="min-w-10 text-right text-[12px] font-medium text-on-blackout/85 tabular-nums">
           {p.hud.value}
         </Text>
       </View>
@@ -106,10 +107,10 @@ function HudBar(p: { hud: ParsedHud }) {
       accessibilityLabel={p.hud.label}
       class="flex-1 flex-row items-center justify-center gap-1.5 px-3.5"
     >
-      <Icon name={p.hud.icon} size={14} tone="primary" testID="island-hud-icon-check" accessibilityLabel="Notice checkmark" />
-      <Text class="text-[12px] font-medium text-on-blackout line-clamp-1">{p.hud.title}</Text>
+      <Icon name={p.hud.icon} size={14} tone="on-blackout" testID="island-hud-icon-check" accessibilityLabel="Notice checkmark" />
+      <Text class="shrink min-w-0 text-[12px] font-medium text-on-blackout line-clamp-1">{p.hud.title}</Text>
       <If when={p.hud.detail}>
-        {text => <Text class="text-[12px] text-on-blackout/65 tabular-nums line-clamp-1">{text()}</Text>}
+        {text => <Text class="shrink min-w-0 text-[12px] text-on-blackout/65 tabular-nums line-clamp-1">{text()}</Text>}
       </If>
     </View>
   );
@@ -391,7 +392,8 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
                   {hud => (
                     <View
                       testID="island-expanded-hud"
-                      class="h-9 rounded-[12px] bg-island-tile border border-island-border"
+                      style={islandGlass()}
+                      class="shrink-0 h-9 rounded-full bg-island-tile"
                     >
                       <HudBar hud={hud()} />
                     </View>
@@ -405,7 +407,8 @@ function Surface(p: { screen: Display; context: Context; revision: number; openO
               dragOver={dragOver()}
               notchWidth={notch()?.size.width ?? 0}
               topBarHeight={notch()?.size.height ?? 32}
-              onCopyStack={count => announce("Copied", `${count} ${count === 1 ? "file" : "files"}`)}
+              maxHeight={frame.height - 1}
+              onCopyStack={detail => announce("Copied", detail)}
               close={() => resize(false)}
               settings={p.settings}
               perform={perform}

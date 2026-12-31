@@ -18,7 +18,6 @@ type Props = {
   hideForAction: () => void;
   show: () => void;
   visible: boolean;
-  focused?: boolean;
   settings: (section?: string, row?: ResultRow) => void;
   connect: (
     run: (row: ResultRow, args: string[], background?: boolean) => void,
@@ -261,7 +260,7 @@ export function Palette(p: Props) {
     keymap.bind("tab", () => cycleLensFrom(current, 1), { when: "always", overFocused: true });
     keymap.bind("shift+tab", () => cycleLensFrom(current, -1), { when: "always", overFocused: true });
   });
-  return <Surface focused={p.focused}>
+  return <Surface>
     <If when={!prompt()}>
       <Each of={searching() ? [page()] : []}>{id =>
         <Search page={id()} query={query()} set={query.set} revision={revision()} hidden={hidden()}
@@ -285,7 +284,7 @@ export function Palette(p: Props) {
           <View desktop={{ windowDrag: false }}>
             <BackButton id="back" back={back} />
           </View>
-          <Text class="text-[15px] font-medium text-foreground">{Bip.find(page())?.label}</Text>
+          <Text class="flex-1 line-clamp-2 text-[15px] font-medium text-foreground">{Bip.find(page())?.label}</Text>
         </View>
         <If when={page() === "extensions"} else={<ExtensionView command={page()} />}>
           <ManageExtensions onOpen={id => run(Bip.find(id) ?? undefined)} onChange={() => refresh("extensions")} />
@@ -293,7 +292,7 @@ export function Palette(p: Props) {
       </If>
     </If>
     <If when={prompt()}>{task =>
-      <Prompt title={task().row.label} result={task().result} error={error()} back={back}
+      <Prompt row={task().row} action={task().action} result={task().result} error={error()} back={back}
         submit={(args, token) => run(task().row, task().action, args ?? task().args, token)} />}
     </If>
     <View class="absolute right-3 top-3" desktop={{ windowDrag: false }}>

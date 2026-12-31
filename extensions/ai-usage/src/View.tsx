@@ -23,30 +23,25 @@ function AiUsageView() {
   });
 
   return (
-    <View class={`${ui.surface} p-3 gap-2.5`}>
+    <View class={`${ui.surface} p-4 gap-3`}>
       <View class="flex-row items-center justify-between gap-2">
-        <View class="gap-0.5">
-          <Text class={`${ui.title} font-medium`}>AI Limits Remaining</Text>
-          <Text class={`${ui.muted} tabular-nums`}>
-            {loading() ? "Refreshing quotas…" : lastChecked()}
-          </Text>
-        </View>
+        <Text class={`${ui.title} font-medium`}>Limits Remaining</Text>
+        <Text class={`${ui.secondary} flex-1 tabular-nums`} accessibilityLiveRegion="polite">{lastChecked()}</Text>
         <Button
           testID="ai-usage-refresh"
           accessibilityLabel="Refresh AI limits"
           disabled={loading()}
           onPress={() => void refresh(true)}
-          class={ui.button}
+          class={`${ui.button} active:opacity-80`}
         >
-          <Text class={ui.title}>{loading() ? "Refreshing…" : "Refresh"}</Text>
+          <Text class={ui.title}>{loading() ? "Refreshing…" : "Refresh Limits"}</Text>
         </Button>
       </View>
 
-      <If when={errorNote()}>
-        {msg => <Text class={ui.error}>{msg()}</Text>}
-      </If>
-
-      <Scroll class="flex-1" contentClass="gap-2">
+      <Scroll class="flex-1 mb-10" contentClass="gap-3">
+        <If when={errorNote()}>
+          {msg => <Text role="alert" class={`${ui.error} select-text`}>{msg()}</Text>}
+        </If>
         <Each of={providers()} key={provider => provider.id}>
           {provider => {
             const primary = computed(() => provider().windows[0] ?? null);
@@ -55,79 +50,64 @@ function AiUsageView() {
             const isLow = () => hasData() && rem() <= lowThreshold();
             const stale = () => provider().status === "Stale";
             return (
-              <View testID={`ai-provider-${provider().id}`} class={`${ui.card} p-3 flex-row items-center gap-3`}>
+              <View testID={`ai-provider-${provider().id}`} class={`${ui.card} p-4 flex-row items-center gap-4`}>
                 <Ring
                   percent={hasData() ? rem() : 0}
-                  size={44}
+                  size={48}
                   strokeWidth={3.5}
-                  tone={!hasData() ? "muted" : isLow() ? "primary" : "foreground"}
-                  trackTone="divider"
-                  label={hasData() ? formatRing(rem()) : "—"}
+                  tone={!hasData() || stale() ? "muted" : isLow() ? "primary" : "foreground"}
+                  trackTone={hasData() ? "divider" : "border"}
+                  label={hasData() ? formatRing(rem()) : provider().status === "Checking…" ? "…" : "—"}
                   accessibilityLabel={
                     hasData() ? `${provider().name} ${formatRemaining(rem())} remaining` : provider().name
                   }
                 />
-                <View class="flex-1 min-w-0 gap-1.5">
-                  <View class="flex-row items-center justify-between gap-2">
-                    <Text class={`${ui.title} font-medium`}>{provider().name}</Text>
-                    <View class="flex-row items-center gap-2">
-                      <Text class={stale() ? ui.error : ui.muted}>{provider().status}</Text>
-                      <Button
-                        testID={`ai-provider-open-${provider().id}`}
-                        accessibilityLabel={`Open ${provider().name} usage in browser`}
-                        onPress={() => openUrl(PROVIDER_URLS[provider().id])}
-                        class="h-6 px-2 rounded-[7px] items-center justify-center border border-border bg-secondary hover:bg-accent focus-visible:bg-accent"
-                      >
-                        <Text class="text-[11px] text-secondary-foreground">Open</Text>
-                      </Button>
-                    </View>
-                  </View>
-                  <If
-                    when={provider().windows.length > 0}
-                    else={
-                      <Text class={ui.muted}>
-                        {provider().configured
-                          ? provider().error ?? "No active quota windows"
-                          : "Add an optional Claude API key in Manage Extensions → Settings."}
-                      </Text>
-                    }
-                  >
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <Each of={provider().windows} key={w => `${provider().id}-${w.name}`}>
-                        {win => {
-                          const low = () => win().remaining <= lowThreshold();
-                          return (
-                            <View
-                              class={`${ui.pill} ${
-                                low() ? "bg-primary-soft border-primary-border" : ""
-                              }`}
-                            >
-                              <Text
-                                class={`text-[11px] font-medium tabular-nums ${
-                                  low() ? "text-primary" : "text-foreground"
-                                }`}
-                              >
-                                {`${win().name} ${formatRemaining(win().remaining)}`}
-                              </Text>
-                              <Text class="text-[10px] text-muted-foreground tabular-nums">
-                                {formatReset(win().reset)}
-                              </Text>
-                            </View>
-                          );
-                        }}
-                      </Each>
-                    </View>
+                <View class="w-28 gap-1">
+                  <Text role="header" class={`${ui.title} font-medium`}>{provider().name}</Text>
+                  <If when={stale() || provider().error}>
+                    <Text class={ui.error}>{provider().status}</Text>
                   </If>
                 </View>
+                <If
+                  when={hasData()}
+                  else={
+                    <Text class={`${ui.secondary} flex-1 min-w-0 select-text`}>
+                      {provider().configured
+                        ? provider().error ?? provider().status
+                        : "Add a Claude API key in Manage Extensions → Settings."}
+                    </Text>
+                  }
+                >
+                  <View class="flex-1 min-w-0 flex-row flex-wrap items-center gap-3">
+                    <Each of={provider().windows} key={w => w.name}>
+                      {win => {
+                        const period = () => win().name === "7d" ? "Weekly" : win().name === "5h" ? "5-hour" : win().name;
+                        const low = () => win().remaining <= lowThreshold();
+                        return (
+                          <View class="w-40 gap-1">
+                            <Text class={`text-[13px] text-foreground tabular-nums ${low() ? "font-semibold" : "font-medium"}`}>
+                              {`${period()} · ${formatRemaining(win().remaining)}`}
+                            </Text>
+                            <Text class={`${ui.secondary} tabular-nums`}>{formatReset(win().reset)}</Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+                <Button
+                  testID={`ai-provider-open-${provider().id}`}
+                  accessibilityLabel={`Open ${provider().name} usage in browser`}
+                  onPress={() => openUrl(PROVIDER_URLS[provider().id])}
+                  class={`${ui.button} active:opacity-80`}
+                >
+                  <Text class={ui.title}>Open in Browser</Text>
+                </Button>
               </View>
             );
           }}
         </Each>
       </Scroll>
-
-      <Text class={ui.muted}>
-        Configure an optional Claude API key and low-quota threshold in Manage Extensions → Settings.
-      </Text>
     </View>
   );
 }

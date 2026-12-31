@@ -2,7 +2,6 @@ import { Scroll, Text, View, cleanup, keymap, signal } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { Bip } from "bip-native";
 import { Control } from "../../ui";
-import { frosted } from "../../ui/glass";
 import { dialogSurface, inputBase } from "../../ui/tokens";
 import type { Draft } from "./types";
 
@@ -35,7 +34,6 @@ export function ClipboardEditor(p: { draft: Draft; close: (saved: boolean) => vo
     <Dialog
       testID="history-editor"
       accessibilityLabel={title}
-      style={frosted()}
       class={`m-auto w-[440px] ${dialogSurface} p-4 gap-3`}
       backdropClass="bg-blackout/45"
       closeOnBackdropPress={false}

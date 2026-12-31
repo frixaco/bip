@@ -1,6 +1,7 @@
 import { Text, View, computed, keymap, linkedSignal, resource, signal } from "nsh";
 import { Button } from "nsh/base";
 import { Bip } from "bip-native";
+import { fileSize } from "../palette/fileUtils";
 import { capabilities, configPathFor, message, profile, refresh, save, section } from "../state/profile";
 import {
   checkForUpdates,
@@ -9,7 +10,7 @@ import {
   runningVersionLabel,
   updateStatus,
 } from "../state/updates";
-import { Choices, Control, Field, Option, Toggle, formatShortcutHint } from "../ui/Controls";
+import { Choices, Control, Dropdown, Field, Option, Toggle, formatShortcutHint } from "../ui/Controls";
 import { cardSurface } from "../ui/tokens";
 import { ToggleOnboarding } from "./Bindings";
 
@@ -75,7 +76,7 @@ export function General() {
             .replace(/\bcontrol\b/gi, "ctrl")
             .replace(/\breturn\b/gi, "enter"),
         )
-      : "Not set";
+      : "";
   };
 
   const allowExcluded = () => values()?.mixer?.allow_excluded ?? [];
@@ -99,9 +100,11 @@ export function General() {
       <ToggleOnboarding />
 
       <View class={`${cardSurface} px-4 py-1`}>
-        <Option title="Open Bip" note="Global shortcut to show or focus Bip" configPath={overridePath("hotkeys")}>
-          <Control id="go-hotkeys" label={toggleKey()} press={() => section.set("hotkeys")} />
-        </Option>
+        <If when={toggleKey()}>
+          <Option title="Open Bip" configPath={overridePath("hotkeys")}>
+            <Control id="go-hotkeys" label={toggleKey()} press={() => section.set("hotkeys")} />
+          </Option>
+        </If>
         <Option title="Start at login" note={loginNote()}>
           <Toggle
             id="login"
@@ -127,13 +130,13 @@ export function General() {
             set={v => save("web_search", "with", v)}
           />
         </Option>
-        <Option title="Currency" note="Default target for currency conversions." configPath={overridePath("calculator.currency")}>
+        <Option title="Default currency" configPath={overridePath("calculator.currency")}>
           <View class="w-[78px] flex-row">
             <Field id="currency" label="ISO code" value={currency()} set={currency.set} submit={apply} />
           </View>
           <Control id="apply-currency" label="Set" press={apply} />
         </Option>
-        <Option title="Automatic updates" note="How Bip handles new releases." configPath={overridePath("updates.mode")}>
+        <Option title="Automatic updates" configPath={overridePath("updates.mode")}>
           <Choices
             id="updates-mode"
             options={{ install: "Install", ask: "Ask", off: "Off" }}
@@ -173,7 +176,7 @@ export function General() {
       </View>
 
       <View class="gap-1.5">
-        <Text class="px-1 text-[11px] font-medium text-muted-foreground">Audio & Volume Mixer</Text>
+        <Text class="px-1 text-[12px] font-medium text-secondary-foreground">Audio & Volume Mixer</Text>
         <View class={`${cardSurface} px-4 py-1`}>
           <Option
             title="Pause on headphone disconnect"
@@ -198,7 +201,6 @@ export function General() {
           </If>
           <Option
             title="Allow Discord in Volume Mixer"
-            note="Excluded by default so call audio stays out of screen shares. Opting in lets Bip adjust Discord’s volume, which may include call audio in screen recordings."
             configPath={overridePath("mixer.allow_excluded")}
           >
             <Toggle
@@ -210,7 +212,6 @@ export function General() {
           </Option>
           <Option
             title="Allow Microsoft Teams in Volume Mixer"
-            note="Excluded by default so call audio stays out of screen shares. Opting in lets Bip adjust Teams’s volume, which may include call audio in screen recordings."
             configPath={overridePath("mixer.allow_excluded")}
             last
           >
@@ -221,17 +222,20 @@ export function General() {
               set={v => setAppOptIn(TEAMS_IDS, v)}
             />
           </Option>
+          <Text class="pb-2 text-[12px] text-muted-foreground">
+            Allowing Discord or Teams may include call audio in screen shares and recordings.
+          </Text>
         </View>
       </View>
 
       <If when={hiddenIds().length > 0}>
         <View class="gap-1.5">
-          <Text class="px-1 text-[11px] font-medium text-muted-foreground">Hidden Results</Text>
+          <Text class="px-1 text-[12px] font-medium text-secondary-foreground">Hidden Results</Text>
           <View class={`${cardSurface} px-4 py-1`}>
             <Each of={hiddenIds()}>
               {(id, idx) => (
-                <Option title={Bip.find(id())?.label || id()} note="Hidden from search" last={idx() === hiddenIds().length - 1}>
-                  <Control id={`restore-${id()}`} label="Restore" press={() => save("hidden", id(), null)} />
+                <Option title={Bip.find(id())?.label || id()} last={idx() === hiddenIds().length - 1}>
+                  <Control id={`restore-${id()}`} label="Restore" subject={Bip.find(id())?.label || id()} press={() => save("hidden", id(), null)} />
                 </Option>
               )}
             </Each>
@@ -268,7 +272,7 @@ export function Files() {
       <View class={`${cardSurface} px-4 py-1`}>
         <Option
           title="Search folders"
-          note={roots().length ? "Indexed locally for instant fuzzy file search." : "Choose where Bip should look for files."}
+          note={roots().length ? "Bip indexes these folders on this device." : "Choose where Bip should look for files."}
           configPath={overridePath("files.roots")}
         >
           <If when={!folders().has("~")}>
@@ -310,7 +314,11 @@ export function Files() {
       </View>
 
       <View class={`${cardSurface} px-4 py-1`}>
-        <Option title="Return key" note={`${formatShortcutHint("⌘Return")} does the other action.`} configPath={overridePath("files.enter")}>
+        <Option
+          title="Return key"
+          note={`${formatShortcutHint("⌘Return")} ${values()?.files?.enter === "open" ? `shows the file in ${capabilities().fileManagerName}` : "opens the file"}.`}
+          configPath={overridePath("files.enter")}
+        >
           <Choices
             id="enter"
             options={{ reveal: `Show in ${capabilities().fileManagerName}`, open: "Open" }}
@@ -331,6 +339,13 @@ export function Files() {
   );
 }
 
+const RETENTION_OPTIONS = [
+  { value: "1d", label: "1 day" }, { value: "3d", label: "3 days" },
+  { value: "1w", label: "1 week" }, { value: "2w", label: "2 weeks" },
+  { value: "1mo", label: "1 month" }, { value: "3mo", label: "3 months" },
+  { value: "1y", label: "1 year" }, { value: "forever", label: "Forever" },
+];
+
 export function ClipboardSettings() {
   const status = resource(async () => await Bip.clipboard("status", 0, "", "") as { running: boolean; bytes: number; always_allowed: boolean });
   const toggle = async () => {
@@ -345,35 +360,28 @@ export function ClipboardSettings() {
       <View class={`${cardSurface} px-4 py-1`}>
         <Option
           title="Capture clipboard history"
-          note={status()?.running ? "Stored locally. Concealed copies are skipped." : "Start capture only after allowing clipboard access."}
+          note={status()?.running ? "Bip skips concealed copies." : "Allow clipboard access to start saving copies."}
           configPath={overridePath("clipboard.enabled")}
         >
           <Toggle label="Capture clipboard history" id="capture" checked={!!status()?.running} set={toggle} />
         </Option>
-        <Option title="Storage" note="History is stored locally and unencrypted." last>
-          <Text class="text-[13px] tabular-nums text-foreground">{Math.ceil((status()?.bytes ?? 0) / 1024)} KB</Text>
-        </Option>
-      </View>
-
-      <View class={`${cardSurface} px-4 py-2 gap-2.5`}>
         <Option
           title="Keep unpinned items"
           note="Shortening this period deletes older items immediately."
           configPath={overridePath("clipboard.keep")}
-          last
-        />
-        <View class="gap-1.5 pb-1">
-          <Each of={[["1d", "3d", "1w", "2w"], ["1mo", "3mo", "1y", "forever"]]}>
-            {times => (
-              <Choices
-                id="retention"
-                options={Object.fromEntries(times().map(t => [t, t]))}
-                value={values()?.clipboard?.keep ?? "forever"}
-                set={v => save("clipboard", "keep", v)}
-              />
-            )}
-          </Each>
-        </View>
+        >
+          <Dropdown
+            id="retention"
+            label="Keep unpinned items"
+            class="w-32"
+            options={RETENTION_OPTIONS}
+            value={values()?.clipboard?.keep ?? "forever"}
+            set={v => save("clipboard", "keep", v)}
+          />
+        </Option>
+        <Option title="Storage" note="History is stored locally and unencrypted." last>
+          <Text class="text-[13px] tabular-nums text-foreground">{fileSize(status()?.bytes) ?? "—"}</Text>
+        </Option>
       </View>
     </View>
   );

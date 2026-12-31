@@ -52,7 +52,7 @@ describe("UI icon catalog and action ordering", () => {
       "paste-plain": "hash", "paste-png": "image", "copy-image-text": "copy", rename: "edit",
       filter: "sliders", disable: "power", enable: "play", permissions: "gear", request: "unlock",
       "paste-tone": "palette", "copy-tone": "palette", code: "hash", keywords: "edit",
-      globe: "globe", pause: "stop", previous: "arrow-left", extend: "plus",
+      globe: "globe", pause: "pause", previous: "previous", next: "next", extend: "plus",
       open: "external-link", reveal: "folder", "quick-look": "eye", pin: "pin",
       favorite: "star", edit: "edit", share: "share", restart: "refresh", quit: "stop", stop: "stop",
     };

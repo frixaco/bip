@@ -3,9 +3,10 @@ import { useAmpThreads } from "./hook";
 import { phaseLabel, threadUrl } from "./shared";
 
 function AmpWidget() {
-  const { threads, waitingCount, workingCount, activeCount, refresh, openUrl, pushView } =
+  const { threads, waitingCount, workingCount, activeCount, loading, errorNote, refresh, openUrl, pushView } =
     useAmpThreads();
   const topThread = computed(() => threads()[0] ?? null);
+  const emptyLabel = () => loading() ? "Checking…" : errorNote() ? "Threads unavailable" : "No active threads";
 
   const disposers: Array<() => void> = [];
 
@@ -41,10 +42,10 @@ function AmpWidget() {
     return (
       <View testID="amp-island-tile" class="flex-1 h-full p-3.5 gap-2">
         <View class="flex-row items-center justify-between gap-2">
-          <Text class={ui.islandHeading}>Amp Threads</Text>
+          <Text class={`${ui.islandHeading} text-on-blackout/65`}>Amp Threads</Text>
           <If when={activeCount() > 0}>
-            <Text testID="amp-island-count" class="text-[11px] text-on-blackout/45 tabular-nums">
-              {String(activeCount())}
+            <Text testID="amp-island-count" class="text-[11px] text-on-blackout/65 tabular-nums">
+              {`${activeCount()} active`}
             </Text>
           </If>
         </View>
@@ -53,7 +54,7 @@ function AmpWidget() {
           when={threads().length > 0}
           else={
             <View class="flex-1 items-center justify-center">
-              <Text class="text-[12px] text-on-blackout/45">No active threads</Text>
+              <Text class="text-[12px] text-on-blackout/65">{emptyLabel()}</Text>
             </View>
           }
         >
@@ -67,7 +68,7 @@ function AmpWidget() {
                     testID={`island-amp-${thread().id}`}
                     accessibilityLabel={`${thread().title}, ${phaseLabel(thread().phase)}`}
                     onPress={() => openUrl(threadUrl(thread().id))}
-                    class="h-8 flex-row items-center justify-between gap-2 rounded-[9px] bg-on-blackout/5 hover:bg-on-blackout/10 px-2.5"
+                    class="h-8 flex-row items-center justify-between gap-2 rounded-[9px] bg-on-blackout/5 hover:bg-on-blackout/10 focus-visible:bg-on-blackout/15 active:opacity-80 px-2.5"
                   >
                     <Text class="flex-1 text-[12px] text-on-blackout line-clamp-1">
                       {thread().title}
@@ -75,10 +76,10 @@ function AmpWidget() {
                     <Text
                       class={`text-[11px] line-clamp-1 ${
                         needsApproval()
-                          ? "font-medium text-primary"
+                          ? "font-medium text-on-blackout"
                           : isWorking()
                             ? "text-on-blackout/70"
-                            : "text-on-blackout/45"
+                            : "text-on-blackout/60"
                       }`}
                     >
                       {phaseLabel(thread().phase)}
@@ -96,36 +97,26 @@ function AmpWidget() {
   const summary = computed(() => {
     const waiting = waitingCount();
     const working = workingCount();
-    if (waiting > 0 && working > 0) return `${waiting} awaiting · ${working} working`;
-    if (waiting > 0) return `${waiting} awaiting`;
+    if (waiting > 0 && working > 0) return `${waiting} to approve · ${working} working`;
+    if (waiting > 0) return `${waiting} awaiting approval`;
     if (working > 0) return `${working} working`;
-    return threads().length > 0 ? `${threads().length} idle` : "Idle";
+    return threads().length > 0 ? `${threads().length} idle` : emptyLabel();
   });
 
   return (
     <Button
       testID="amp-launcher-card"
-      accessibilityLabel={`Amp Threads. ${summary()}`}
+      accessibilityLabel={`Amp Threads. ${summary()}${topThread() ? `. ${topThread()?.title}` : ""}`}
       onPress={() => pushView("show")}
-      class="flex-1 h-full px-3 py-2 justify-between rounded-[10px] hover:bg-secondary/50 focus-visible:bg-accent"
+      class="flex-1 h-full px-3 justify-center gap-1 rounded-[10px] hover:bg-secondary/50 focus-visible:bg-accent active:opacity-80"
     >
-      <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-[12px] font-medium text-foreground line-clamp-1">Amp Threads</Text>
-        <Text
-          class={`text-[11px] tabular-nums line-clamp-1 ${
-            waitingCount() > 0 ? "font-medium text-primary" : "text-muted-foreground"
-          }`}
-        >
-          {summary()}
-        </Text>
-      </View>
-      <Text
-        class={`text-[11px] line-clamp-1 ${
-          topThread() ? "text-secondary-foreground" : "text-muted-foreground"
-        }`}
-      >
-        {topThread()?.title ?? "No active threads"}
+      <Text class={`${ui.title} font-medium line-clamp-1`}>Amp Threads</Text>
+      <Text class={`text-[12px] tabular-nums line-clamp-1 ${waitingCount() ? "text-foreground" : "text-secondary-foreground"}`}>
+        {summary()}
       </Text>
+      <If when={topThread()}>
+        {thread => <Text class={`${ui.muted} line-clamp-1`}>{thread().title}</Text>}
+      </If>
     </Button>
   );
 }

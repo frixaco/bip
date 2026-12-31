@@ -50,7 +50,7 @@ export function ClipboardPreview(p: {
                   <View
                     testID="history-color-swatch"
                     accessibilityLabel={`Color swatch ${color()}`}
-                    class="h-16 mb-3 rounded-[10px] border border-border"
+                    class="h-36 mb-3 rounded-[9px] border border-border"
                     style={{ backgroundColor: color() }}
                   />
                 )}
@@ -86,11 +86,11 @@ export function ClipboardPreview(p: {
       <View testID="history-meta" role="region" accessibilityLabel="Clipboard metadata" class="gap-0">
         <View class="flex-row items-center justify-between py-1.5 border-b border-divider">
           <Text class="text-[12px] text-muted-foreground">Source</Text>
-          <Text testID="history-meta-source" class="text-[12px] text-foreground line-clamp-1">{sourceMeta(p.entry)}</Text>
+          <Text testID="history-meta-source" class="max-w-[78%] text-[12px] text-foreground line-clamp-1">{sourceMeta(p.entry)}</Text>
         </View>
         <View class="flex-row items-center justify-between py-1.5 border-b border-divider">
           <Text class="text-[12px] text-muted-foreground">Format</Text>
-          <Text testID="history-meta-format" class="text-[12px] text-foreground line-clamp-1">{formatMeta(p.entry)}</Text>
+          <Text testID="history-meta-format" class="max-w-[78%] text-[12px] text-foreground line-clamp-1">{formatMeta(p.entry)}</Text>
         </View>
         <View class="flex-row items-center justify-between py-1.5">
           <Text class="text-[12px] text-muted-foreground">Copied</Text>

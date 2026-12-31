@@ -107,9 +107,9 @@ describe("Settings component suites", () => {
           if (req.method === "commands.list") return [...scripts];
           if (req.method === "commands.targets") {
             return [
-              { id: "bip.toggle", title: "Open Bip", kind: "Built-in" },
-              { id: "clipboard.history", title: "Clipboard History", kind: "Built-in" },
-              ...scripts.map(s => ({ id: s.id, title: s.title, kind: "Script" })),
+              { id: "bip.toggle", label: "Open Bip", kind: "Command" },
+              { id: "clipboard.history", label: "Clipboard History", kind: "Command" },
+              ...scripts.map(s => ({ id: s.id, label: s.title, kind: "Script" })),
             ];
           }
           if (req.method === "commands.save") {
@@ -137,7 +137,7 @@ describe("Settings component suites", () => {
     expect(app.texts()).toContain("Could not register cmd+shift+c: already in use by another app");
 
     // Record shortcut picker: Escape cancels recording without closing Settings
-    await app.press("+ Shortcut");
+    await app.press("label:New Shortcut");
     await find(app, "Record…");
     await app.press("Record…");
     await find(app, "label:Recording shortcut. Press a key combination or Escape to cancel.");
@@ -288,9 +288,9 @@ describe("Settings component suites", () => {
     await app.press("label:Volume & brightness HUD");
     expect(state.island.show_media_hud).toBe(false);
 
-    await app.press("label:↓ Move AI Limits down");
+    await app.press("label:Move AI Limits down");
     expect(state.island.modules).toEqual(["servers", "ai-usage/limits", "shelf"]);
-    await app.press("label:↑ Move File Shelf up");
+    await app.press("label:Move File Shelf up");
     expect(state.island.modules).toEqual(["servers", "shelf", "ai-usage/limits"]);
 
     await app.press("label:Amp Threads");
@@ -398,7 +398,7 @@ describe("Settings component suites", () => {
     expect(app.texts()).not.toContain("Available Built-in");
 
     // Inline settings drawer
-    await app.press("label:Expand AI Usage >> nth=0");
+    await app.press("label:Expand AI Usage");
     await find(app, "Low Quota Warning");
     await app.press("30");
     expect(savedSettings).toEqual([["ai-usage", "limit_warning", "30"]]);
@@ -475,7 +475,8 @@ describe("Settings component suites", () => {
       await app.type("label:Search settings", term);
       await find(app, expected);
     }
-    await app.clear("label:Search settings");
+    await app.press("label:Clear settings search");
+    expect(app.value("label:Search settings")).toBe("");
 
     // updates.mode persistence
     await app.press("role:navigation[Settings navigation] >> label:General");
@@ -491,13 +492,13 @@ describe("Settings component suites", () => {
 
     // Island tile deduplication & reorder
     await app.press("role:navigation[Settings navigation] >> label:Dynamic Island");
-    await find(app, "label:↓ Move File Shelf down");
-    await app.press("label:↓ Move File Shelf down");
+    await find(app, "label:Move File Shelf down");
+    await app.press("label:Move File Shelf down");
     expect(islandModules).toEqual(["ai-usage/limits", "shelf", "servers"]);
 
     // ChordRecorder focus handoff & tab-switch reset so Escape closes Settings
     await app.press("role:navigation[Settings navigation] >> label:Hotkeys");
-    await app.press("+ Shortcut");
+    await app.press("label:New Shortcut");
     await app.press("label:Record Custom…");
     await find(app, "label:Recording shortcut. Press a key combination or Escape to cancel.");
     await app.press("Record…");
@@ -506,6 +507,25 @@ describe("Settings component suites", () => {
     await app.press("role:navigation[Settings navigation] >> label:General");
     await app.keyboard.press("escape");
     expect(app.window("settings").state()?.visible).toBeFalsy();
+  });
+
+  test("choosing a three-month clipboard retention saves months rather than days or minutes", async () => {
+    const edits: unknown[][] = [];
+    const app = await openHarness("./harness/settings-host.tsx", {
+      storage: { "harness.section": "clipboard" },
+      bipNative: {
+        "Bip.clipboard": mockClipboardOff,
+        "Bip.edit": (group: string, key: string, value: string) => {
+          edits.push([group, key, value]);
+          return makeProfile({ values: { clipboard: { keep: value } } });
+        },
+      },
+    });
+    await find(app, "Forever");
+    await app.press("label:Keep unpinned items");
+    await app.press("3 months");
+    expect(edits).toEqual([["clipboard", "keep", "3mo"]]);
+    await find(app, "3 months");
   });
 
   test("Windows capabilities hide macOS-only panes and adapt onboarding and Keep Awake controls", async () => {
@@ -637,7 +657,7 @@ describe("Settings component suites", () => {
     await find(conflictApp, "Paused while Vorssaint is running.");
     expect(conflictApp.texts()).not.toContain("Open Settings");
     await conflictApp.press("Check Again");
-    await find(conflictApp, "Show levels when the island is visible.");
+    await find(conflictApp, "Bip handles these keys while the island is visible.");
     expect(refreshWhy).toBe("accessibility");
     expect(conflictApp.texts()).not.toContain("Paused while Vorssaint is running.");
   });
@@ -670,7 +690,7 @@ describe("Settings component suites", () => {
       },
     });
 
-    await find(permApp, "Required");
+    await find(permApp, "Not granted");
     await permApp.press("Show Bip in Finder");
     await permApp.press("label:Open Settings Accessibility");
     axGranted = true;
@@ -684,7 +704,8 @@ describe("Settings component suites", () => {
     await permApp.press("label:Capture clipboard history");
     expect(clipRunning).toBe(true);
     await permApp.press("Request Pasteboard Access");
-    await find(permApp, "Always Allow");
+    await find(permApp, "Pasteboard access is set to Always Allow.");
+    expect(permApp.shows("Request Pasteboard Access")).toBe(false);
 
     const beforeRefresh = loginChecks;
     await permApp.press("Refresh Status");

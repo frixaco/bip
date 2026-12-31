@@ -1,4 +1,4 @@
-import { Text, View, computed, effect, keymap, linkedSignal, resource, untracked } from "nsh";
+import { Scroll, Text, View, computed, effect, keymap, linkedSignal, resource, untracked } from "nsh";
 import { Button, Command } from "nsh/base";
 import { Bip, type ResultRow } from "bip-native";
 import { providerResults } from "../features/extensions";
@@ -164,6 +164,7 @@ export function Search(p: {
     return matches().concat(hits, suggestions());
   });
   const rowMap = computed(() => new Map(rows().map(item => [item.id, item])));
+  const onlyCommands = computed(() => matches().every(item => item.kind === "Command"));
   const selected = computed(() => rows().find(r => r.id === highlight()) ?? rows()[0]);
   let controls: (id: string) => CardAction[];
   const widget = computed(() => cards().flat()[card()] ? cardActions(cards(), card(), card.set,
@@ -312,7 +313,7 @@ export function Search(p: {
   const showUpdateBanner = computed(() => !!pendingUpdate() && !p.page && !isCalcHero() && (home() || matchesUpdateQuery(p.query)));
   const lensHeight = () => showLenses() ? LENS_HEIGHT : 0;
   const updateBannerHeight = () => showUpdateBanner() ? UPDATE_BANNER_HEIGHT : 0;
-  const cardHeight = () => cards().length ? cards().length * 84 + 6 : 0;
+  const listOffset = () => lensHeight() + updateBannerHeight() + (cards().length ? cards().length * 84 + 6 : 0);
   const notice = computed(() => {
     if (panel()) return "";
     return String(
@@ -327,7 +328,7 @@ export function Search(p: {
   // Submitting the search field and choosing a row both emit Command.onSelect.
   // Only a pointer over the list should take focus back from the cards.
   function pointAt(y: number) {
-    if (y >= SEARCH_HEIGHT + lensHeight() + updateBannerHeight() + cardHeight()) card.set(-1);
+    if (y >= SEARCH_HEIGHT + listOffset()) card.set(-1);
   }
   return <>
     <View class="flex-1" onTouchStartCapture={e => pointAt(e.pageY)}>
@@ -348,7 +349,7 @@ export function Search(p: {
         listClass="flex-1 px-2 py-1"
         groupClass={sectionHeader}
         onMouseMove={widget() ? e => pointAt(e.pagePosition.y) : undefined}
-        itemClass={widget() ? unfocusedRow : !p.query ? compactRow : resultRow}
+        itemClass={widget() ? unfocusedRow : p.query || browse() ? resultRow : compactRow}
         searchPrefix={
           browse() ? (
             <Icon testID="files-search-icon" accessibilityLabel="Files search icon" name="folder" size={16} tone="muted" />
@@ -362,7 +363,7 @@ export function Search(p: {
         }
         searchSuffix={<If when={!panel()}><View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
           <If when={p.query}><ClearSearch clear={() => { change(""); field?.focus(); }} /></If>
-          <If when={browse() && !emptyFiles()}>
+          <If when={browse() && !emptyFiles() && scopeOptions().length > 1}>
             <Dropdown
               id="file-scope"
               label="Search scope"
@@ -379,6 +380,11 @@ export function Search(p: {
               }}
               class="max-w-[144px]"
             />
+          </If>
+          <If when={browse() && !emptyFiles()}>
+            <If when={scopeOptions().length === 1}>
+              <Text class="max-w-[144px] line-clamp-1 text-[12px] text-secondary-foreground">{scopeOptions()[0].label}</Text>
+            </If>
             <Chip
               id="toggle-hidden"
               icon="eye"
@@ -389,9 +395,9 @@ export function Search(p: {
             />
           </If>
         </View></If>}
-        listStyle={isCalcHero()
+        listStyle={isCalcHero() || !rows().length
           ? { display: "none" }
-          : { marginTop: lensHeight() + updateBannerHeight() + cardHeight(), marginRight: browse() && rows().length ? PREVIEW_WIDTH : 0 }}
+          : { marginTop: listOffset(), marginRight: browse() ? PREVIEW_WIDTH : 0 }}
         loading={!profile() || (!matches().length && loading())}
         items={rows().map(r => ({
           id: r.id,
@@ -405,18 +411,17 @@ export function Search(p: {
           const item = rowMap().get(entry.id);
           return (
             <View class="flex-1 flex-row items-center gap-2" desktop={{ windowDrag: false }}>
-              <RowIcon
-                id={entry.id === "translating" ? "translate" : entry.id}
-                kind={entry.keywords[0] ?? ""}
-                group={entry.group ?? ""}
-                icon={item?.icon}
-              />
+              <If when={!history()}>
+                <View class="size-5 items-center justify-center">
+                  <RowIcon id={entry.id} kind={entry.keywords[0] ?? ""} group={entry.group ?? ""} icon={item?.icon} />
+                </View>
+              </If>
               <If
                 when={entry.group === "Files"}
                 else={<Text style={{ numberOfLines: 1 }} class="flex-1 text-[14px] text-foreground">{entry.label}</Text>}
               >
                 <View class="flex-1">
-                  <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="flex-1 text-[14px] text-foreground">
+                  <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="text-[14px] text-foreground">
                     {entry.label}
                   </Text>
                   <Text style={{ numberOfLines: 1, textOverflow: "ellipsis-middle" }} class="text-[11px] text-muted-foreground">
@@ -424,22 +429,23 @@ export function Search(p: {
                   </Text>
                 </View>
               </If>
-              <If when={entry.checked}><Text class="text-[11px] text-muted-foreground">★</Text></If>
-              <If when={entry.group !== "Suggestions" && entry.group !== "Favorites" && entry.group !== "Files"}>
+              <If when={entry.checked && entry.group !== "Favorites"}><Icon name="star" size={13} tone="muted" /></If>
+              <If when={!history() && !web() && entry.group !== "Suggestions" && entry.group !== "Favorites" && entry.group !== "Files"
+                && !(entry.group === "Results" && onlyCommands())}>
                 <Text class="max-w-[180px] line-clamp-1 text-[12px] text-muted-foreground">{entry.keywords[0]}</Text>
               </If>
             </View>
           );
         }}
-        empty={isCalcHero() ? <View desktop={{ windowDrag: false }} /> : browse() ? <View class="pt-16 items-center gap-2.5" desktop={{ windowDrag: false }}>
-          <Text class="text-[14px] text-muted-foreground">{emptyFiles() ? "Choose which folders to search" :
-            response.error() ? "Couldn’t search these folders" : "No matching files or folders"}</Text>
-          <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
-        </View> : (
-          <View class="pt-16 items-center" desktop={{ windowDrag: false }}>
-            <Text class="text-[14px] text-muted-foreground">No results</Text>
+        empty={
+          <View class="flex-1 items-center justify-center gap-2.5" style={{ marginTop: listOffset() }} desktop={{ windowDrag: false }}>
+            <Text class="text-[14px] text-muted-foreground">{!browse() ? "No results" : emptyFiles() ? "Choose which folders to search" :
+              response.error() ? "Couldn’t search these folders" : "No matching files or folders"}</Text>
+            <If when={browse()}>
+              <Control id="choose-folders" label="File Search Settings" press={() => p.settings("files")} />
+            </If>
           </View>
-        )}
+        }
         onQueryChange={e => change(e.query)}
         onHighlightChange={e => highlight.set(e.highlighted)} onCancel={p.back}
         onSelect={e => run(rows().find(r => r.id === e.id))} />
@@ -479,25 +485,22 @@ export function Search(p: {
       </If>
       <If when={isCalcHero() ? matches()[0] : undefined}>
         {answer => (
-          <View class="absolute inset-x-0 bottom-0 px-3 pt-3 pb-12 gap-3" style={{ top: SEARCH_HEIGHT }}>
+          <Scroll class="absolute inset-x-0 bottom-12" style={{ top: SEARCH_HEIGHT }} contentClass="px-3 pt-3 gap-3">
             <Button
               testID="calc-card"
-              accessibilityLabel={`${p.query.trim()} equals ${answer().label}`}
+              accessibilityLabel={answer().id === "translate" ? `Copy ${answer().kind} translation: ${answer().label}` : `${p.query.trim()} equals ${answer().label}`}
               onPress={() => run(answer())}
               class={`${cardSurface} px-5 py-4 flex-row items-center gap-3 hover:bg-accent focus-visible:bg-accent`}
             >
               <View class="flex-1 min-w-0 gap-1">
-                <Text class="text-[18px] font-semibold text-foreground line-clamp-1">{p.query.trim()}</Text>
                 <If when={answer().id === "translate"}>
-                  <Text class="text-[11px] text-muted-foreground">{answer().kind}</Text>
+                  <Text class="text-[12px] text-secondary-foreground">{answer().kind}</Text>
                 </If>
-              </View>
-              <Text class="text-[14px] text-muted-foreground">→</Text>
-              <View class="items-end gap-1">
-                <Text testID="calc-answer" class="text-[20px] font-semibold tabular-nums text-primary line-clamp-1">
+                <Text testID="calc-answer" class={answer().id === "translate" ? "text-[18px] text-foreground" : "text-[24px] font-semibold tabular-nums text-foreground"}>
                   {answer().label}
                 </Text>
               </View>
+              <Icon name="copy" size={16} tone="secondary" />
             </Button>
             <If when={answer().id === "calc" && recentList().length > 0}>
               <View testID="calc-recent" role="region" accessibilityLabel="Recent calculations" class={panel() ? "gap-1 mr-[264px]" : "gap-1"}>
@@ -513,14 +516,14 @@ export function Search(p: {
                         class="h-9 px-2.5 rounded-[8px] flex-row items-center justify-between gap-3 hover:bg-secondary focus-visible:bg-accent"
                       >
                         <Text class="flex-1 text-[13px] text-foreground line-clamp-1">{expr()}</Text>
-                        <Text class="text-[13px] tabular-nums text-muted-foreground line-clamp-1">{item().target}</Text>
+                        <Text class="max-w-[55%] text-[13px] tabular-nums text-secondary-foreground line-clamp-1">{item().target}</Text>
                       </Button>
                     );
                   }}
                 </Each>
               </View>
             </If>
-          </View>
+          </Scroll>
         )}
       </If>
       <If when={browse() ? selected() : undefined}>
@@ -555,7 +558,7 @@ export function Search(p: {
     </View>
     <If when={panel() && !handlers()}><ActionPanel items={choices()} close={close} run={id => run(selected(), id)} /></If>
     <If when={handlers()}>{menu =>
-      <ActionPanel apps items={menu().apps} close={() => handlers.set(undefined)} run={id => {
+      <ActionPanel picker="applications" items={menu().apps} close={() => handlers.set(undefined)} run={id => {
         const row = menu().row;
         close();
         p.run(row, "open-with", [id]);

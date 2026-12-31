@@ -6,6 +6,7 @@ import { capabilities } from "../../state/profile";
 import {
   ActionPanel,
   BackButton,
+  ClearSearch,
   Control,
   Dropdown,
   HelpButton,
@@ -411,7 +412,7 @@ export function History(p: {
             itemClass={compactRow}
             groupClass={sectionHeader}
             listClass="flex-1 w-[44%] px-2 py-1.5 border-r border-divider"
-            listStyle={p.selectLens ? { marginTop: LENS_HEIGHT } : undefined}
+            listStyle={rows().length ? { marginTop: p.selectLens ? LENS_HEIGHT : 0 } : { display: "none" }}
             searchPrefix={
               p.selectLens ? (
                 <Icon testID="history-search-icon" accessibilityLabel="Clipboard search icon" name="clipboard" size={16} tone="muted" />
@@ -425,7 +426,10 @@ export function History(p: {
               )
             }
             searchSuffix={
-              <View desktop={{ windowDrag: false }}>
+              <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
+                <If when={query()}>
+                  <ClearSearch clear={() => { change(""); field?.focus(); }} />
+                </If>
                 <Dropdown
                   id="history-filter"
                   label="Filter by type"
@@ -447,15 +451,15 @@ export function History(p: {
             onSelect={e => onRowSelect(e.id)}
             onCancel={p.back}
             empty={
-              <View class="pt-16 items-center gap-2" desktop={{ windowDrag: false }}>
-                <Text class="text-[13px] text-muted-foreground">
+              <View class="flex-1 items-center justify-center gap-2.5" style={{ marginTop: p.selectLens ? LENS_HEIGHT : 0 }} desktop={{ windowDrag: false }}>
+                <Text class="text-[14px] text-muted-foreground">
                   {entries.error() ? "Couldn’t load history" : query() || kind() ? "No results" : "No copies yet"}
                 </Text>
                 <If when={entries.error()}>
                   <Control id="history-retry" label={refreshAction.label} press={() => run(refreshAction.id)} />
                 </If>
                 <If when={!entries.error() && !query() && !kind()}>
-                  <Control id="history-manage" label="Manage" press={toggle} />
+                  <Control id="history-manage" label="Clipboard Actions" press={toggle} />
                 </If>
               </View>
             }
@@ -517,23 +521,23 @@ export function History(p: {
             )}
           </If>
 
-          <View
-            class="absolute right-0 bottom-0 w-[56%]"
-            style={{ top: p.selectLens ? SEARCH_HEIGHT + LENS_HEIGHT : SEARCH_HEIGHT }}
+          <If
+            when={selected()}
+            else={
+              <View class="absolute right-3 bottom-3">
+                <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
+              </View>
+            }
           >
-            <If
-              when={selected()}
-              else={
-                <View class="flex-1 p-3.5 justify-end items-end">
-                  <HelpButton id="history-help" shortcuts={CLIPBOARD_SHORTCUTS} />
-                </View>
-              }
+            <View
+              class="absolute right-0 bottom-0 w-[56%]"
+              style={{ top: p.selectLens ? SEARCH_HEIGHT + LENS_HEIGHT : SEARCH_HEIGHT }}
             >
               <Each of={selected() ? [selected()] : []} key={row => row.id}>
                 {entry => <ClipboardPreview entry={entry()} onRun={(action, id) => void run(action, id)} onActions={toggle} />}
               </Each>
-            </If>
-          </View>
+            </View>
+          </If>
         </View>
       </If>
 
@@ -567,6 +571,7 @@ export function History(p: {
       </If>
       <If when={panel() === "range"}>
         <ActionPanel
+          picker="time ranges"
           items={Object.entries(RANGES).map(([id, label]) => ({ id, label }))}
           close={() => fromActions ? panel.set("actions") : close()}
           run={id => void run("delete-range", 0, id)}

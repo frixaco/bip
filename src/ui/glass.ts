@@ -1,6 +1,6 @@
 // Platform material helpers (structure adapted from Nex, MIT).
-import { platform, token, type ViewStyle } from "nsh";
-import type { Backdrop } from "nsh/desktop";
+import { colorScheme, platform, token, type ViewStyle } from "nsh";
+import { profile } from "../state/profile";
 
 // A nonactivating Mac popup can take focus behind another app. Windows
 // already raises it on focus and treats floating as always on top.
@@ -8,38 +8,32 @@ export function paletteWindowLevel(focusedPopup: boolean) {
   return platform.os === "macos" && focusedPopup ? "floating" : "normal";
 }
 
-/** Window-level backdrop hint; transparent DirectComposition / Liquid Glass handles rounded corners cleanly without square DWM bleed. */
-export function windowBackdrop(_focused: boolean, _reduceTransparency: boolean): Backdrop {
-  return "none";
-}
+const useGlass = () => platform.os === "macos" && !profile()?.reduceTransparency;
 
-/** Root surface material: Liquid Glass on macOS 26+ when focused, opaque tint otherwise. */
-export function windowMaterial(focused: boolean, reduceTransparency: boolean): ViewStyle {
-  if (!focused || reduceTransparency) {
-    return {
-      glassEffect: "none",
-      backgroundColor: token("surface-opaque"),
-    };
-  }
-  if (platform.os === "macos") {
-    return {
-      glassEffect: "regular",
-      glassTintColor: token("surface"),
-      backdropFilter: "blur(40px) saturate(145%)",
-    };
+// Regular glass turns pale in light appearance, but the Island always has white text on black.
+export function islandGlass(): ViewStyle {
+  if (!useGlass()) {
+    return { glassEffect: "none", backgroundColor: token("island-control") };
   }
   return {
-    backgroundColor: token("surface-opaque"),
+    glassEffect: "clear",
+    glassTintColor: token("island-glass"),
+    boxShadow: "inset 0 0 0 0.5px rgba(255,255,255,0.24), inset 0 1px 2px rgba(255,255,255,0.10)",
   };
 }
 
-/** Floating popover surface (⌘K panel, tooltips, ? shortcuts). */
-export function frosted(opaque = false): ViewStyle {
-  if (opaque) {
-    return { backgroundColor: token("popover") };
+/** Floating controls only. A fill or a border over native glass hides its tint or doubles its rim. */
+export function frosted(): ViewStyle {
+  const boxShadow = colorScheme() === "dark"
+    ? "0 0 0 0.5px rgba(0,0,0,0.48), 0 6px 20px rgba(0,0,0,0.42), inset 0 0 0 0.5px rgba(255,255,255,0.14)"
+    : "0 0 0 0.5px rgba(0,0,0,0.16), 0 6px 20px rgba(0,0,0,0.10)";
+  if (!useGlass()) {
+    return { boxShadow, glassEffect: "none", backgroundColor: token("popover"), borderWidth: 1, borderColor: token("border") };
   }
   return {
-    backgroundColor: token("popover"),
-    backdropFilter: "blur(32px) saturate(145%)",
+    boxShadow,
+    backgroundColor: "transparent",
+    glassEffect: "regular",
+    glassTintColor: token("surface"),
   };
 }

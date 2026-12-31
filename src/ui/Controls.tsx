@@ -1,5 +1,5 @@
 import { Text, View, signal, type InputRef, type JSX } from "nsh";
-import { Button, Dialog, Input, Popover, Select, Slider, Switch, Tooltip, type SelectItem } from "nsh/base";
+import { Button, Dialog, Input, Popover, Select, Slider, Switch, Tooltip, type Placement, type SelectItem } from "nsh/base";
 import { capabilities } from "../state/profile";
 import { frosted } from "./glass";
 import { Icon, type IconName, type IconTone } from "./Icons";
@@ -245,9 +245,9 @@ export function IconButton(p: {
   press: () => void;
   size?: number;
   tone?: IconTone;
+  tooltipPlacement?: Placement;
   selected?: boolean;
   disabled?: boolean;
-  tooltip?: JSX.Element;
   class?: string;
 }) {
   return (
@@ -257,7 +257,11 @@ export function IconButton(p: {
       onPress={p.press}
       selected={p.selected}
       disabled={p.disabled}
-      tooltip={p.tooltip}
+      tooltip={
+        <Tooltip placement={p.tooltipPlacement ?? "top"} delay={500} style={frosted()} class={tooltipSurface}>
+          <Text class="text-[11px] text-popover-foreground line-clamp-2 max-w-[260px]">{p.label}</Text>
+        </Tooltip>
+      }
       class={`${iconButton} ${p.selected ? "bg-accent" : ""} ${p.class ?? ""}`}
     >
       <Icon name={p.icon} size={p.size ?? 15} tone={p.tone ?? (p.selected ? "foreground" : "secondary")} />
@@ -305,13 +309,13 @@ export function Dropdown(p: {
       onChange={e => { if (e.value != null) p.set(e.value); }}
       popupStyle={frosted()}
       popupClass={`${popoverSurface} p-1`}
-      listClass="max-h-[220px]"
+      listClass="max-h-[256px]"
       itemClass="group h-8 px-2.5 rounded-[7px] flex-row items-center justify-between gap-2 focus:bg-accent selected:bg-primary-soft disabled:opacity-40"
       trigger={
         <View
           class={`h-7 px-2.5 rounded-[8px] border border-border bg-secondary hover:bg-accent flex-row items-center justify-between gap-2 ${p.class ?? ""}`}
         >
-          <Text class={`text-[12px] line-clamp-1 ${p.value != null ? "text-foreground" : "text-muted-foreground"}`}>
+          <Text class={`shrink text-[12px] line-clamp-1 ${p.value != null ? "text-foreground" : "text-muted-foreground"}`}>
             {currentLabel()}
           </Text>
           <Icon name="chevron-down" size={13} tone="muted" />
@@ -321,7 +325,7 @@ export function Dropdown(p: {
         <View class="flex-1 flex-row items-center justify-between gap-2">
           <Text class="flex-1 text-[12px] text-popover-foreground line-clamp-1">{entry.title}</Text>
           <View class="opacity-0 group-selected:opacity-100">
-            <Icon name="check" size={13} tone="primary" />
+            <Icon name="check" size={13} tone="foreground" />
           </View>
         </View>
       )}
@@ -393,7 +397,7 @@ export function VolumeSlider(p: {
         <Text
           testID={`${p.id}-value`}
           accessibilityLabel={`${p.label} value`}
-          class={`w-9 text-right text-[11px] font-medium ${p.muted ? "text-muted-foreground" : boosted() ? "text-primary" : "text-secondary-foreground"}`}
+          class={`w-9 text-right text-[11px] font-medium tabular-nums ${p.muted ? "text-muted-foreground" : boosted() ? "text-foreground" : "text-secondary-foreground"}`}
         >
           {`${Math.round(safeValue())}%`}
         </Text>
@@ -575,9 +579,8 @@ export function DialogBox(p: {
       closeOnEscape
       closeOnBackdropPress
       onOpenChange={e => { if (!e.open) p.onClose(); }}
-      backdropClass="bg-blackout/45 items-center justify-center p-4"
-      style={frosted()}
-      class={`w-full max-w-[380px] ${dialogSurface} p-4 gap-3`}
+      backdropClass="bg-blackout/45"
+      class={`m-auto w-[380px] ${dialogSurface} p-4 gap-3`}
     >
       <View class="flex-row items-center gap-2">
         <If when={p.destructive}><Icon name="alert" size={16} tone="destructive" /></If>
@@ -607,7 +610,7 @@ export function HudPill(p: {
   return (
     <View testID={p.id ?? "hud-pill"} role="status" style={frosted()} class={hudPill}>
       <If when={p.icon}>{name => <Icon name={name()} size={14} tone={iconTone()} />}</If>
-      <Text class={`text-[12px] font-medium ${textClass()}`}>{p.message}</Text>
+      <Text class={`shrink line-clamp-1 text-[12px] font-medium ${textClass()}`}>{p.message}</Text>
     </View>
   );
 }
@@ -630,7 +633,7 @@ export function Toast(p: {
       testID={p.id ?? "toast"}
       role={p.tone === "destructive" ? "alert" : "status"}
       style={frosted()}
-      class="flex-row items-center gap-2 rounded-[12px] bg-popover border border-border px-3 py-2"
+      class="flex-row items-center gap-2 rounded-[12px] px-3 py-2"
     >
       <If when={p.icon}>{name => <Icon name={name()} size={14} tone={iconTone()} />}</If>
       <Text class={`flex-1 text-[12px] ${textClass()}`}>{p.message}</Text>

@@ -35,7 +35,7 @@ private struct SwitcherPalette {
                 divider: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.075),
                 thumbBackdrop: NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.24),
                 foreground: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.93),
-                secondary: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.56)
+                secondary: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.69)
             )
         }
         return SwitcherPalette(
@@ -48,7 +48,7 @@ private struct SwitcherPalette {
             divider: NSColor(srgbRed: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.08),
             thumbBackdrop: NSColor(srgbRed: 15 / 255, green: 23 / 255, blue: 42 / 255, alpha: 0.055),
             foreground: NSColor(srgbRed: 17 / 255, green: 18 / 255, blue: 21 / 255, alpha: 1),
-            secondary: NSColor(srgbRed: 17 / 255, green: 18 / 255, blue: 21 / 255, alpha: 0.62)
+            secondary: NSColor(srgbRed: 17 / 255, green: 18 / 255, blue: 21 / 255, alpha: 0.72)
         )
     }
 }
@@ -57,6 +57,7 @@ private struct PreviewSlot {
     let window: BipWindow
     let imageView: NSImageView
     let placeholder: NSImageView
+    var showBadge: (() -> Void)?
 }
 
 private struct RenderedTile {
@@ -218,7 +219,7 @@ final class SwitcherPanel {
 
         if pictures {
             let tileWidth: CGFloat = 192
-            let tileHeight: CGFloat = 152
+            let tileHeight: CGFloat = 156
             let tileGap: CGFloat = 10
             let tileStep = tileWidth + tileGap
             let primaryRowWidth = CGFloat(apps.count) * tileStep - tileGap
@@ -271,58 +272,62 @@ final class SwitcherPanel {
                 styleTile(tile, selected: isSelected, palette: palette, opaqueUnselected: true)
 
                 let thumbBox = makeThumbnailContainer(
-                    frame: NSRect(x: 8, y: 40, width: tileWidth - 16, height: 104),
+                    frame: NSRect(x: 8, y: 44, width: tileWidth - 16, height: 104),
                     cornerRadius: Self.thumbCornerRadius,
                     icon: appIcon,
-                    iconSize: 42,
+                    iconSize: 56,
                     cachedImage: primaryWindow.flatMap { previewCache[$0.id] },
                     palette: palette
                 )
                 tile.addSubview(thumbBox.container)
 
-                if let window = primaryWindow, previewCache[window.id] == nil {
-                    let slot = PreviewSlot(
-                        window: window,
-                        imageView: thumbBox.imageView,
-                        placeholder: thumbBox.placeholder
-                    )
-                    if isSelected { selectedTargets.append(slot) } else { otherTargets.append(slot) }
-                }
-
-                // App icon badge + crisp single-line truncated title(s) beneath thumbnail.
-                let badge = NSImageView(frame: NSRect(x: 10, y: 10, width: 20, height: 20))
+                // With no picture the app icon is already centered above the caption.
+                let badge = NSImageView(frame: NSRect(x: 10, y: 10, width: 24, height: 24))
                 badge.imageScaling = .scaleProportionallyUpOrDown
                 badge.image = appIcon
                 tile.addSubview(badge)
 
                 let windowTitle = primaryWindow?.title ?? ""
                 let hasDistinctTitle = !windowTitle.isEmpty && windowTitle != appName
+                let nameLabel = label(
+                    appName,
+                    frame: NSRect(x: 10, y: hasDistinctTitle ? 22 : 14, width: tileWidth - 20, height: 16),
+                    font: .systemFont(ofSize: 12, weight: .semibold),
+                    color: palette.foreground,
+                    alignment: .center
+                )
+                tile.addSubview(nameLabel)
+                var caption = [nameLabel]
                 if hasDistinctTitle {
-                    let nameLabel = label(
-                        appName,
-                        frame: NSRect(x: 36, y: 20, width: tileWidth - 46, height: 15),
-                        font: .systemFont(ofSize: 12, weight: .semibold),
-                        color: palette.foreground,
-                        alignment: .left
-                    )
                     let titleLabel = label(
                         windowTitle,
-                        frame: NSRect(x: 36, y: 6, width: tileWidth - 46, height: 14),
-                        font: .systemFont(ofSize: 11, weight: .regular),
+                        frame: NSRect(x: 10, y: 6, width: tileWidth - 20, height: 16),
+                        font: .systemFont(ofSize: 12, weight: .regular),
                         color: palette.secondary,
-                        alignment: .left
+                        alignment: .center
                     )
-                    tile.addSubview(nameLabel)
                     tile.addSubview(titleLabel)
-                } else {
-                    let nameLabel = label(
-                        appName,
-                        frame: NSRect(x: 36, y: 12, width: tileWidth - 46, height: 16),
-                        font: .systemFont(ofSize: 12, weight: .semibold),
-                        color: palette.foreground,
-                        alignment: .left
+                    caption.append(titleLabel)
+                }
+                badge.isHidden = true
+                func showBadge() {
+                    badge.isHidden = false
+                    for field in caption {
+                        field.alignment = .left
+                        field.frame.origin.x = badge.frame.maxX + 4
+                        field.frame.size.width = tileWidth - field.frame.minX - 10
+                    }
+                }
+                if thumbBox.imageView.image != nil {
+                    showBadge()
+                } else if let window = primaryWindow {
+                    let slot = PreviewSlot(
+                        window: window,
+                        imageView: thumbBox.imageView,
+                        placeholder: thumbBox.placeholder,
+                        showBadge: showBadge
                     )
-                    tile.addSubview(nameLabel)
+                    if isSelected { selectedTargets.append(slot) } else { otherTargets.append(slot) }
                 }
 
                 let accessibleTitle = hasDistinctTitle ? "\(appName) — \(windowTitle)" : appName
@@ -382,7 +387,7 @@ final class SwitcherPanel {
                     card.addSubview(label(
                         title,
                         frame: NSRect(x: 8, y: 6, width: subWidth - 16, height: 16),
-                        font: .systemFont(ofSize: 11, weight: .medium),
+                        font: .systemFont(ofSize: 12, weight: .medium),
                         color: palette.foreground,
                         alignment: .center
                     ))
@@ -561,9 +566,6 @@ final class SwitcherPanel {
         container.wantsLayer = true
         container.layer?.cornerRadius = cornerRadius
         container.layer?.masksToBounds = true
-        container.layer?.backgroundColor = palette.thumbBackdrop.cgColor
-        container.layer?.borderColor = palette.divider.cgColor
-        container.layer?.borderWidth = 1
 
         let placeholder = NSImageView(frame: NSRect(
             x: ((frame.width - iconSize) / 2).rounded(),
@@ -576,9 +578,12 @@ final class SwitcherPanel {
         placeholder.isHidden = cachedImage != nil
         container.addSubview(placeholder)
 
-        let imageView = NSImageView(frame: container.bounds.insetBy(dx: 2, dy: 2))
+        let imageView = NSImageView(frame: container.bounds)
+        imageView.wantsLayer = true
+        imageView.layer?.backgroundColor = palette.thumbBackdrop.cgColor
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.image = cachedImage
+        imageView.isHidden = cachedImage == nil
         container.addSubview(imageView)
 
         return (container, imageView, placeholder)
@@ -647,7 +652,9 @@ final class SwitcherPanel {
                 previewCache[id] = image
                 for slot in targets {
                     slot.imageView.image = image
+                    slot.imageView.isHidden = false
                     slot.placeholder.isHidden = true
+                    slot.showBadge?()
                 }
             }
         }

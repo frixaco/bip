@@ -81,18 +81,13 @@ export function QuicklinksPane() {
   return (
     <View class="gap-3.5" ref={ref => { editor = ref; }}>
       <View class={`${cardSurface} px-4 py-3 gap-3`}>
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-1 gap-0.5">
-            <Text class="text-[13px] font-medium text-foreground">
-              {editing() ? `Edit ${editing()}` : duplicate() ? `Duplicate ${duplicate()}` : "Site shortcuts"}
-            </Text>
-            <Text class="text-[11px] text-muted-foreground">
-              Use {"{query}"} or {"{argument}"} for typed text, {"{date}"} for today, or {"{clipboard}"} for approved clipboard text.
-            </Text>
-          </View>
-          <If when={editing() || duplicate()}>
-            <Control id="cancel-binding" label="Cancel" press={() => edit()} />
-          </If>
+        <View class="gap-1">
+          <Text class="text-[13px] font-medium text-foreground line-clamp-1">
+            {editing() ? `Edit ${editing()}` : duplicate() ? `Duplicate ${duplicate()}` : "New Quicklink"}
+          </Text>
+          <Text class="text-[12px] text-muted-foreground">
+            Use {"{query}"} or {"{argument}"} for typed text, {"{date}"} for today, or {"{clipboard}"} for approved clipboard text.
+          </Text>
         </View>
 
         <View class="flex-row items-end gap-2">
@@ -118,6 +113,9 @@ export function QuicklinksPane() {
             invalid={tried() && !target().trim()}
             submit={add}
           />
+          <If when={editing() || duplicate()}>
+            <Control id="cancel-binding" label="Cancel" disabled={saving()} press={() => edit()} />
+          </If>
           <Control
             id="add-binding"
             label={editing() && name() !== editing() ? "Save as new" : "Save"}
@@ -127,7 +125,7 @@ export function QuicklinksPane() {
         </View>
 
         <If when={error()}>
-          <Text class="text-destructive text-[12px]">{error()}</Text>
+          <Text role="alert" class="text-destructive text-[12px]">{error()}</Text>
         </If>
       </View>
 
@@ -144,13 +142,15 @@ export function QuicklinksPane() {
             {(id, idx) => (
               <Option title={id()} note={list()[id()] || "Disabled"} last={idx() === Object.keys(list()).length - 1}>
                 <Control id={`edit-${id()}`} label="Edit" subject={id()} press={() => edit(id())} />
-                <Control
-                  id={`remove-${id()}`}
-                  label={Object.hasOwn(defaults(), id()) ? list()[id()] ? "Disable" : "Restore" : "Remove"}
-                  subject={id()}
-                  disabled={saving()}
-                  press={() => remove(id())}
-                />
+                <View class="w-20">
+                  <Control
+                    id={`remove-${id()}`}
+                    label={Object.hasOwn(defaults(), id()) ? list()[id()] ? "Disable" : "Restore" : "Remove"}
+                    subject={id()}
+                    disabled={saving()}
+                    press={() => remove(id())}
+                  />
+                </View>
               </Option>
             )}
           </Each>

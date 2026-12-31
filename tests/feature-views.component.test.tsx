@@ -216,6 +216,7 @@ describe("Volume Mixer component", () => {
     const masterY = app.layout("role:region[Master volume]")!.y;
     const spotifyY = app.layout("role:region[Spotify volume]")!.y;
     expect(masterY).toBeLessThan(spotifyY);
+    expect(app.layout("label:Master volume value")!.x).toBe(app.layout("label:Spotify volume value")!.x);
 
     // Boost styling distinct from normal
     const boostColor = app.spanStyle("label:Spotify volume value >> text:130%").color;
@@ -235,6 +236,8 @@ describe("Volume Mixer component", () => {
     // Opt-in Discord dialog flow
     await app.press("label:Enable Mixing Discord");
     await find(app, "role:dialog[Enable mixing for Discord?]");
+    const heading = app.layout("role:dialog[Enable mixing for Discord?] >> text:Enable mixing for Discord?")!;
+    expect(Math.abs(heading.x + heading.width / 2 - 748 / 2)).toBeLessThan(1);
     await app.press("role:dialog[Enable mixing for Discord?] >> Enable Mixing");
     await find(app, "label:Discord volume value");
     expect(edits).toContainEqual({ section: "mixer", key: "allow_excluded", value: ["com.hnc.Discord"] });

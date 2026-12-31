@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { Bip } from "bip-native";
 import { capabilities, configPathFor, extensionWidgets, guests, message, profile, refresh, save } from "../state/profile";
-import { Choices, Control, Option, Toggle } from "../ui/Controls";
+import { Choices, Control, IconButton, Option, Toggle } from "../ui/Controls";
 import { cardSurface } from "../ui/tokens";
 import { Accessibility } from "./Accessibility";
 
@@ -23,8 +23,8 @@ type IslandTileOption = {
 };
 
 const BUILTIN_TILES: readonly IslandTileOption[] = [
-  { id: "servers", title: "Dev Servers", note: "Scrollable list of active local servers and processes." },
-  { id: "shelf", title: "File Shelf", note: "Full-width drag-and-drop file tray." },
+  { id: "servers", title: "Dev Servers", note: "Half width" },
+  { id: "shelf", title: "File Shelf", note: "Full width" },
 ];
 
 export function IslandSettings() {
@@ -33,7 +33,7 @@ export function IslandSettings() {
     ...extensionWidgets("island").map(w => ({
       id: w.id,
       title: w.title,
-      note: w.islandSize === "full" ? "Extension · Full" : "Extension · Half",
+      note: w.islandSize === "full" ? "Full width" : "Half width",
     })),
   ];
 
@@ -122,11 +122,11 @@ export function IslandSettings() {
       </View>
 
       <View class="gap-1.5">
-        <Text class="px-1 text-[11px] font-medium text-muted-foreground">Indicators</Text>
+        <Text class="px-1 text-[12px] font-medium text-secondary-foreground">Indicators</Text>
         <View class={`${cardSurface} px-4 py-1`}>
           <Option
             title="Keep Awake pill"
-            note="Show active Keep Awake timer in the closed notch."
+            note="Show the timer when the island is closed."
             configPath={overridePath("island.show_awake")}
           >
             <Toggle
@@ -138,7 +138,7 @@ export function IslandSettings() {
           </Option>
           <Option
             title="Volume & brightness HUD"
-            note="Show transient level feedback in the island."
+            note="Briefly show the level when it changes."
             configPath={overridePath("island.show_media_hud")}
             last
           >
@@ -153,7 +153,7 @@ export function IslandSettings() {
       </View>
 
       <View class="gap-1.5">
-        <Text class="px-1 text-[11px] font-medium text-muted-foreground">Tiles</Text>
+        <Text class="px-1 text-[12px] font-medium text-secondary-foreground">Tiles</Text>
         <View class={`${cardSurface} px-4 py-1`}>
           <Each of={activeTiles()} key={tile => tile.id}>
             {(tile, index) => (
@@ -163,20 +163,25 @@ export function IslandSettings() {
                 configPath={index() === 0 ? overridePath("island.modules") : undefined}
                 last={inactiveTiles().length === 0 && index() === activeTiles().length - 1}
               >
-                <Control
-                  id={`island-tile-up-${tile().id}`}
-                  label="↑"
-                  subject={`Move ${tile().title} up`}
-                  disabled={index() === 0}
-                  press={() => moveTile(index(), -1)}
-                />
-                <Control
-                  id={`island-tile-down-${tile().id}`}
-                  label="↓"
-                  subject={`Move ${tile().title} down`}
-                  disabled={index() === activeTiles().length - 1}
-                  press={() => moveTile(index(), 1)}
-                />
+                <If when={activeTiles().length > 1}>
+                  <View class="flex-row items-center rounded-[8px] bg-secondary border border-divider">
+                    <IconButton
+                      id={`island-tile-up-${tile().id}`}
+                      icon="arrow-up"
+                      label={`Move ${tile().title} up`}
+                      disabled={index() === 0}
+                      press={() => moveTile(index(), -1)}
+                    />
+                    <IconButton
+                      id={`island-tile-down-${tile().id}`}
+                      icon="arrow-up"
+                      class="rotate-180"
+                      label={`Move ${tile().title} down`}
+                      disabled={index() === activeTiles().length - 1}
+                      press={() => moveTile(index(), 1)}
+                    />
+                  </View>
+                </If>
                 <Toggle
                   id={`island-tile-toggle-${tile().id}`}
                   label={tile().title}
@@ -205,12 +210,12 @@ export function IslandSettings() {
         <Option
           title="Volume and brightness keys"
           note={profile()?.mediaKeyError || (profile()?.needsAccessibility
-            ? "Needs permission to control the entire Mac."
+            ? "Requires full Accessibility access to control this Mac."
             : !islandValues()?.enabled
-              ? "Turn on Dynamic Island to use these keys."
+              ? "Turn on Dynamic Island to let Bip handle these keys."
               : islandValues()?.media_keys
-                ? "Show levels when the island is visible."
-                : "Requires full Accessibility access.")}
+                ? "Bip handles these keys while the island is visible."
+                : "Let Bip handle these keys while the island is visible.")}
           configPath={overridePath("island.media_keys")}
           last
         >
@@ -296,13 +301,13 @@ export function Switcher() {
 
       <If when={guests().length > 0}>
         <View class="gap-1.5">
-          <Text class="px-1 text-[11px] font-medium text-muted-foreground">Extension Window Access</Text>
+          <Text class="px-1 text-[12px] font-medium text-secondary-foreground">Extension Window Access</Text>
+          <Text class="px-1 text-[12px] text-muted-foreground">Allow these extensions to read window titles and focus windows.</Text>
           <View class={`${cardSurface} px-4 py-1`}>
             <Each of={guests()} key={g => g.name}>
               {(guest, index) => (
                 <Option
                   title={guest().title}
-                  note="Allow this extension to read window titles and focus windows."
                   last={index() === guests().length - 1}
                 >
                   <Toggle

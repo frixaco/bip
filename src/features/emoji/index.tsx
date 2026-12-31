@@ -4,16 +4,15 @@ import { Bip } from "bip-native";
 import {
   ActionPanel,
   BackButton,
-  Chip,
   ClearSearch,
   Control,
   Dropdown,
   HelpButton,
   Icon,
+  IconButton,
   type DropdownOption,
   type ShortcutHint,
 } from "../../ui";
-import { frosted } from "../../ui/glass";
 import { focusOnPaletteOpen } from "../../ui/paletteFocus";
 import { dialogSurface, inputBase, searchBar, searchText } from "../../ui/tokens";
 
@@ -117,7 +116,7 @@ export function Emoji(p: { back: () => void; settings: () => void; hide: () => v
   const rows = computed(() => results.state() === "ready" ? results()! : []);
   const selected = computed(() => rows()[index()]);
   const pinned = computed(() => selected()?.group === "Pinned");
-  const pinnedCount = computed(() => rows().filter(row => row.group === "Pinned").length);
+  const hasPins = computed(() => rows()[0]?.group === "Pinned");
   const tones = computed(() => selected() ? Bip.tones(selected().target) : []);
   const hasTones = computed(() => tones().length > 0);
   const toneAction = () => panel() === "copy-tone" ? "Copy" : panel() === "paste-tone" ? "Paste" : null;
@@ -313,14 +312,15 @@ export function Emoji(p: { back: () => void; settings: () => void; hide: () => v
             <ClearSearch clear={clear} />
           </View>
         </If>
-        <View desktop={{ windowDrag: false }}>
+        <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
+          <Text class="text-[12px] text-secondary-foreground">Skin tone</Text>
           <Dropdown
             id="emoji-tone-picker"
             label="Skin tone"
             value={preferredTone()}
             set={setPreferredTone}
             options={TONE_OPTIONS}
-            class="min-w-[104px]"
+            class="min-w-[124px]"
           />
         </View>
       </View>
@@ -331,25 +331,27 @@ export function Emoji(p: { back: () => void; settings: () => void; hide: () => v
         testID="emoji-sections"
         accessibilityLabel="Emoji categories"
         class="border-b border-divider"
-        contentClass="px-3 py-2 flex-row items-center gap-1.5"
+        contentClass="px-3 py-1.5 flex-row items-center gap-1"
       >
-        <If when={pinnedCount() > 0}>
-          <Chip
+        <If when={hasPins()}>
+          <IconButton
             id="emoji-pinned-badge"
-            label={`Pinned (${pinnedCount()})`}
+            label="Jump to pinned emoji"
             icon="pin"
-            tone="primary"
             press={() => { select(0); reveal(0); }}
           />
         </If>
         <Each of={CATEGORIES}>
           {cat => (
-            <Chip
-              id={`emoji-cat-${cat().id || "all"}`}
-              label={cat().label}
+            <Button
+              testID={`emoji-cat-${cat().id || "all"}`}
+              accessibilityLabel={cat().label}
               selected={activeCategory() === cat().id}
-              press={() => { change(cat().id); field?.focus(); }}
-            />
+              onPress={() => { change(cat().id); field?.focus(); }}
+              class="h-[26px] px-2 items-center justify-center rounded-[8px] hover:bg-secondary focus-visible:bg-secondary selected:bg-accent"
+            >
+              <Text class={activeCategory() === cat().id ? "text-[12px] font-medium text-foreground" : "text-[12px] text-secondary-foreground"}>{cat().label}</Text>
+            </Button>
           )}
         </Each>
       </Scroll>
@@ -370,7 +372,7 @@ export function Emoji(p: { back: () => void; settings: () => void; hide: () => v
           last = viewableItems.at(-1)?.index ?? 0;
         }}
         empty={
-          <Text accessibilityLiveRegion="polite" class="pt-16 text-center text-[13px] text-muted-foreground">
+          <Text accessibilityLiveRegion="polite" class="pt-36 text-center text-[14px] text-muted-foreground">
             {results.loading() ? "Searching…" : results.error() ? "Couldn’t load emoji" : "No results"}
           </Text>
         }
@@ -409,6 +411,7 @@ export function Emoji(p: { back: () => void; settings: () => void; hide: () => v
       </If>
       <If when={toneAction()}>
         <ActionPanel
+          picker="skin tones"
           items={tones().map(id => ({ id, label: toneLabel(id, selected()?.kind !== "Emoji name") }))}
           close={() => fromActions ? panel.set("actions") : close()}
           run={id => void run(panel() === "paste-tone" ? "paste" : "copy", id)}
@@ -418,7 +421,6 @@ export function Emoji(p: { back: () => void; settings: () => void; hide: () => v
         <Dialog
           testID="emoji-editor"
           accessibilityLabel="Set emoji keywords"
-          style={frosted()}
           class={`m-auto w-[400px] ${dialogSurface} p-4 gap-3`}
           backdropClass="bg-blackout/45"
           closeOnBackdropPress={false}

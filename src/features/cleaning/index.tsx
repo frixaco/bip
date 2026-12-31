@@ -31,7 +31,7 @@ function ProgressDots(p: { id: string; count: number; compact?: boolean }) {
         {step => (
           <View
             testID={`cleaning-dot-${p.id}-${step()}`}
-            class={`${sizeClass()} rounded-full ${step() < p.count ? "bg-primary" : "bg-on-blackout/25"}`}
+            class={`${sizeClass()} rounded-full ${step() < p.count ? "bg-on-blackout" : "border border-on-blackout/55"}`}
           />
         )}
       </Each>
@@ -147,6 +147,9 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
   });
 
   const count = () => Math.max(0, Math.min(5, progress() ?? 0));
+  const status = () => stopping() ? "Unlocking…" : progress() === null ? "Locking…" : "Keyboard Locked";
+  const unlock = "rounded-full bg-on-blackout hover:bg-on-blackout/90 active:bg-on-blackout/75 items-center justify-center disabled:opacity-50";
+  const visibility = "h-7 px-3 rounded-full border border-on-blackout/25 hover:bg-on-blackout/10 active:bg-on-blackout/20 items-center justify-center";
 
   return (
     <ErrorBoundary fallback={error => {
@@ -192,12 +195,14 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
                 else={
                   <>
                     <View testID={`cleaning-overlay-${screen().id}`} role="region" accessibilityLabel="Cleaning overlay" class="items-center gap-4">
-                      <Icon name="keyboard" size={28} tone="primary" testID={`cleaning-icon-${screen().id}`} accessibilityLabel="Keyboard locked icon" />
+                      <Icon name="keyboard" size={32} tone="on-blackout" testID={`cleaning-icon-${screen().id}`} accessibilityLabel="Keyboard locked icon" />
                       <Text role="header" class="text-[20px] font-medium text-on-blackout">
-                        {stopping() ? "Unlocking…" : "Keyboard Locked"}
+                        {status()}
                       </Text>
-                      <ProgressDots id={screen().id} count={count()} />
-                      <Text class="text-[12px] text-on-blackout/55">Esc × 5</Text>
+                      <View class="flex-row items-center gap-3">
+                        <Text class="text-[13px] text-on-blackout/75">Esc × 5</Text>
+                        <ProgressDots id={screen().id} count={count()} />
+                      </View>
                       <If when={problem()}>
                         <Text class="max-w-72 text-center text-[12px] text-destructive">{problem()}</Text>
                       </If>
@@ -206,18 +211,18 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
                         accessibilityLabel="Unlock"
                         disabled={stopping()}
                         onPress={() => void release()}
-                        class="mt-1 h-9 px-6 rounded-full bg-on-blackout/12 border border-on-blackout/25 hover:bg-on-blackout/20 items-center justify-center disabled:opacity-50"
+                        class={`mt-1 h-9 px-6 ${unlock}`}
                       >
-                        <Text class="text-[13px] font-medium text-on-blackout">Unlock</Text>
+                        <Text class="text-[13px] font-medium text-blackout">Unlock</Text>
                       </Button>
                     </View>
                     <Button
                       testID={`cleaning-visibility-${screen().id}`}
                       accessibilityLabel="Keep screen visible"
                       onPress={() => visible.set(true)}
-                      class="absolute bottom-6 right-6 h-7 px-3 rounded-full border border-on-blackout/20 hover:bg-on-blackout/10 items-center justify-center"
+                      class={`absolute bottom-6 right-6 ${visibility}`}
                     >
-                      <Text class="text-[11px] text-on-blackout/60">Keep screen visible</Text>
+                      <Text class="text-[12px] text-on-blackout/80">Keep screen visible</Text>
                     </Button>
                   </>
                 }
@@ -228,29 +233,33 @@ export function Cleaning(p: { close: (warning?: string) => void }) {
                   accessibilityLabel="Cleaning compact bar"
                   class="rounded-[16px] bg-blackout border border-on-blackout/20 px-4 py-3 gap-2.5"
                 >
-                  <View class="flex-row items-center justify-between gap-4">
-                    <Text class="text-[11px] text-on-blackout/60">Keep screen visible</Text>
+                  <View class="flex-row items-center justify-between gap-5">
+                    <View class="flex-row items-center gap-2">
+                      <Icon name="keyboard" size={16} tone="on-blackout" testID={`cleaning-icon-${screen().id}`} accessibilityLabel="Keyboard locked icon" />
+                      <Text role="header" class="text-[13px] font-medium text-on-blackout">{status()}</Text>
+                    </View>
                     <Button
                       testID={`cleaning-visibility-${screen().id}`}
                       accessibilityLabel="Black out screens"
                       onPress={() => visible.set(false)}
-                      class="h-6 px-2 rounded-full border border-on-blackout/20 hover:bg-on-blackout/10 items-center justify-center"
+                      class={visibility}
                     >
-                      <Text class="text-[11px] text-on-blackout/80">Black out</Text>
+                      <Text class="text-[12px] text-on-blackout/80">Black out screens</Text>
                     </Button>
                   </View>
-                  <View class="flex-row items-center gap-3">
-                    <Icon name="keyboard" size={16} tone="primary" testID={`cleaning-icon-${screen().id}`} accessibilityLabel="Keyboard locked icon" />
-                    <ProgressDots id={screen().id} count={count()} compact />
-                    <Text class="text-[11px] text-on-blackout/55">Esc × 5</Text>
+                  <View class="flex-row items-center justify-between gap-5">
+                    <View class="flex-row items-center gap-3">
+                      <Text class="text-[12px] text-on-blackout/75">Esc × 5</Text>
+                      <ProgressDots id={screen().id} count={count()} compact />
+                    </View>
                     <Button
                       testID={`cleaning-unlock-${screen().id}`}
                       accessibilityLabel="Unlock"
                       disabled={stopping()}
                       onPress={() => void release()}
-                      class="h-7 px-3.5 rounded-full bg-on-blackout/15 border border-on-blackout/25 hover:bg-on-blackout/25 items-center justify-center disabled:opacity-50"
+                      class={`h-7 px-4 ${unlock}`}
                     >
-                      <Text class="text-[12px] font-medium text-on-blackout">{stopping() ? "Unlocking…" : "Unlock"}</Text>
+                      <Text class="text-[12px] font-medium text-blackout">Unlock</Text>
                     </Button>
                   </View>
                   <If when={problem()}>

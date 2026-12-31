@@ -1,10 +1,10 @@
-import { Notifications, Text, View, cleanup, resource, signal, type InputRef, type JSX } from "nsh";
+import { Notifications, Text, View, cleanup, computed, resource, signal, type InputRef, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { Bip } from "bip-native";
 import { power, runPower } from "../state/power";
 import { capabilities, configPathFor, message, parseDurationMs, profile, save } from "../state/profile";
-import { Choices, Control, Field, Option, Toggle } from "../ui/Controls";
+import { Choices, Control, Field, IconButton, Option, Toggle } from "../ui/Controls";
 
 export function parseUnplugDelaySeconds(value: string | undefined): number {
   const ms = parseDurationMs(value, 0);
@@ -58,11 +58,11 @@ function DurationChip(p: { id: string; label: string; active?: boolean; disabled
   return (
     <Button
       testID={p.id}
-      accessibilityLabel={p.label}
+      accessibilityLabel={p.label === "∞" ? "Keep awake until stopped" : p.label}
       selected={p.active}
       disabled={p.disabled}
       onPress={p.press}
-      class={`h-7 px-2.5 rounded-[8px] border items-center justify-center focus-visible:bg-accent disabled:opacity-50 ${
+      class={`min-w-10 h-7 px-2.5 rounded-[8px] border items-center justify-center active:bg-muted focus-visible:border-ring disabled:opacity-50 ${
         p.active
           ? "bg-primary-soft border-primary-border"
           : "bg-secondary border-divider hover:bg-accent"
@@ -113,9 +113,9 @@ function Session() {
 
   const detail = () => {
     const state = power();
-    if (!state.active) return "Choose a duration or an end time.";
+    if (!state.active) return "";
     return [
-      state.remaining !== null && state.source && state.source !== state.label && state.source,
+      state.remaining !== null && state.source && state.source !== "Manual" && state.source !== state.label && state.source,
       state.lid && "Lid may close",
     ].filter(Boolean).join(" · ");
   };
@@ -126,7 +126,7 @@ function Session() {
         <View class="flex-1 gap-0.5">
           <View class="flex-row items-center gap-2">
             <Text testID="power-session-heading" class="text-[13px] font-medium text-foreground">
-              {power().active ? (power().paused ? "Session paused" : "Session active") : "Keep Awake"}
+              {power().active ? (power().paused ? "Session paused" : "Session active") : "Start a session"}
             </Text>
             <If when={power().active && statusSuffix()}>
               <Text testID="power-session-duration" class="text-[13px] font-medium tabular-nums text-primary">
@@ -135,7 +135,7 @@ function Session() {
             </If>
           </View>
           <If when={detail()}>
-            <Text class="text-[11px] text-muted-foreground">{detail()}</Text>
+            <Text class="text-[12px] text-muted-foreground">{detail()}</Text>
           </If>
         </View>
         <If when={power().active}>
@@ -188,8 +188,8 @@ function Session() {
 
       <View class="flex-row items-center justify-between gap-2 pt-2 border-t border-divider">
         <View class="flex-1 gap-0.5">
-          <Text class="text-[13px] text-foreground">Until a time</Text>
-          <Text class="text-[11px] text-muted-foreground">A time that has passed means tomorrow.</Text>
+          <Text class="text-[13px] text-foreground">End time</Text>
+          <Text class="text-[12px] text-muted-foreground">If the time has passed, the session ends tomorrow.</Text>
         </View>
         <View class="w-20 flex-row">
           <Field
@@ -221,11 +221,13 @@ function Steps(p: { id: string; title: string; note?: string; value: number; max
   }
   return (
     <Option title={p.title} note={p.note} configPath={overridePath(p.id)}>
-      <Control id={`power-${p.id}-less`} label="−" subject={p.title} disabled={saving() || p.value <= 0} press={() => step(-5)} />
-      <Text class="w-12 text-center text-[13px] tabular-nums text-foreground">
-        {p.value === 0 && p.unit === "%" ? "Off" : `${p.value}${p.unit}`}
-      </Text>
-      <Control id={`power-${p.id}-more`} label="+" subject={p.title} disabled={saving() || p.value >= p.max} press={() => step(5)} />
+      <View class="flex-row items-center rounded-[8px] bg-secondary border border-divider">
+        <IconButton id={`power-${p.id}-less`} icon="minus" label={`Decrease ${p.title}`} disabled={saving() || p.value <= 0} press={() => step(-5)} />
+        <Text class="w-12 text-center text-[13px] tabular-nums text-foreground">
+          {p.value === 0 && p.unit === "%" ? "Off" : `${p.value}${p.unit}`}
+        </Text>
+        <IconButton id={`power-${p.id}-more`} icon="plus" label={`Increase ${p.title}`} disabled={saving() || p.value >= p.max} press={() => step(5)} />
+      </View>
     </Option>
   );
 }
@@ -234,6 +236,7 @@ function AppCondition() {
   const draft = signal("");
   const saving = signal(false);
   const apps = () => prefs()?.start_with_apps ?? [];
+  const listed = computed(() => [...new Set(apps())]);
   const duplicate = () => apps().includes(draft().trim());
   async function update(next: string[]) {
     if (saving()) return;
@@ -264,9 +267,9 @@ function AppCondition() {
       <If when={duplicate()}>
         <Text class="pb-1 text-[12px] text-muted-foreground">Already in the app list.</Text>
       </If>
-      <Each of={[...new Set(apps())]}>
-        {id => (
-          <Option title={id()} path>
+      <Each of={listed()}>
+        {(id, index) => (
+          <Option title={id()} path last={index() === listed().length - 1}>
             <Control
               id={`power-remove-${id()}`}
               label="Remove"
@@ -338,7 +341,7 @@ export function KeepAwake() {
       <Session />
 
       <View class={`${cardSurface} px-4 py-1`}>
-        <Preference name="display_may_sleep" title="Allow the display to sleep" />
+        <Preference name="display_may_sleep" title="Allow the display to sleep" last={!capabilities().supportsLidSetup && !capabilities().supportsThermalGuard} />
         <If when={display()}>
           {notice => (
             <View class="my-1.5 rounded-[9px] bg-primary-soft border border-primary-border px-3 py-2 flex-row items-center justify-between gap-2">
@@ -389,7 +392,7 @@ export function KeepAwake() {
           <Preference
             name="display_off_when_lid_closed"
             title="Turn off the built-in display when the lid closes"
-            hint="Sleeps internal panel without dimming external displays."
+            hint="External displays stay on."
             last={!capabilities().supportsThermalGuard}
           />
         </If>
@@ -397,7 +400,6 @@ export function KeepAwake() {
           <Preference
             name="stop_when_hot"
             title="Stop if the Mac gets hot with the lid closed"
-            hint="Protects a closed MacBook inside a bag or on a power bank."
             last
           />
         </If>
@@ -429,7 +431,7 @@ export function KeepAwake() {
         <Steps
           id="stop_at_battery"
           title="Stop at battery level"
-          note="Ends active sessions below this charge percentage."
+          note="Set to 0% to turn off the battery limit."
           value={prefs()?.stop_at_battery ?? 20}
           max={100}
           unit="%"

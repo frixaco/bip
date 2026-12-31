@@ -65,27 +65,25 @@ export function ToggleOnboarding() {
 
   return (
     <If when={!hasToggle()}>
-      <View testID="toggle-onboarding" class={`${cardSurface} p-4 gap-3 border-primary-border bg-primary-soft`}>
+      <View testID="toggle-onboarding" class={`${cardSurface} px-4 py-3 gap-2`}>
         <View class="flex-row items-start gap-3">
-          <View class="size-8 rounded-[8px] bg-popover border border-primary-border items-center justify-center">
-            <Icon name="keyboard" size={16} tone="primary" />
-          </View>
+          <Icon name="keyboard" size={16} tone="secondary" />
           <View class="flex-1 gap-0.5">
-            <Text class="text-[13px] font-medium text-foreground">Set your global shortcut to open Bip</Text>
-            <Text class="text-[12px] text-secondary-foreground">
+            <Text class="text-[13px] font-medium text-foreground">Open Bip</Text>
+            <Text class="text-[12px] text-muted-foreground">
               {macStyle()
-                ? "Bip ships with no global shortcut by default. Use ⌘Space or record any custom chord. To use ⌘Space, disable Spotlight’s shortcut in Keyboard Shortcuts."
-                : "Bip ships with no global shortcut by default. Use Alt+Space or record any custom chord."}
+                ? "To open Bip with ⌘Space, turn off Spotlight’s shortcut first."
+                : "Choose a shortcut to open Bip from any app."}
             </Text>
           </View>
         </View>
-        <View class="flex-row flex-wrap items-center gap-2">
+        <View class="flex-row flex-wrap items-center gap-2 pl-7">
           <Button
             testID="onboarding-use-cmd-space"
             accessibilityLabel={suggestedLabel()}
             disabled={saving()}
             onPress={() => void bindToggle(suggestedChord())}
-            class="h-8 px-3 rounded-[8px] border border-primary-border bg-popover hover:bg-accent focus-visible:bg-accent flex-row items-center gap-2 disabled:opacity-50"
+            class="h-7 px-2.5 rounded-[8px] border border-border bg-secondary hover:bg-accent active:bg-muted focus-visible:border-ring flex-row items-center disabled:opacity-50"
           >
             <Text class="text-[12px] font-medium text-foreground">{suggestedLabel()}</Text>
           </Button>
@@ -100,10 +98,10 @@ export function ToggleOnboarding() {
               testID="onboarding-keyboard-settings"
               accessibilityLabel="Open Keyboard Shortcuts"
               onPress={() => void openKeyboardSettings()}
-              class="h-8 px-3 rounded-[8px] border border-border bg-secondary hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1.5"
+              class="h-7 px-2 rounded-[8px] hover:bg-secondary active:bg-accent focus-visible:bg-accent flex-row items-center gap-1"
             >
+              <Text class="text-[12px] text-secondary-foreground">Keyboard Shortcuts</Text>
               <Icon name="external-link" size={12} tone="secondary" />
-              <Text class="text-[12px] text-foreground">Keyboard Shortcuts…</Text>
             </Button>
           </If>
         </View>
@@ -143,12 +141,16 @@ export function HotkeysHeaderActions() {
   return (
     <If when={commandEditorTarget() === null}>
       <View class="flex-row items-center gap-1.5">
-        <Control
-          id="hotkeys-new-shortcut"
-          label="+ Shortcut"
+        <Button
+          testID="hotkeys-new-shortcut"
+          accessibilityLabel="New Shortcut"
           selected={shortcutPickerOpen()}
-          press={() => shortcutPickerOpen.update(v => !v)}
-        />
+          onPress={() => shortcutPickerOpen.update(v => !v)}
+          class={`h-7 px-2.5 rounded-[8px] border border-border hover:bg-accent active:bg-muted focus-visible:border-ring flex-row items-center gap-1 ${shortcutPickerOpen() ? "bg-accent" : "bg-secondary"}`}
+        >
+          <Icon name="plus" size={12} tone="secondary" />
+          <Text class="text-[12px] font-medium text-foreground">Shortcut</Text>
+        </Button>
         <Button
           testID="hotkeys-new-command"
           accessibilityLabel="New Command"
@@ -157,10 +159,10 @@ export function HotkeysHeaderActions() {
             shortcutPickerOpen.set(false);
             commandEditorTarget.set("new");
           }}
-          class="h-7 px-2.5 rounded-[8px] bg-primary-soft border border-primary-border hover:bg-accent focus-visible:bg-accent flex-row items-center gap-1"
+          class="h-7 px-2.5 rounded-[8px] bg-secondary border border-border hover:bg-accent active:bg-muted focus-visible:border-ring flex-row items-center gap-1"
         >
-          <Icon name="plus" size={11} tone="primary" />
-          <Text class="text-[12px] font-medium text-primary">Command</Text>
+          <Icon name="plus" size={12} tone="secondary" />
+          <Text class="text-[12px] font-medium text-foreground">Command</Text>
         </Button>
       </View>
     </If>
@@ -224,7 +226,7 @@ function friendlyTargetMeta(
   };
 }
 
-function InlineAliasInput(p: { targetId: string; value: string; disabled?: boolean }) {
+function InlineAliasInput(p: { targetId: string; title: string; value: string; disabled?: boolean }) {
   const draft = linkedSignal(() => p.value);
   function commit() {
     const next = draft().trim();
@@ -234,8 +236,8 @@ function InlineAliasInput(p: { targetId: string; value: string; disabled?: boole
   return (
     <Input
       testID={`alias-inline-${p.targetId}`}
-      accessibilityLabel={`Alias for ${p.targetId}`}
-      placeholder="Add Alias"
+      accessibilityLabel={`Alias for ${p.title}`}
+      placeholder="Alias"
       value={draft()}
       disabled={p.disabled}
       onChange={e => draft.set(e.value)}
@@ -292,16 +294,16 @@ export function HotkeysPane() {
   const pickerOptions = computed(() => {
     const list = targets();
     if (list.length > 0) {
+      const counts = new Map<string, number>();
+      for (const t of list) counts.set(t.label, (counts.get(t.label) ?? 0) + 1);
       return list.map(t => ({
         value: t.id,
-        label: t.label,
-        group: t.kind === "Application" ? "Apps" : t.kind === "Script" ? "Custom Commands" : "Commands",
+        label: counts.get(t.label) === 1 ? t.label : `${t.label} (${t.kind})`,
       }));
     }
     return COMMAND_PRESETS.map(p => ({
       value: p.value,
       label: p.label.replace(/\s*\([^)]+\)\s*$/, ""),
-      group: "Commands",
     }));
   });
 
@@ -512,7 +514,7 @@ export function HotkeysPane() {
                   <Control
                     id="add-binding"
                     label="Save"
-                    disabled={saving()}
+                    disabled={saving() || !pickerChord()}
                     press={() => void addQuickShortcut()}
                   />
                   <IconButton
@@ -571,7 +573,7 @@ export function HotkeysPane() {
                         <Text class="text-[13px] font-medium text-foreground line-clamp-1">
                           {row().title}
                         </Text>
-                        <Text class="text-[11px] text-muted-foreground line-clamp-1">
+                        <Text class="text-[12px] text-muted-foreground line-clamp-1">
                           {row().subtitle}
                         </Text>
                       </View>
@@ -579,6 +581,7 @@ export function HotkeysPane() {
                       <If when={row().targetId !== "bip.toggle"}>
                         <InlineAliasInput
                           targetId={row().targetId}
+                          title={row().title}
                           value={row().alias}
                           disabled={saving()}
                         />
@@ -593,7 +596,7 @@ export function HotkeysPane() {
                         onClear={() => void clearRowChord(row())}
                       />
 
-                      <If when={row().script}>
+                      <If when={row().script} else={<View class="w-7" />}>
                         {sc => (
                           <IconButton
                             id={`edit-command-${sc().slug}`}

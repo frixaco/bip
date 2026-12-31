@@ -2,7 +2,6 @@ import { Scroll, Text, View, keymap } from "nsh";
 import { Window } from "nsh/desktop";
 import { Bip, type ResultRow } from "bip-native";
 import { Control, Icon } from "../ui";
-import { frosted } from "../ui/glass";
 import { cardSurface, dialogSurface, dividerLine } from "../ui/tokens";
 
 type Link = { kind: "search"; text: string } | { kind: "run"; row: ResultRow; args: string[] };
@@ -16,7 +15,7 @@ function QuestionBody(p: { message: string; choose: (choice: Choice) => void }) 
   keymap.bind("enter", cancel, { when: "always", forFocus: true });
   keymap.bind("escape", cancel, { when: "always", forFocus: true });
   return <View role="alertdialog" accessibilityLabel="Open this Bip link?" testID="link-prompt"
-    style={frosted()} class={`flex-1 ${dialogSurface} p-4 gap-3`}>
+    class={`flex-1 ${dialogSurface} p-4 gap-3`}>
     <View class="flex-row items-center gap-2">
       <Icon name="link" size={16} tone="primary" />
       <Text role="header" class="flex-1 text-[14px] font-medium text-popover-foreground">Open this Bip link?</Text>

@@ -108,6 +108,10 @@ describe("Lenses, Files search, Servers, and Clipboard transition flows", () => 
     // Forward Tab cycle across all 5 lenses
     await app.keyboard.press("tab");
     await find(app, CLIPBOARD_INPUT);
+    await find(app, "No copies yet");
+    const lenses = app.layout("role:tablist[Palette lenses]")!;
+    const empty = app.layout("text:No copies yet")!;
+    expect(Math.abs(empty.y + empty.height / 2 - (lenses.y + lenses.height + 476) / 2)).toBeLessThan(32);
     await app.keyboard.press("tab");
     await find(app, "role:region[Volume Mixer]");
     await app.keyboard.press("tab");
@@ -163,6 +167,10 @@ describe("Lenses, Files search, Servers, and Clipboard transition flows", () => 
     await find(app, "Suggestions");
     await app.press("role:tab[Servers]");
     await find(app, "text:localhost:8080");
+
+    // Clicking another row's Stop icon must not stop the keyboard selection or force quit.
+    await app.press("label:Stop api-server (8080)");
+    expect(serverOps.slice(2)).toEqual([{ method: "servers.stop", id: "srv-2", force: false }]);
 
     // Tab wraps Servers -> All; Shift+Tab walks backward
     await app.keyboard.press("tab");

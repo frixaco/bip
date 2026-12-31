@@ -2,10 +2,12 @@ import { Scroll, Text, View, cleanup, computed, keymap, resource, signal, type A
 import { Button } from "nsh/base";
 import { Menu, revealPath } from "nsh/desktop";
 import { Bip, ExtensionSurface, FileDragSource } from "bip-native";
+import { ServerStopButton, type ServerRow } from "../features/servers";
 import { poll } from "../state/media";
 import { power, runPower } from "../state/power";
 import { capabilities, extensionWidgets } from "../state/profile";
 import { Icon, IconButton, type IconName } from "../ui";
+import { islandGlass } from "../ui/glass";
 import { islandWidth } from "../ui/tokens";
 
 export type Activity = {
@@ -18,15 +20,14 @@ export type Activity = {
 };
 export type IslandTileSpec = { id: string; size: "half" | "full" };
 
-type Server = { id: string; name: string; pid: number; port: number | null; url: string | null };
 type FileRef = { id: number; name: string; path: string; available: boolean };
 
 export const DEFAULT_MODULES = ["ai-usage/limits", "servers", "shelf"] as const;
 export const feedback = "focus-visible:bg-on-blackout/15 active:opacity-75";
 export const label = "text-on-blackout text-[12px] line-clamp-1";
 const tileSurface = "bg-island-tile border border-island-border rounded-[16px]";
-const tileHeading = "text-[11px] font-medium text-on-blackout/45 line-clamp-1";
-const warningText = "text-destructive text-[11px] line-clamp-2";
+const tileHeading = "text-[11px] font-medium text-on-blackout/65 line-clamp-1";
+const warningText = "text-destructive text-[12px] line-clamp-2";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "heic", "heif", "avif", "bmp"]);
 
@@ -98,7 +99,7 @@ export function layoutRows(
 }
 
 function ServersTile(p: {
-  servers: () => Server[] | undefined;
+  servers: () => ServerRow[] | undefined;
   loading: () => boolean;
   error: () => unknown;
   open: (id: string) => void;
@@ -108,13 +109,12 @@ function ServersTile(p: {
 }) {
   const count = () => p.servers()?.length ?? 0;
   return (
-    <View testID="island-tile-servers" role="region" accessibilityLabel="Servers tile" class={`flex-1 min-w-0 h-[164px] overflow-hidden ${tileSurface}`}>
-      <View class="flex-1 p-3.5 gap-2">
-      <View class="flex-row items-center justify-between gap-2">
+    <View testID="island-tile-servers" role="region" accessibilityLabel="Servers tile" class={`flex-1 min-w-0 h-[164px] gap-2 py-3.5 overflow-hidden ${tileSurface}`}>
+      <View class="flex-row items-center justify-between gap-2 mx-3.5">
         <Text class={tileHeading}>Servers</Text>
-        <If when={count() > 0}>
-          <Text testID="island-servers-count" class="text-[11px] text-on-blackout/45 tabular-nums">
-            {String(count())}
+        <If when={count() > 3}>
+          <Text testID="island-servers-count" class="text-[11px] text-on-blackout/65 tabular-nums">
+            {`${count()} total`}
           </Text>
         </If>
       </View>
@@ -122,8 +122,8 @@ function ServersTile(p: {
         when={count() > 0}
         else={
           <View class="flex-1 items-center justify-center">
-            <Text class="text-[12px] text-on-blackout/45">
-              {p.loading() ? "Checking…" : p.error() ? "Unavailable" : "No servers"}
+            <Text class="text-[12px] text-on-blackout/65">
+              {p.loading() ? "Checking…" : p.error() ? "Unavailable" : "No servers running"}
             </Text>
           </View>
         }
@@ -131,14 +131,15 @@ function ServersTile(p: {
         <Scroll
           testID="island-servers-list"
           accessibilityLabel="Dev servers"
-          class="flex-1"
+          fadingEdgeLength={6}
+          class="flex-1 mx-3.5"
           contentClass="gap-1.5"
         >
           <Each of={p.servers()} key={row => row.id}>
             {row => (
               <View
                 testID={`island-server-row-${row().id}`}
-                class="h-8 rounded-[9px] bg-on-blackout/5 hover:bg-on-blackout/10 flex-row items-center gap-1 pl-2.5 pr-1"
+                class="h-8 rounded-[9px] bg-on-blackout/5 flex-row items-center gap-1 pr-1"
                 onContextMenu={e => {
                   const { id, name, url } = row();
                   const items = [];
@@ -149,44 +150,29 @@ function ServersTile(p: {
               >
                 <Button
                   testID={`server-${row().id}`}
-                  accessibilityLabel={`${row().name}, ${row().port ? `port ${row().port}` : `PID ${row().pid}`}`}
+                  accessibilityLabel={`${row().url ? "Open " : ""}${row().name}, ${row().port ? `port ${row().port}` : `PID ${row().pid}`}`}
                   disabled={!row().url}
                   onPress={() => p.open(row().id)}
-                  class={`flex-1 min-w-0 h-full flex-row items-center gap-2 ${feedback}`}
+                  class={`flex-1 min-w-0 h-full flex-row items-center gap-2 pl-2.5 pr-1 rounded-[9px] hover:bg-on-blackout/5 disabled:bg-transparent ${feedback}`}
                 >
                   <Text class="flex-1 text-[12px] font-medium text-on-blackout line-clamp-1">
                     {row().name}
                   </Text>
-                  <Text class="text-[11px] text-on-blackout/50 tabular-nums">
+                  <Text class="text-[11px] text-on-blackout/65 font-mono tabular-nums">
                     {row().port ? `:${row().port}` : `PID ${row().pid}`}
                   </Text>
+                  <View class="size-3">
+                    <If when={row().url}>
+                      <Icon name="external-link" size={12} tone="on-blackout" class="opacity-70" />
+                    </If>
+                  </View>
                 </Button>
-                <If when={row().url}>
-                  <IconButton
-                    id={`open-${row().id}`}
-                    icon="external-link"
-                    label={`Open ${row().name}`}
-                    size={12}
-                    tone="on-blackout"
-                    press={() => p.open(row().id)}
-                    class="size-6 rounded-[6px] opacity-60 hover:opacity-100 hover:bg-on-blackout/10 focus-visible:bg-on-blackout/15"
-                  />
-                </If>
-                <IconButton
-                  id={`stop-${row().id}`}
-                  icon="stop"
-                  label={`Stop ${row().name}`}
-                  size={11}
-                  tone="on-blackout"
-                  press={() => p.stop(row().id)}
-                  class="size-6 rounded-[6px] opacity-60 hover:opacity-100 hover:bg-on-blackout/10 focus-visible:bg-on-blackout/15"
-                />
+                <ServerStopButton island row={row()} press={() => p.stop(row().id)} />
               </View>
             )}
           </Each>
         </Scroll>
       </If>
-      </View>
     </View>
   );
 }
@@ -215,7 +201,14 @@ function ShelfTile(p: {
 }) {
   const list = () => p.files() ?? [];
   const count = () => list().length;
-  const availablePaths = () => list().filter(f => f.available).map(f => f.path);
+  const availablePaths = computed(() => list().filter(f => f.available).map(f => f.path));
+  const copyLabel = () => availablePaths().length === 1 ? "Copy File"
+    : count() === 1 ? "Copy Path" : `Copy Paths (${availablePaths().length || count()})`;
+  const stackLabel = () => {
+    const available = availablePaths().length;
+    if (!available) return copyLabel();
+    return available === count() ? `Drag All (${available})` : `Drag (${available})`;
+  };
 
   function fileMenu(file: FileRef, at?: { x: number; y: number }) {
     const { id, path, available } = file;
@@ -240,7 +233,7 @@ function ShelfTile(p: {
       Menu.popup(
         [
           {
-            label: `Copy All (${available.length || files.length})`,
+            label: copyLabel(),
             disabled: files.length === 0,
             onSelect: () => p.dragAll(files),
           },
@@ -274,10 +267,10 @@ function ShelfTile(p: {
       <If
         when={count() > 0}
         else={
-          <View class="h-8 flex-row items-center gap-2">
-            <Icon name="folder" size={14} tone={p.dragOver ? "primary" : "on-blackout"} class={p.dragOver ? "" : "opacity-40"} />
-            <Text class={`text-[12px] ${p.dragOver ? "text-primary font-medium" : "text-on-blackout/45"}`}>
-              {p.dragOver ? "Drop files to shelf" : "Drop files on the notch"}
+          <View class="h-9 flex-row items-center gap-2">
+            <Icon name="folder" size={14} tone={p.dragOver ? "primary" : "on-blackout"} class={p.dragOver ? "" : "opacity-65"} />
+            <Text class={`text-[12px] ${p.dragOver ? "text-primary font-medium" : "text-on-blackout/65"}`}>
+              Drop files here
             </Text>
           </View>
         }
@@ -286,6 +279,7 @@ function ShelfTile(p: {
           <Scroll
             horizontal
             scrollbar={false}
+            fadingEdgeLength={16}
             testID="island-shelf-list"
             accessibilityLabel="Shelved files"
             class="flex-1 h-9"
@@ -305,19 +299,19 @@ function ShelfTile(p: {
                   >
                     <Button
                       testID={`shelf-${file().id}`}
-                      accessibilityLabel={file().path}
+                      accessibilityLabel={file().available ? file().path : `${file().path}, unavailable`}
                       disabled={!file().available}
                       onPress={() => p.reveal(file().path)}
-                      class={`h-full flex-row items-center gap-1.5 min-w-0 ${feedback}`}
+                      class={`h-full flex-row items-center gap-1.5 min-w-0 rounded-[6px] hover:bg-on-blackout/5 disabled:bg-transparent ${feedback}`}
                     >
                       <Icon
-                        name={fileIcon(file().name)}
+                        name={file().available ? fileIcon(file().name) : "alert"}
                         size={13}
                         tone="on-blackout"
-                        class={file().available ? "opacity-75" : "opacity-35"}
+                        class={file().available ? "opacity-75" : "opacity-60"}
                       />
                       <Text
-                        class={`text-[12px] ${file().available ? "text-on-blackout" : "text-on-blackout/45"}`}
+                        class={`text-[12px] ${file().available ? "text-on-blackout" : "text-on-blackout/60"}`}
                         style={{ numberOfLines: 1, textOverflow: "ellipsis-middle", maxWidth: 96 }}
                       >
                         {file().name}
@@ -331,7 +325,7 @@ function ShelfTile(p: {
                     size={11}
                     tone="on-blackout"
                     press={() => p.remove(file().id)}
-                    class="size-5 rounded-[5px] opacity-45 hover:opacity-100 hover:bg-on-blackout/10 focus-visible:bg-on-blackout/15"
+                    class="size-5 rounded-[5px] opacity-65 hover:opacity-100 hover:bg-on-blackout/10 focus-visible:bg-on-blackout/15"
                   />
                 </View>
               )}
@@ -340,15 +334,18 @@ function ShelfTile(p: {
           <DragWrap paths={availablePaths()} disabled={availablePaths().length === 0} class="shrink-0">
             <Button
               testID="island-shelf-drag-all"
-              accessibilityLabel={`Drag All (${count()})`}
-              accessibilityHint="Drag out or click to copy all shelved files; right-click for stack actions"
+              accessibilityLabel={stackLabel()}
+              accessibilityHint={availablePaths().length
+                ? `Drag files out or click to ${copyLabel().toLowerCase()}. Right-click for shelf actions.`
+                : "Files unavailable. Right-click for shelf actions."}
               onPress={() => p.dragAll(list())}
               onContextMenu={e => stackMenu(e.pagePosition)}
-              class="h-8 px-3 rounded-[10px] bg-primary-soft border border-primary-border flex-row items-center gap-1.5 shrink-0 hover:bg-primary/20 active:opacity-80 focus-visible:border-primary"
+              style={islandGlass()}
+              class={`h-8 px-3.5 rounded-full flex-row items-center gap-1.5 shrink-0 bg-island-tile hover:bg-on-blackout/10 ${feedback}`}
             >
-              <Icon name="drag" size={13} tone="primary" />
-              <Text class="text-[12px] font-medium text-primary tabular-nums">
-                {`Drag All (${count()})`}
+              <Icon name={availablePaths().length ? "drag" : "copy"} size={14} tone="on-blackout" />
+              <Text class="text-[12px] font-medium text-on-blackout tabular-nums">
+                {stackLabel()}
               </Text>
             </Button>
           </DragWrap>
@@ -377,7 +374,8 @@ export function Expanded(p: {
   dragOver?: boolean;
   notchWidth?: number;
   topBarHeight?: number;
-  onCopyStack?: (count: number) => void;
+  maxHeight: number;
+  onCopyStack?: (detail: string) => void;
 }) {
   // The island closes to the handle's width, but the space below it closes to zero.
   const widthScale = computed(() => p.progress.interpolate({
@@ -388,7 +386,7 @@ export function Expanded(p: {
   const showShelf = () => p.showShelf !== false;
 
   const servers = resource(showServers, active =>
-    active ? (Bip.request({ method: "servers.list" }) as Promise<Server[]>) : Promise.resolve([]),
+    active ? (Bip.request({ method: "servers.list" }) as Promise<ServerRow[]>) : Promise.resolve([]),
   );
   poll(servers, 3000, showServers);
 
@@ -440,15 +438,15 @@ export function Expanded(p: {
     if (available.length === 1) {
       p.perform(
         Bip.request({ method: "shelf.copy", id: available[0].id }).then(() => {
-          p.onCopyStack?.(1);
+          p.onCopyStack?.("1 file");
         }),
       );
       return;
     }
-    const paths = (available.length ? available : files).map(f => f.path).join("\n");
+    const paths = (available.length ? available : files).map(f => f.path);
     p.perform(
-      Bip.write(paths, false).then(() => {
-        p.onCopyStack?.(available.length || files.length);
+      Bip.write(paths.join("\n"), false).then(() => {
+        p.onCopyStack?.(paths.length === 1 ? "1 path" : `${paths.length} paths`);
       }),
     );
   }
@@ -509,6 +507,7 @@ export function Expanded(p: {
       class="shrink-0 px-4 pb-4 gap-3"
       style={{
         width: islandWidth - 2,
+        maxHeight: p.maxHeight,
         scale: [widthScale(), p.progress],
         transformOrigin: [0, p.handle.height],
         pointerEvents: p.closing ? "none" : "auto",
@@ -518,7 +517,7 @@ export function Expanded(p: {
         testID="island-top-bar"
         role="region"
         accessibilityLabel="Dynamic Island top bar"
-        class="flex-row items-center justify-between gap-2"
+        class="shrink-0 flex-row items-center justify-between gap-2"
         style={{ height: Math.max(32, p.topBarHeight ?? 32) }}
       >
         <View class="flex-1 flex-row items-center gap-2 min-w-0">
@@ -530,69 +529,74 @@ export function Expanded(p: {
                   accessibilityLabel={`${item().title}, ${activityStatus(item())}`}
                   disabled={!item().when || Bip.find(item().when!)?.kind !== "Application"}
                   onPress={() => launch(item().when)}
-                  class={`h-6 px-2 rounded-[7px] flex-row items-center gap-1.5 max-w-full ${feedback}`}
+                  style={islandGlass()}
+                  class={`h-7 px-3 rounded-full flex-row items-center gap-1.5 shrink min-w-0 bg-island-tile hover:bg-on-blackout/10 disabled:bg-island-tile ${feedback}`}
                 >
-                  <Text class="text-[12px] font-medium text-on-blackout line-clamp-1">{item().title}</Text>
-                  <Text class="text-[11px] text-on-blackout/55 tabular-nums">{activityStatus(item())}</Text>
+                  <Text class="shrink min-w-0 text-[12px] font-medium text-on-blackout line-clamp-1">{item().title}</Text>
+                  <Text class="shrink-0 text-[11px] text-on-blackout/65 tabular-nums">{activityStatus(item())}</Text>
                 </Button>
               )}
             </Each>
           </If>
         </View>
         <If when={(p.notchWidth ?? 0) > 0}>
-          <View style={{ width: p.notchWidth }} />
+          <View class="shrink-0" style={{ width: p.notchWidth }} />
         </If>
-        <View class="flex-1 flex-row items-center justify-end gap-2 min-w-0">
-          <If when={showAwake() && power().active}>
-            <Button
-              testID="island-keep-awake-toggle"
-              accessibilityLabel={`Awake ${power().label}`}
-              accessibilityHint={
-                power().remaining !== null
-                  ? "Click to stop Keep Awake, right-click to extend"
-                  : "Click to stop Keep Awake"
-              }
-              disabled={powerBusy()}
-              onPress={() => sendPower("stop")}
-              onContextMenu={e => {
-                const items = [];
-                if (power().remaining !== null) {
-                  items.push({ label: "Extend +30m", onSelect: () => sendPower("extend", "30m") });
+        <View class="flex-1 flex-row items-center justify-end min-w-0">
+          <View style={islandGlass()} class="shrink min-w-0 flex-row items-center rounded-full bg-island-tile">
+            <If when={showAwake() && power().active}>
+              <Button
+                testID="island-keep-awake-toggle"
+                accessibilityLabel={`Awake ${power().paused ? "Paused" : power().label}`}
+                accessibilityHint={
+                  power().remaining !== null
+                    ? "Click to stop Keep Awake, right-click to extend"
+                    : "Click to stop Keep Awake"
                 }
-                items.push({ label: "Stop Keep Awake", onSelect: () => sendPower("stop") });
-                p.perform(Menu.popup(items, e.pagePosition));
-              }}
-              class="h-6 px-2 rounded-[7px] items-center justify-center hover:bg-primary-soft focus-visible:bg-primary-soft disabled:opacity-50"
-            >
-              <Text class="text-[12px] font-medium text-primary tabular-nums line-clamp-1">
-                {power().paused ? "Awake · Paused" : `Awake · ${power().label}`}
-              </Text>
-            </Button>
-          </If>
-          <IconButton
-            id="island-settings"
-            icon="gear"
-            label="Island settings"
-            size={14}
-            tone="on-blackout"
-            press={openSettings}
-            class="size-6 rounded-[7px] opacity-65 hover:opacity-100 hover:bg-island-tile focus-visible:bg-island-tile"
-          />
+                disabled={powerBusy()}
+                onPress={() => sendPower("stop")}
+                onContextMenu={e => {
+                  const items = [];
+                  if (power().remaining !== null) {
+                    items.push({ label: "Extend +30m", onSelect: () => sendPower("extend", "30m") });
+                  }
+                  items.push({ label: "Stop Keep Awake", onSelect: () => sendPower("stop") });
+                  p.perform(Menu.popup(items, e.pagePosition));
+                }}
+                class="h-7 pl-3 pr-2 shrink min-w-0 rounded-full items-center justify-center hover:bg-primary-soft focus-visible:bg-primary-soft active:opacity-75 disabled:opacity-50"
+              >
+                <Text class="text-[12px] font-medium text-island-primary tabular-nums line-clamp-1">
+                  {power().paused ? "Awake · Paused" : `Awake · ${power().label}`}
+                </Text>
+              </Button>
+            </If>
+            <IconButton
+              id="island-settings"
+              icon="gear"
+              label="Island settings"
+              tooltipPlacement="left"
+              size={16}
+              tone="on-blackout"
+              press={openSettings}
+              class="shrink-0 rounded-full opacity-80 hover:opacity-100 hover:bg-on-blackout/10 focus-visible:bg-on-blackout/15"
+            />
+          </View>
         </View>
       </View>
 
       {p.hud}
 
-      <Each of={rows()} key={row => row.join("+")}>
-        {row => (
-          <View
-            testID={`island-row-${row().join("-")}`}
-            class={row().length > 1 ? "flex-row gap-3" : "flex-row w-full"}
-          >
-            <Each of={row()} key={id => id}>{id => renderTile(id())}</Each>
-          </View>
-        )}
-      </Each>
+      <If when={rows().length > 0}>
+        <Scroll accessibilityLabel="Island tiles" class="shrink min-h-0" contentClass="gap-3" fadingEdgeLength={12}>
+          <Each of={rows()} key={row => row.join("+")}>
+            {row => (
+              <View testID={`island-row-${row().join("-")}`} class="shrink-0 flex-row gap-3 w-full">
+                <Each of={row()} key={id => id}>{id => renderTile(id())}</Each>
+              </View>
+            )}
+          </Each>
+        </Scroll>
+      </If>
 
       <If when={rows().length === 0}>
         <Button
@@ -601,7 +605,7 @@ export function Expanded(p: {
           onPress={openSettings}
           class={`h-11 w-full rounded-[14px] bg-island-tile border border-island-border items-center justify-center hover:bg-on-blackout/10 ${feedback}`}
         >
-          <Text class="text-[12px] text-on-blackout/55">No tiles enabled · Open Settings</Text>
+          <Text class="text-[12px] text-on-blackout/80">No tiles enabled · Open Settings</Text>
         </Button>
       </If>
 

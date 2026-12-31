@@ -200,23 +200,24 @@ describe("Lifecycle, hotkeys, reopen, and onboarding flows", () => {
     expect(hotkeys["cmd+space"]).toBe("bip.toggle");
 
     // Accessibility reveal + grant + deterministic poll
-    expect(app.texts()).toContain("Required");
+    expect(app.shows("role:region[Accessibility (Full Control)] >> text:Allowed")).toBe(false);
     await app.press("Show Bip in Finder");
-    await app.press("label:Grant Access Accessibility");
+    await app.press("label:Open Settings Accessibility");
     axGranted = true;
     await fastForward(app, 1100);
-    await find(app, "Allowed");
+    await find(app, "role:region[Accessibility (Full Control)] >> text:Allowed");
 
     // Screen Recording & System Audio
-    await app.press("label:Grant Access Screen Recording");
-    await app.press("Open Settings");
+    await app.press("label:Open Settings Screen Recording");
+    await app.press("label:Open Settings System Audio");
     expect(openedProviders).toEqual(["reveal-bip", "accessibility", "screen-recording", "audio"]);
 
     // Clipboard enable + pasteboard request
     await app.press("role:region[Clipboard History] >> label:Clipboard History");
     expect(clipRunning).toBe(true);
     await app.press("Request Pasteboard Access");
-    await find(app, "Always Allow");
+    await find(app, "Pasteboard access is set to Always Allow.");
+    expect(app.shows("Request Pasteboard Access")).toBe(false);
 
     // Start at Login
     await app.press("role:region[Start at Login] >> label:Start at Login");
@@ -232,7 +233,7 @@ describe("Lifecycle, hotkeys, reopen, and onboarding flows", () => {
     await app.keyboard.press("mod+,");
     await find(app, "role:navigation[Settings navigation]");
     await app.press("role:navigation[Settings navigation] >> label:Permissions");
-    await app.press("Re-open Onboarding…");
+    await app.press("Reopen Setup…");
     await find(app, "Welcome to Bip");
     expect(app.windowIds()).toContain("onboarding");
 
