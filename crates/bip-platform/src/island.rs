@@ -22,7 +22,11 @@ mod mac {
     use super::IslandDisplay;
     use crate::Mac;
     use block2::RcBlock;
-    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2::{
+        class, msg_send,
+        rc::{Retained, autoreleasepool},
+        runtime::AnyObject,
+    };
     use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
     use objc2_foundation::NSOperationQueue;
     use std::{ffi::c_void, path::Path, time::Instant};
@@ -68,6 +72,12 @@ impl Rect {
     }
 }
 
+fn can_cover_display(layer: f64, alpha: f64, owner: NSApplicationActivationPolicy) -> bool {
+    // Accessory apps can leave invisible, display-sized overlays at alpha 1.
+    // Games can draw above the menu bar, even on a display without focus.
+    layer >= 0.0 && alpha >= 0.99 && owner == NSApplicationActivationPolicy::Regular
+}
+
 impl IslandDisplay for Mac {
     fn interactive(&self) -> bool {
         // AppKit tests pass --keep-window-size (and optionally --headless).
@@ -107,13 +117,27 @@ impl IslandDisplay for Mac {
                         .then_some(value)
                 };
                 let mut rect = Rect::default();
-                CGRectMakeWithDictionaryRepresentation(
+                if !CGRectMakeWithDictionaryRepresentation(
                     CFDictionaryGetValue(row, kCGWindowBounds),
                     &mut rect,
-                ) && rect.fills(bounds)
-                    && number(kCGWindowOwnerPID).is_some_and(|pid| pid > 0.0 && pid != own)
-                    && number(kCGWindowLayer).is_some_and(|layer| layer >= 0.0)
-                    && number(kCGWindowAlpha).is_some_and(|alpha| alpha >= 0.99)
+                ) || !rect.fills(bounds)
+                {
+                    return false;
+                }
+                let (Some(pid), Some(layer), Some(alpha)) = (
+                    number(kCGWindowOwnerPID),
+                    number(kCGWindowLayer),
+                    number(kCGWindowAlpha),
+                ) else {
+                    return false;
+                };
+                if pid <= 0.0 || pid == own {
+                    return false;
+                }
+                autoreleasepool(|_| {
+                    NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)
+                        .is_some_and(|app| can_cover_display(layer, alpha, app.activationPolicy()))
+                })
             });
             CFRelease(windows);
             covered
@@ -143,6 +167,19 @@ impl IslandDisplay for Mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_overlays_do_not_hide_the_island_but_fullscreen_games_do() {
+        use NSApplicationActivationPolicy as Policy;
+
+        // Screenshot and Notification Center both report full-display, alpha-1 windows.
+        assert!(!can_cover_display(24.0, 1.0, Policy::Accessory));
+        assert!(!can_cover_display(23.0, 1.0, Policy::Accessory));
+        assert!(!can_cover_display(0.0, 1.0, Policy::Prohibited));
+        assert!(can_cover_display(0.0, 1.0, Policy::Regular));
+        assert!(can_cover_display(24.0, 1.0, Policy::Regular));
+        assert!(can_cover_display(25.0, 1.0, Policy::Regular));
+    }
 
     #[test]
     fn only_a_window_filling_the_island_display_counts() {
