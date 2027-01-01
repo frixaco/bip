@@ -32,11 +32,13 @@ Open **Settings** with `⌘,` on Mac or `Ctrl+,` on Windows. You can change your
 
 | Tab | What you can do |
 | --- | --- |
-| All | Launch apps, run commands, open system settings, find emoji, convert currencies and calculate dates or time zones. |
+| All | Launch apps, run commands, open system settings, find emoji, convert units and currencies, and calculate dates or time zones. |
 | Clipboard | Search text, links, colors, images and files. Press Enter to paste the original item into the previous app. |
 | Mixer | Mute or adjust one app without changing the others. macOS supports boost up to 200%. Windows uses the system’s 0–100% range. |
 | Files | Search the folders you choose and preview the result. By default, Enter shows it in Finder or Explorer. `⌘Enter` or `Ctrl+Enter` opens it. |
 | Servers | Find a local server by name or port, open it in your browser or stop it after confirmation. |
+
+Try `1 second to microseconds`, `1 cup to mL` or `100 Mbps to MB/s` in **All**. The [calculator](docs/DESIGN.md#calculator-and-conversions-answer-in-the-first-row) distinguishes bits (`b`) from bytes (`B`) and decimal sizes (`1 KB` = 1,000 bytes) from binary sizes (`1 KiB` = 1,024 bytes).
 
 <details>
 <summary>See the calculator, file search, clipboard and mixer with sample data</summary>

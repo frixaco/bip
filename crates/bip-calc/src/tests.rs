@@ -47,6 +47,9 @@ fn quantities() {
     check("10kg / 2 in g", "5,000 g");
     check("12 in in ft", "1 ft");
     check("2 hours - 30 min", "1.5 h");
+    check("1 second to microseconds", "1,000,000 µs");
+    check("2ms 50us in nanoseconds", "2,050,000 ns");
+    check("750μs in ms", "0.75 ms");
     check("convert 1 mile into meters", "1,609.344 m");
     check("12 in to ft", "1 ft");
     check("1 lb in kg", "0.45359237 kg");
@@ -67,6 +70,38 @@ fn quantities() {
     check("800 sq ft to m2", "74.322432 m²");
     check("1 US gallon in millilitres", "3,785.411784 mL");
     check("86 degrees Fahrenheit to Celsius", "30 °C");
+    check("1 nautical mile in meters", "1,852 m");
+    check("1 micrometre to nanometers", "1,000 nm");
+    check("2 μg to micrograms", "2 µg");
+    check("1 stone 3 pounds in lb", "17 lb");
+    check("1 cup in ml", "236.5882365 mL");
+    check("2 cubic metres to liters", "2,000 L");
+    check("1m^3 + 500 L to m3", "1.5 m³");
+    check("(2 m)^3 in liters", "8,000 L");
+    check("1 knot in km/h", "1.852 km/h");
+    check("2 nautical miles per hour in knots", "2 kn");
+    check("1 horsepower to watts", "745.6998716 W");
+    check("3 kW * 30 min to kilowatt-hours", "1.5 kWh");
+    check("6 kWh / 2 hours in W", "3,000 W");
+    check("1 Wh / 500 mW in minutes", "120 min");
+    check("1 psi to pascals", "6,894.757293 Pa");
+    check("180 degrees in radians", "3.141592654 rad");
+    check("1 Cal to calories", "1,000 cal");
+}
+
+#[test]
+fn data_sizes_and_rates_distinguish_bits_bytes_and_binary_prefixes() {
+    check("how many bits in a byte?", "8 b");
+    check("1GB + 500 MB in megabytes", "1,500 MB");
+    check("1 GiB to MB", "1,073.741824 MB");
+    check("1 MiB/s to Mbps", "8.388608 Mbps");
+    check("100 megabits per second to MB/s", "12.5 MB/s");
+    check("8 Gbps in gigabytes per second", "1 GB/s");
+    check("500 MB / 4 s in Mbps", "1,000 Mbps");
+    check("1 GB / 100 Mbps to seconds", "80 s");
+    check("2 min * 1 Mbps to MB", "15 MB");
+    assert!(answer("1 GB to minutes").is_err());
+    assert!(answer("1 MB + 1 Mbps").is_err());
 }
 
 #[test]
@@ -91,6 +126,8 @@ fn unit_round_trips() {
     // BIPM SI Brochure, tables 7 and 8, and NIST SP 811, appendix B.
     // The workday is the reference notes' fixed eight hours, not a calendar day.
     for (left, right) in [
+        ("1 µm", "1,000 nm"),
+        ("1 mm", "1,000 µm"),
         ("1 cm", "10 mm"),
         ("1 m", "100 cm"),
         ("1 km", "1,000 m"),
@@ -104,21 +141,51 @@ fn unit_round_trips() {
         ("1 ft²", "144 in²"),
         ("1 yd²", "9 ft²"),
         ("1 mi²", "640 acre"),
+        ("1 mg", "1,000 µg"),
         ("1 g", "1,000 mg"),
         ("1 kg", "1,000 g"),
+        ("1 t", "1,000 kg"),
         ("1 lb", "16 oz"),
+        ("1 ps", "1,000 fs"),
+        ("1 ns", "1,000 ps"),
+        ("1 µs", "1,000 ns"),
         ("1 s", "1,000 ms"),
         ("1 min", "60 s"),
         ("1 h", "60 min"),
         ("1 d", "24 h"),
         ("1 week", "7 d"),
+        ("1 fortnight", "14 d"),
         ("1 workday", "8 h"),
         ("1 L", "1,000 mL"),
+        ("1 m³", "1,000 L"),
+        ("1 tbsp", "3 tsp"),
+        ("1 cup", "16 tbsp"),
+        ("1 pt", "2 cup"),
+        ("1 qt", "2 pt"),
         ("1 gal", "3.785411784 L"),
         ("0 °C", "273.15 K"),
         ("32 °F", "0 °C"),
         ("1 m/s", "3.6 km/h"),
         ("1 mph", "1.609344 km/h"),
+        ("1 ft/s", "0.3048 m/s"),
+        ("1 KB", "1,000 B"),
+        ("1 MB", "8 Mb"),
+        ("1 TB", "1,000 GB"),
+        ("1 KiB", "1,024 B"),
+        ("1 MiB", "1,024 KiB"),
+        ("1 GiB", "1,024 MiB"),
+        ("1 kHz", "1,000 Hz"),
+        ("1 MHz", "1,000 kHz"),
+        ("1 GHz", "1,000 MHz"),
+        ("1 cal", "4.184 J"),
+        ("1 kcal", "4.184 kJ"),
+        ("1 Wh", "3,600 J"),
+        ("1 kWh", "3,600 kJ"),
+        ("1 kW", "1,000 W"),
+        ("1 MW", "1,000 kW"),
+        ("1 bar", "100 kPa"),
+        ("1 atm", "101,325 Pa"),
+        ("1 turn", "360 °"),
     ] {
         let (_, from) = left.split_once(' ').unwrap();
         let (_, to) = right.split_once(' ').unwrap();
@@ -136,6 +203,7 @@ fn integer_bases() {
     check("101010 binary to octal", "0o52");
     check("0o52 in bin", "0b101010");
     check("-10 in hex", "-0xa");
+    check("0B101 in decimal", "5");
     check("2^53 in hex", "0x20000000000000");
     check("0x20000000000000", "9,007,199,254,740,992");
     check("0x10 + 0b11 * 2 to decimal", "22");
@@ -238,13 +306,21 @@ fn pace_and_speed() {
     check("24 min / 5 km to min/km", "4.8 min/km");
     check("5:30 min/km in s/km", "330 s/km");
     assert!(answer("0 mph to min/mile").is_err());
+}
+
+#[test]
+fn partial_unit_names_do_not_flash_incompatible_units() {
     for query in [
         "7 min/mile to min/km",
         "5 min/km * 10 km in min",
         "800 sq ft to m2",
         "5 ft 9 in to cm",
+        "100 Mbps to MB/s",
+        "2 bar to psi",
+        "3 L to m³",
+        "25 °C to °F",
     ] {
-        for end in 0..query.len() {
+        for (end, _) in query.char_indices() {
             assert!(answer(&query[..end]).is_ok(), "{}", &query[..end]);
         }
     }
@@ -255,6 +331,8 @@ fn equal_temperament() {
     // Python 440 * 2**(semitones/12), with C4 nine semitones below A4.
     check("c4 to hz", "261.6255653 Hz");
     check("A4 in hertz", "440 Hz");
+    check("A4 in kHz", "0.44 kHz");
+    check("0.88 kHz to note", "A5");
     check("C5 to Hz", "523.2511306 Hz");
     check("C#4 to hz", "277.182631 Hz");
     check("D♭4 to Hz", "277.182631 Hz");
@@ -335,6 +413,7 @@ fn copy_only_a_single_decimal_amount() {
         ("10kg + 500g in g", "10500"),
         ("1 hectare in square meters", "10000"),
         ("36 km/h to m/s", "10"),
+        ("10 Gbps to MB/s", "1250"),
         ("15% tip on $8", "9.20"),
         ("7:30 min/km in min/mile", "12.07008"),
         ("C4 to hz", "261.6255653"),
@@ -374,6 +453,7 @@ fn swap_preserves_the_literal_and_reverses_the_conversion() {
         ("1 ₿ in usd", "1 USD to BTC", "0.00001000 BTC"),
         ("Convert 9€ into US dollars?", "9 USD to EUR", "8.10 EUR"),
         ("12 in in ft", "12 ft to in", "144 in"),
+        ("2MB to Mb", "2 Mb to MB", "0.25 MB"),
         ("36  km/h to m/s", "36 m/s to km/h", "129.6 km/h"),
         (
             "7 min/mi to min/km",
@@ -457,6 +537,9 @@ fn currency_snapshot() {
     let mut ctx = snapshot(0);
     ctx.rates.insert("CNY".into(), 6.5);
     ctx.rates.insert("KZT".into(), 500.);
+    ctx.rates.insert("CUP".into(), 24.);
+    expect(&ctx, "48 CUP in USD", "2.00 USD");
+    expect(&ctx, "1 cup to teaspoons", "48 tsp");
     expect(&ctx, "260,000 RMB in usd", "40,000.00 USD");
     expect(&ctx, "260k rmb to usd", "40,000.00 USD");
     expect(&ctx, "260krmb to usd", "40,000.00 USD");

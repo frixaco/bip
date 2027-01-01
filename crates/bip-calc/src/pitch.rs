@@ -1,4 +1,4 @@
-use super::{Parser, format_number};
+use super::{Parser, render, unit, units::Kind::Frequency};
 
 const NOTES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -9,8 +9,8 @@ pub fn answer(text: &str) -> Option<String> {
     let (source, target) = [" to ", " in ", " into "]
         .into_iter()
         .find_map(|s| text.split_once(s))?;
-    match target {
-        "hz" | "hertz" => {
+    match unit(target) {
+        Some(u) if u.kind == Frequency => {
             let letter = source.get(..1)?.to_ascii_uppercase();
             let step = NOTES.iter().position(|&name| name == letter)? as i32;
             let rest = &source[1..];
@@ -22,16 +22,21 @@ pub fn answer(text: &str) -> Option<String> {
                 (0, rest)
             };
             let semitones = i32::from(octave.parse::<i16>().ok()?) * 12 + step + offset - 57;
-            let hz = 440. * (f64::from(semitones) / 12.).exp2();
-            (hz.is_finite() && hz > 0.).then(|| format!("{} Hz", format_number(hz)))
+            let n = 440. * (f64::from(semitones) / 12.).exp2() / u.scale;
+            (n.is_finite() && n > 0.).then(|| render(n, u))
         }
-        "note" | "notes" | "musical note" | "musical notes" | "pitch" => {
+        _ if matches!(
+            target,
+            "note" | "notes" | "musical note" | "musical notes" | "pitch"
+        ) =>
+        {
             let mut p = Parser {
                 rest: source,
                 ..Default::default()
             };
-            let (hz, _) = p.number()?;
-            if !matches!(p.rest, "hz" | "hertz") || hz <= 0. {
+            let (n, _) = p.number()?;
+            let hz = n * unit(p.rest).filter(|u| u.kind == Frequency)?.scale;
+            if !hz.is_finite() || hz <= 0. {
                 return None;
             }
             let step = (57. + 12. * (hz.log2() - 440_f64.log2())).round() as i32;

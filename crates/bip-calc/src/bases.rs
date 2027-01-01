@@ -23,7 +23,7 @@ pub fn literal(input: &str) -> Option<(f64, &str)> {
     let end = input.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
     let token = &input[..input.len() - end.len()];
     let (digits, prefix) = match token.get(..2) {
-        Some("0b") => (&token[2..], Some(2)),
+        Some("0b" | "0B") => (&token[2..], Some(2)),
         Some("0o") => (&token[2..], Some(8)),
         Some("0x") => (&token[2..], Some(16)),
         _ => (token, None),

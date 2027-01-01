@@ -50,6 +50,12 @@ fn calculator_only_offers_swap_for_reversible_amounts() {
     let reverse = c.calculation_text(input, &row.label, "swap").unwrap();
     assert_eq!(reverse, "260k USD to CNY");
     assert_eq!(c.search(&reverse)[0].label, "1,690,000.00 CNY");
+    let input = "100 Mbps to MB/s";
+    let row = &c.search(input)[0];
+    assert_eq!(row.label, "12.5 MB/s");
+    assert!(row.actions.contains(&"swap"));
+    let reverse = c.calculation_text(input, &row.label, "swap").unwrap();
+    assert_eq!(c.search(&reverse)[0].label, "800 Mbps");
     for query in ["1 hr 30 min to s", "1 kg to g +", "1e308 g to kg"] {
         let row = &c.search(query)[0];
         assert_eq!(row.id, "calc");

@@ -14,6 +14,13 @@ pub enum Kind {
     Temperature,
     Speed,
     Pace,
+    Storage,
+    DataRate,
+    Frequency,
+    Energy,
+    Power,
+    Pressure,
+    Angle,
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +58,8 @@ impl Unit<'_> {
 
     pub fn squared(self) -> Option<Unit<'static>> {
         let (symbol, counterpart) = match self.symbol {
+            "nm" => ("nm²", "µm²"),
+            "µm" => ("µm²", "mm²"),
             "mm" => ("mm²", "in²"),
             "cm" => ("cm²", "in²"),
             "m" => ("m²", "ft²"),
@@ -59,6 +68,7 @@ impl Unit<'_> {
             "ft" => ("ft²", "m²"),
             "yd" => ("yd²", "m²"),
             "mi" => ("mi²", "km²"),
+            "nmi" => ("nmi²", "km²"),
             _ => return None,
         };
         Some(Unit {
@@ -147,10 +157,15 @@ pub fn unit(name: &str) -> Option<Unit<'static>> {
 // Read either half through the normal alias table. Speeds are in m/s; paces in s/m.
 pub fn rate(top: &str, bottom: &str) -> Option<Unit<'static>> {
     let (a, b) = (simple_unit(top)?, simple_unit(bottom)?);
+    if a.kind == Storage && b.symbol == "s" {
+        return data(top, true);
+    }
     let (kind, symbol, counterpart) = match (a.symbol, b.symbol) {
         ("m", "s") => (Speed, "m/s", "km/h"),
+        ("ft", "s") => (Speed, "ft/s", "m/s"),
         ("km", "h") => (Speed, "km/h", "mph"),
         ("mi", "h") => (Speed, "mph", "km/h"),
+        ("nmi", "h") => (Speed, "kn", "km/h"),
         ("min", "mi") => (Pace, "min/mile", "min/km"),
         ("min", "km") => (Pace, "min/km", "min/mile"),
         ("s", "mi") => (Pace, "s/mile", "min/mile"),
@@ -165,11 +180,53 @@ pub fn rate(top: &str, bottom: &str) -> Option<Unit<'static>> {
     })
 }
 
-// Scale relative to metres, kilograms, seconds, litres or Celsius.
-// International yard and pound: 0.9144 m and 0.45359237 kg exactly.
+// SI prefixes count thousands, IEC prefixes count 1024s. Scale in bits or bits/s.
+fn data(name: &str, per_second: bool) -> Option<Unit<'static>> {
+    let (prefix, is_byte) = if let Some(prefix) = name.strip_suffix('B') {
+        (prefix, true)
+    } else if let Some(prefix) = name.strip_suffix('b') {
+        (prefix, false)
+    } else {
+        let word = name.strip_suffix('s').unwrap_or(name);
+        if let Some(prefix) = word.strip_suffix("byte") {
+            (prefix, true)
+        } else {
+            (word.strip_suffix("bit")?, false)
+        }
+    };
+    let (scale, bits, bytes) = match prefix {
+        "" => (1., ["b", "bps"], ["B", "B/s"]),
+        "k" | "K" | "kilo" => (1e3, ["kb", "kbps"], ["KB", "KB/s"]),
+        "m" | "M" | "mega" => (1e6, ["Mb", "Mbps"], ["MB", "MB/s"]),
+        "g" | "G" | "giga" => (1e9, ["Gb", "Gbps"], ["GB", "GB/s"]),
+        "t" | "T" | "tera" => (1e12, ["Tb", "Tbps"], ["TB", "TB/s"]),
+        "ki" | "Ki" | "kibi" => (1024., ["Kib", "Kibps"], ["KiB", "KiB/s"]),
+        "mi" | "Mi" | "mebi" => (1_048_576., ["Mib", "Mibps"], ["MiB", "MiB/s"]),
+        "gi" | "Gi" | "gibi" => (1_073_741_824., ["Gib", "Gibps"], ["GiB", "GiB/s"]),
+        _ => return None,
+    };
+    let i = usize::from(per_second);
+    Some(Unit {
+        kind: if per_second { DataRate } else { Storage },
+        symbol: if is_byte { bytes[i] } else { bits[i] },
+        counterpart: if is_byte { bits[i] } else { bytes[i] },
+        scale: if is_byte { scale * 8. } else { scale },
+    })
+}
+
+// NIST SP 811 Appendix B: US liquid measures, international pound and standard gravity.
+const GALLON_L: f64 = 3.785411784;
+const POUND_KG: f64 = 0.45359237;
+const POUND_FORCE_N: f64 = POUND_KG * 9.80665;
+
 fn simple_unit(name: &str) -> Option<Unit<'static>> {
     let (kind, symbol, scale, counterpart) = match name {
         "%" | "percent" | "percentage" => return Some(PERCENT),
+        "nm" | "nanometer" | "nanometers" | "nanometre" | "nanometres" => {
+            (Length, "nm", 1e-9, "µm")
+        }
+        "µm" | "μm" | "um" | "micrometer" | "micrometers" | "micrometre" | "micrometres"
+        | "micron" | "microns" => (Length, "µm", 1e-6, "mm"),
         "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => {
             (Length, "mm", 0.001, "in")
         }
@@ -184,13 +241,21 @@ fn simple_unit(name: &str) -> Option<Unit<'static>> {
         "ft" | "foot" | "feet" => (Length, "ft", 0.3048, "m"),
         "yd" | "yard" | "yards" => (Length, "yd", 0.9144, "m"),
         "mi" | "mile" | "miles" => (Length, "mi", 1609.344, "km"),
+        "nmi" | "nautical mile" | "nautical miles" => (Length, "nmi", 1852., "km"),
         "ha" | "hectare" | "hectares" => (Area, "ha", 10_000., "acre"),
         "acre" | "acres" => (Area, "acre", 4046.8564224, "ha"),
+        "µg" | "μg" | "ug" | "mcg" | "microgram" | "micrograms" => (Mass, "µg", 1e-9, "mg"),
         "mg" | "milligram" | "milligrams" => (Mass, "mg", 0.000001, "g"),
         "g" | "gram" | "grams" => (Mass, "g", 0.001, "oz"),
         "kg" | "kilogram" | "kilograms" => (Mass, "kg", 1.0, "lb"),
-        "lb" | "lbs" | "pound" | "pounds" => (Mass, "lb", 0.45359237, "kg"),
-        "oz" | "ounce" | "ounces" => (Mass, "oz", 0.45359237 / 16.0, "g"),
+        "t" | "tonne" | "tonnes" | "metric ton" | "metric tons" => (Mass, "t", 1000., "kg"),
+        "lb" | "lbs" | "pound" | "pounds" => (Mass, "lb", POUND_KG, "kg"),
+        "oz" | "ounce" | "ounces" => (Mass, "oz", POUND_KG / 16., "g"),
+        "st" | "stone" | "stones" => (Mass, "st", POUND_KG * 14., "kg"),
+        "fs" | "femtosecond" | "femtoseconds" => (Time, "fs", 1e-15, "ps"),
+        "ps" | "picosecond" | "picoseconds" => (Time, "ps", 1e-12, "ns"),
+        "ns" | "nanosecond" | "nanoseconds" => (Time, "ns", 1e-9, "µs"),
+        "µs" | "μs" | "us" | "microsecond" | "microseconds" => (Time, "µs", 1e-6, "ms"),
         "ms" | "millisecond" | "milliseconds" => (Time, "ms", 0.001, "s"),
         "s" | "sec" | "secs" | "second" | "seconds" => (Time, "s", 1.0, "min"),
         "min" | "mins" | "minute" | "minutes" => (Time, "min", 60.0, "s"),
@@ -198,13 +263,20 @@ fn simple_unit(name: &str) -> Option<Unit<'static>> {
         "d" | "day" | "days" => (Time, "d", 86400.0, "h"),
         "workday" | "workdays" => (Time, "workday", 28_800., "h"),
         "week" | "weeks" => (Time, "week", 604_800., "d"),
+        "fortnight" | "fortnights" => (Time, "fortnight", 1_209_600., "d"),
         "ml" | "milliliter" | "milliliters" | "millilitre" | "millilitres" => {
             (Volume, "mL", 0.001, "l")
         }
         "l" | "liter" | "liters" | "litre" | "litres" => (Volume, "L", 1.0, "ml"),
-        "gal" | "gallon" | "gallons" | "us gallon" | "us gallons" => {
-            (Volume, "gal", 3.785411784, "l")
+        "m³" | "m^3" | "m3" | "cubic meter" | "cubic meters" | "cubic metre" | "cubic metres" => {
+            (Volume, "m³", 1000., "l")
         }
+        "tsp" | "teaspoon" | "teaspoons" => (Volume, "tsp", GALLON_L / 768., "ml"),
+        "tbsp" | "tablespoon" | "tablespoons" => (Volume, "tbsp", GALLON_L / 256., "ml"),
+        "cup" | "cups" | "us cup" | "us cups" => (Volume, "cup", GALLON_L / 16., "ml"),
+        "pt" | "pint" | "pints" | "us pint" | "us pints" => (Volume, "pt", GALLON_L / 8., "ml"),
+        "qt" | "quart" | "quarts" | "us quart" | "us quarts" => (Volume, "qt", GALLON_L / 4., "l"),
+        "gal" | "gallon" | "gallons" | "us gallon" | "us gallons" => (Volume, "gal", GALLON_L, "l"),
         "c" | "°c" | "celsius" | "degree celsius" | "degrees celsius" => {
             (Temperature, "°C", 1.0, "f")
         }
@@ -215,7 +287,43 @@ fn simple_unit(name: &str) -> Option<Unit<'static>> {
         "mps" => return rate("m", "s"),
         "kph" | "kmh" | "kmph" => return rate("km", "h"),
         "mph" => return rate("mi", "h"),
-        _ => return None,
+        "kn" | "kt" | "kts" | "knot" | "knots" => return rate("nmi", "h"),
+        "mHz" | "millihertz" => (Frequency, "mHz", 1e-3, "hz"),
+        "hz" | "hertz" => (Frequency, "Hz", 1., "khz"),
+        "khz" | "kilohertz" => (Frequency, "kHz", 1e3, "hz"),
+        "mhz" | "megahertz" => (Frequency, "MHz", 1e6, "hz"),
+        "ghz" | "gigahertz" => (Frequency, "GHz", 1e9, "mhz"),
+        "j" | "joule" | "joules" => (Energy, "J", 1., "kj"),
+        "kj" | "kilojoule" | "kilojoules" => (Energy, "kJ", 1000., "kcal"),
+        "cal" | "calorie" | "calories" => (Energy, "cal", 4.184, "j"),
+        "kcal" | "Cal" | "Calorie" | "Calories" | "kilocalorie" | "kilocalories" => {
+            (Energy, "kcal", 4184., "kj")
+        }
+        "wh" | "watt hour" | "watt hours" | "watt-hour" | "watt-hours" => {
+            (Energy, "Wh", 3600., "j")
+        }
+        "kwh" | "kilowatt hour" | "kilowatt hours" | "kilowatt-hour" | "kilowatt-hours" => {
+            (Energy, "kWh", 3.6e6, "kj")
+        }
+        "mW" | "milliwatt" | "milliwatts" => (Power, "mW", 1e-3, "w"),
+        "w" | "watt" | "watts" => (Power, "W", 1., "kw"),
+        "kw" | "kilowatt" | "kilowatts" => (Power, "kW", 1e3, "w"),
+        "mw" | "megawatt" | "megawatts" => (Power, "MW", 1e6, "kw"),
+        "hp" | "horsepower" => (Power, "hp", 550. * 0.3048 * POUND_FORCE_N, "w"),
+        "pa" | "pascal" | "pascals" => (Pressure, "Pa", 1., "kpa"),
+        "kpa" | "kilopascal" | "kilopascals" => (Pressure, "kPa", 1e3, "psi"),
+        "bar" | "bars" => (Pressure, "bar", 1e5, "psi"),
+        "psi" => (Pressure, "psi", POUND_FORCE_N / (0.0254 * 0.0254), "kpa"),
+        "atm" | "atmosphere" | "atmospheres" => (Pressure, "atm", 101_325., "kpa"),
+        "°" | "deg" | "degree" | "degrees" => (Angle, "°", std::f64::consts::PI / 180., "rad"),
+        "rad" | "radian" | "radians" => (Angle, "rad", 1., "deg"),
+        "turn" | "turns" => (Angle, "turn", std::f64::consts::TAU, "deg"),
+        _ => {
+            return match name.strip_suffix("ps") {
+                Some(top) => data(top, true),
+                None => data(name, false),
+            };
+        }
     };
     Some(Unit {
         kind,

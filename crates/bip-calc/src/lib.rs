@@ -88,7 +88,7 @@ pub fn unformatted(answer: &str) -> String {
         && p.rest.is_empty()
         && (suffix.is_empty()
             || unit(&suffix.to_ascii_lowercase()).is_some()
-            || matches!(suffix, "Hz" | "month" | "months" | "year" | "years")
+            || matches!(suffix, "month" | "months" | "year" | "years")
             || (suffix.len() >= 2 && suffix.bytes().all(|c| c.is_ascii_uppercase())))
     {
         amount.replace(',', "")
@@ -145,12 +145,27 @@ fn normalized(query: &str) -> Option<String> {
     }
     let query = query.trim_end();
     let query = query.strip_suffix('?').unwrap_or(query);
-    let text = query.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut text = text
-        .to_ascii_lowercase()
+    let mut text = query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
         .replace('×', "*")
         .replace('÷', "/")
         .replace('−', "-");
+    // Keep exact unit spellings (5MB vs 5Mb, mW vs MW) and the Cuban peso.
+    // Everything else, including unit names, stays case-insensitive.
+    let mut rest = text.as_mut_str();
+    while let Some(start) = rest.find(|c: char| c.is_ascii_alphabetic()) {
+        let tail = &mut rest[start..];
+        let end = tail
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(tail.len());
+        let (word, next) = tail.split_at_mut(end);
+        if word != "CUP" && word.bytes().any(|c| c.is_ascii_uppercase()) && unit(word).is_none() {
+            word.make_ascii_lowercase();
+        }
+        rest = next;
+    }
     for prefix in ["what is ", "how much is ", "calculate ", "convert "] {
         if text.starts_with(prefix) {
             text.drain(..prefix.len());
@@ -297,7 +312,10 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     fn reverse(&self, text: &str, to: Unit<'_>) -> Option<String> {
         let (n, from, digits) = self.single?;
-        if from.symbol.eq_ignore_ascii_case(to.symbol) || matches!(to.kind, Scalar | Percent) {
+        if from.symbol == to.symbol
+            || from.kind == Currency && from.symbol.eq_ignore_ascii_case(to.symbol)
+            || matches!(to.kind, Scalar | Percent)
+        {
             return None;
         }
         let sign = if text.starts_with(['+', '-']) {
@@ -345,8 +363,25 @@ impl<'a> Parser<'a> {
             if left.is_ok_and(|(_, u)| match u.kind {
                 Area => target.kind == Length,
                 Length => matches!(name, "c" | "k"),
-                Time => matches!(name, "m" | "mi"),
-                Speed | Pace => matches!(name, "m" | "mi" | "min" | "k" | "km" | "s" | "sec"),
+                Mass => matches!(name, "k" | "m" | "mi" | "s"),
+                Time => matches!(name, "m" | "mi" | "f" | "w"),
+                Volume => matches!(name, "m" | "c" | "t" | "us"),
+                Temperature => matches!(name, "d" | "deg" | "degree" | "degrees" | "°"),
+                Speed | Pace => {
+                    matches!(
+                        target.symbol,
+                        "m" | "mi" | "km" | "ft" | "nmi" | "min" | "s"
+                    ) || matches!(name, "k" | "f" | "nm")
+                }
+                Storage | DataRate => {
+                    matches!(name, "k" | "m" | "mi" | "g" | "t")
+                        || u.kind == DataRate && (target.kind == Storage || name == "gbp")
+                }
+                Frequency => matches!(name, "h" | "k" | "m" | "g"),
+                Energy => matches!(name, "c" | "k" | "w" | "kw" | "watt" | "kilowatt"),
+                Power => matches!(name, "k" | "m" | "h"),
+                Pressure => matches!(name, "k" | "ps" | "b"),
+                Angle => matches!(name, "d" | "t"),
                 _ => false,
             }) {
                 return None;
@@ -492,15 +527,18 @@ impl<'a> Parser<'a> {
         }
         let after = self
             .rest
-            .trim_start_matches(|c: char| c.is_ascii_alphabetic() || "°'ʻ".contains(c));
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic() || "°'ʻµμ".contains(c));
         let first = &self.rest[..self.rest.len() - after.len()];
         if let Some(u) = self.rate(first, after) {
             return Some(u);
         }
-        // Longest match for two-word measures such as `square meters` and `US dollars`.
-        if let Some(second) = after.strip_prefix(' ') {
+        // Longest match for measures such as `nautical miles per hour` and `watt-hours`.
+        if let Some(second) = after.strip_prefix([' ', '-']) {
             let end = second.trim_start_matches(|c: char| c.is_ascii_alphabetic());
             let name = &self.rest[..self.rest.len() - end.len()];
+            if let Some(u) = self.rate(name, end) {
+                return Some(u);
+            }
             if let Some(u) = self.measure(name) {
                 self.take(name);
                 return Some(u);
@@ -513,10 +551,16 @@ impl<'a> Parser<'a> {
         let u = self.measure(name)?;
         self.take(name);
         if u.kind == Length
-            && let Some(power) = ["^2", "2", "²"].into_iter().find(|s| after.starts_with(s))
-            && !(power == "2" && after[1..].starts_with(|c: char| c.is_ascii_alphanumeric()))
+            && let Some(power) = ["^2", "2", "²", "^3", "3", "³"]
+                .into_iter()
+                .find(|s| after.starts_with(s))
+            && !(matches!(power, "2" | "3")
+                && after[1..].starts_with(|c: char| c.is_ascii_alphanumeric()))
         {
             self.take(power);
+            if matches!(power, "^3" | "3" | "³") {
+                return if u.symbol == "m" { unit("m³") } else { None };
+            }
             return u.squared();
         }
         Some(u)
@@ -545,7 +589,7 @@ impl<'a> Parser<'a> {
             self.single = (depth <= 1).then_some((n, u, digits));
             // Bind the whole measure before applying a sign or multiplication.
             let mut scale = u.scale;
-            while matches!(u.kind, Length | Mass | Time | Volume)
+            while matches!(u.kind, Length | Mass | Time | Volume | Storage | Energy)
                 && self
                     .rest
                     .starts_with(|c: char| c.is_ascii_digit() || c == '.')
@@ -669,15 +713,22 @@ fn combine<'a>(left: Value<'a>, op: &str, right: Value<'a>) -> Option<Value<'a>>
         "*" if v.kind == Scalar => (a * b, u),
         "*" if u.kind == Length && v.kind == Length => (a * v.convert(b, u), u.squared()?),
         "^" if u.kind == Length && v.kind == Scalar && b == 2. => (a * a, u.squared()?),
-        "*" if matches!((u.kind, v.kind), (Speed, Time) | (Time, Speed)) => {
-            (a * u.scale * b * v.scale, unit("m")?)
-        }
-        "*" if matches!((u.kind, v.kind), (Pace, Length) | (Length, Pace)) => {
-            (a * u.scale * b * v.scale, unit("s")?)
+        "^" if u.symbol == "m" && v.kind == Scalar && b == 3. => (a * a * a, unit("m³")?),
+        "*" => {
+            let product = match (u.kind, v.kind) {
+                (Speed, Time) | (Time, Speed) => "m",
+                (Pace, Length) | (Length, Pace) => "s",
+                (DataRate, Time) | (Time, DataRate) => "b",
+                (Power, Time) | (Time, Power) => "j",
+                _ => return None,
+            };
+            (a * u.scale * b * v.scale, unit(product)?)
         }
         "/" if b == 0.0 => return Some(Err("Division by zero")),
         "/" if v.kind == Percent && u.kind != Percent => (a / (b / 100.0), u),
         "/" if v.kind == Scalar => (a / b, u),
+        "/" if u.kind == Storage && v.kind == Time => (a / b * (u.scale / v.scale), unit("bps")?),
+        "/" if u.kind == Energy && v.kind == Time => (a / b * (u.scale / v.scale), unit("w")?),
         "/" if u.kind == Length && v.kind == Time => {
             let speed = unit(match (u.symbol, v.symbol) {
                 ("km", "h") => "km/h",
@@ -695,7 +746,13 @@ fn combine<'a>(left: Value<'a>, op: &str, right: Value<'a>) -> Option<Value<'a>>
             })?;
             (a / b * (u.scale / v.scale / pace.scale), pace)
         }
-        "/" if u.kind == Length && v.kind == Speed => (a / b * (u.scale / v.scale), unit("s")?),
+        "/" if matches!(
+            (u.kind, v.kind),
+            (Length, Speed) | (Storage, DataRate) | (Energy, Power)
+        ) =>
+        {
+            (a / b * (u.scale / v.scale), unit("s")?)
+        }
         "/" if u.kind != v.kind => return None,
         "^" if u.kind == Scalar && v.kind == Scalar => {
             if a == 0.0 && b < 0.0 {
